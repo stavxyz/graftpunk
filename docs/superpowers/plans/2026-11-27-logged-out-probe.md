@@ -39,9 +39,9 @@ Decisions this plan makes where the spec left a choice or where the code forced 
 1. **`shape_of` moves to `har/model.py` with `ShapeNode`.** `same_as_logged_in` compares the logged-out body's `ShapeNode` with the recording's, and the leaf `har/logged_out.py` may not import `har/digest.py`, where `_shape_of` lives. `har/digest.py` imports `shape_of` and the two caps from `har/model.py`; `tests/unit/test_har_digest.py` imports `SHAPE_MAX_DEPTH` and `SHAPE_MAX_KEYS` from `har/model.py` in place of the private `_SHAPE_MAX_*` names.
 2. **An off-scope redirect is a `ProbeResponse` with `offsite_host` set, not a `NotProbed`.** The spec's `send` bullet calls it `NotProbed`, but the class list keeps `redirect_offsite` with the target host, which only `classify` can produce. `send` stops at that hop without requesting it.
 3. **`--limit` is applied by `select`, `--delay` by `send`.** `select(..., *, limit=50)` lists rows past the limit as skips with reason `over_limit`, so `--dry-run` and the prompt print the true count. `send(..., delay=1.0, sleep=time.sleep)`.
-4. **The file's top-level facts come from the outcomes.** `to_json(entries, outcomes)` and `write_logged_out(run_dir, entries, outcomes)` take the outcomes too, because the header names sent and whether a proxy was used are facts of the responses, not of the entries.
+4. **The file's top-level facts come from the outcomes, reduced first.** `run_facts(outcomes) -> RunFacts(headers_sent: tuple[str, ...], proxy_used: bool)` in `har/logged_out.py` reduces the outcomes to the two facts the file holds, and `to_json(entries, facts)` and `write_logged_out(run_dir, entries, facts)` take that value, so no response body reaches the code that writes the file. They need it because the header names sent and whether a proxy was used are facts of the responses, not of the entries.
 5. **`classify` takes `ProbeResponse | NotProbed`.** One function builds every entry, skipped and not-probed included; the command passes `NotProbed(skip.reason)` for a plan skip.
-6. **`summarize(logged_out, *, unjoined=0)`.** The digest passes the count `join` could not place, and `describe_summary` words it, so that warning has the same owner as every other summary line. `gp plugin new` calls `summarize` without it.
+6. **`summarize(logged_out, *, unjoined=0)`.** The digest is the only code that reads `logged-out.json` for display: it passes the count `join` could not place, and `describe_summary` words it, so that warning has the same owner as every other summary line. `gp plugin new` and the probe command print the summary the digest built (`RunDigest.logged_out_summary`) and never call `read_logged_out` or `summarize` themselves.
 7. **`secret_values(digest, har)` takes `har` as the parsed entries** (`Sequence[HAREntry]`, what `flagged_values_of` reads) and reads the raw HAR itself with `read_run_har(digest.source.har_path.parent)` for `recorded_values`. `recorded_values` is always called, with the token candidate names (possibly none), so an unreadable run always stops the probe.
 8. **`empty_data` walks the frontier.** A path is compared only while both sides are objects and depth is under 3; the parent `data` object that is non-empty on both sides is descended into, not counted as "a path still holding a value". The algorithm is in Task 3.
 9. **Emptied paths are stored as names only, with `emptied_count` beside them.** The file does not keep whether a path was null, `[]`, `{}`, or missing, so a line reads `empty_data (data.viewer, data.orders)` rather than the spec's `(data.viewer null)`. `emptied_count` counts every emptied path, printable or not, and is what the ranking compares.
@@ -50,8 +50,10 @@ Decisions this plan makes where the spec left a choice or where the code forced 
 12. **A failed request (connection error, timeout, bad encoding) is `NotProbed("request_failed")`** and the run goes on.
 13. **Scaffold comments beyond the spec's table.** A `rejected` entry gets the "no check needed" note on a `request_text` stub too (status decides there); `login_page` of either signal on a `request_text` stub, and `html_for_non_html` on a `request_json` stub, get a `GP-FILL`. The `empty_data` example check is `if not body["data"]["viewer"]:` instead of `is None`, because an emptied path can be `[]` or `{}`.
 14. **A declined prompt exits 1** (`typer.confirm(..., abort=True)`); a plan with no requests writes the file of skips without asking.
-15. **`RunDigest` carries the summary** as `logged_out_summary` (`OMIT_EMPTY`, so `--json` shows it on a probed run) and the `Ignored` as `logged_out_ignored` (`INTERNAL`). The probe command prints `Written: <path>` after the file is written, as `digest --output` prints its own.
-16. **The dataclass field is `probe_class`**; the file and the projection spell it `class`.
+15. **`RunDigest` carries the summary** as `logged_out_summary` (`OMIT_EMPTY`, so `--json` shows it on a probed run) and the `Ignored` as `logged_out_ignored` (`INTERNAL`). The probe command prints `Written: <path>` after the file is written (`digest --output` prints `Digest written: <path>`).
+16. **The dataclass field is `probe_class`**; the file and the projection spell it `class`, and `--json`, which serializes the dataclass by reflection, spells it `probe_class`. The `endpoints_projection` docstring and the guide's probe subsection both say so in one sentence, so a reader moving between the two outputs is told.
+
+> **Design note (2026-12-09):** after the plan review, the digest is the only reader of `logged-out.json` for display (Ruling 6, Task 10); `entries_from` and `run_facts` in `har/logged_out.py` own building a run's entries and its two file-level facts, so the command and `run_probe` share them and no body reaches the writer; `runtime_catches` takes the call kind and is pinned to both `SiteRequests.json` and `SiteRequests.text`; `ProbePlan` carries a plain `scope_root`; `classify` asserts the entry's rules; and `ProbeOutcome` is declared once, in `har/logged_out.py`.
 
 ## Shared test helpers
 
@@ -59,7 +61,7 @@ Created by the task named; later tasks use them by these names.
 
 - `tests/unit/probe_har.py` (Task 5). `SESSION_VALUE = "Zq9XkLmPwR4t7Bv2Hn8Ks3Jd"`; `JWT` (a three-part `eyJ...` token); `CUSTOM_HEADER = "X-Shop-Client"`; index constants `ME = 0, VIEWER = 1, CART = 2, PRINT = 3, DOWNLOAD = 4, ACCOUNT = 5, ORDERS = 6, CATALOG = 7, PROMO = 8, HANGUP = 9, BIG = 10, EXPORT = 11, ADD_TO_CART = 12, MIXED = 13, WISHLIST = 14, DELETE_ITEM = 15, LOGOUT = 16, SEARCH = 17, TOKEN_CHECK = 18, UNSUBSCRIBE = 19, SESSION_API = 20, GET_MUTATION = 21, SLOW_DOWN = 22, AFTER = 23`; `CSRF_VALUE = "c5rfV4lu3Xy9Qw2Er7Ty"` (a hidden input `csrf_token` on `ACCOUNT`'s recorded page, so the digest has a token candidate); `PATHS: dict[int, str]` (index to recorded path and query); `write_probe_run(base: Path, session: str = "myshop", run_id: str = "run-1") -> Path` (writes `<base>/<session>/<run_id>/network.har` and returns that run directory); `probe_digest(run_dir: Path) -> tuple[RunDigest, list[HAREntry]]`. Every entry is `https://myshop.example`, sends `User-Agent: Mozilla/5.0 (probe test)`, `Accept`, `Accept-Language: en-US`, `Cookie: sid=<SESSION_VALUE>; theme=dark`, `Authorization: Bearer <JWT>`, `Referer`, `Origin`, and `X-Shop-Client: web-7`. Recorded answers: `ME` JSON `{"id": "u1", "name": "Ada"}`; `VIEWER` `query Viewer { viewer { id } orders { id } }` answered `{"data": {"viewer": {"id": "u1"}, "orders": [{"id": "o1"}]}}`; `CART` `query Cart { cart { id } }` answered `{"data": {"cart": {"id": "c1"}}}`; `PRINT` JSON `{"invoice": {"id": "i1"}}`; `DOWNLOAD` `application/pdf`; `ACCOUNT` and `ORDERS` HTML with no form; `CATALOG` `{"items": [{"sku": "a1"}]}`; `PROMO`, `HANGUP`, `SLOW_DOWN`, `AFTER` JSON; `BIG` JSON; `EXPORT` `text/csv`. `ME`'s recorded body is the smallest; every other recorded body is at least 100 bytes (`DOWNLOAD` records `body_size` 50000), so the suggested check is `GET /api/me`. `ADD_TO_CART` `mutation AddToCart { add { id } }`; `MIXED` `query A { a } mutation B { b }` with `operationName` `A`; `WISHLIST` `operationName` `Wishlist` with `extensions.persistedQuery.sha256Hash` and no `query`; `DELETE_ITEM` `DELETE /api/cart/items/1`; `LOGOUT` `/logout`; `SEARCH` `/api/search?session=<SESSION_VALUE>`; `TOKEN_CHECK` `/api/token-check?t=<JWT>`; `UNSUBSCRIBE` `/newsletter/unsubscribe`; `SESSION_API` `/api/session`; `GET_MUTATION` `GET /graphql?query=mutation%20Drop%20%7B%20drop%20%7D`.
 - `tests/unit/probe_site.py` (Task 6), imported into `tests/unit/conftest.py` beside `site`. `Received(method: str, path: str, headers: list[tuple[str, str]], body: bytes)`; `ProbeSite(base_url: str, received: list[Received], proxies_seen: list[dict[str, str]])` with `session() -> requests.Session` (mounts `_ToLocal` on `https://myshop.example` and `_Refuse` on `http://` and `https://`); fixture `probe_site`. `_ToLocal(HTTPAdapter).send` records `kwargs["proxies"]` into `proxies_seen`, sends a copy of the request with `https://myshop.example` replaced by the local base and `proxies={}`, then sets the response's `url` and `request` back to the original. `_Refuse.send` raises `AssertionError(f"left the machine: {request.url}")`. Routes (logged-out answers): `/api/me` 401 JSON with `Set-Cookie: sid=fresh; Path=/`; `POST /graphql` answering a body naming `Viewer` with `{"data": {"viewer": null, "orders": []}}` and one naming `Cart` with `{"errors": [{"message": "login required"}], "data": null}`; `/print/1` 200 HTML `<html><body>Print preview</body></html>`; `/download/1` 403 HTML; `/account` 302 to `/login`; `/login` 200 HTML with a form holding `<input type="password" name="pw">`; `/orders` 302 to `/sso/start`; `/sso/start` 200 HTML with no form; `/api/catalog` 200 `{"items": [{"sku": "b2"}]}`; `/promo` 302 to `https://elsewhere.example/landing?ref=promo`; `/api/hangup` closes the connection without answering; `/api/big` 200 `application/json` of 300 KiB; `/api/export` 200 HTML `<html><body>Session ended</body></html>`; `/api/slow-down` 429 with `Retry-After: 30`; `/api/after` 200 JSON; `/loop` 302 to `/loop`. Every request is appended to `received` before it is answered.
-- `run_probe(run_dir: Path, site: ProbeSite, *, delay: float = 0.0) -> ProbeRun` in `tests/unit/probe_site.py` (Task 6): `ProbeRun(plan: ProbePlan, outcomes: list[ProbeOutcome], entries: tuple[LoggedOutEntry, ...])`, built by `probe_digest`, `secret_values`, `select`, `send(plan, session_factory=site.session, delay=delay)`, and `classify` in the command's order. Its docstring says it mirrors `observe_probe` in `cli/observe_commands.py`.
+- `run_probe(run_dir: Path, site: ProbeSite, *, delay: float = 0.0) -> ProbeRun` in `tests/unit/probe_site.py` (Task 6): `ProbeRun(plan: ProbePlan, outcomes: list[ProbeOutcome], entries: tuple[LoggedOutEntry, ...])`, built by `probe_digest`, `secret_values`, `select`, `send(plan, session_factory=site.session, delay=delay)`, and `finish`. It calls `plan_for(digest, har, limit=50)` (`devtools/probe_secrets.py`: `secret_values` then `select`, the one owner of building a plan from a run) and `finish(plan, outcomes) -> tuple[tuple[LoggedOutEntry, ...], RunFacts]` (`observe/probe.py`: the skip tuples, the pairing of items with outcomes, `entries_from`, and `run_facts`, the one owner of that step), exactly as the command does; the command and `run_probe` differ only in the prompt and the session factory.
 
 ## Review Focus
 
@@ -77,7 +79,7 @@ Inputs the spec is silent on that a user will hit. Each has a test in the task n
 
 **Files:**
 - Create: `src/graftpunk/har/model.py`
-- Modify: `src/graftpunk/har/digest.py` (lines 163-170 `INTERNAL`/`OMIT_EMPTY`, 180-181 caps, 238-261 auth and logout patterns, 332-350 `ShapeNode`, 531-537 `endpoint_key`, 1366-1397 `_shape_of`, the two `_shape_of` call sites at 1429 and 1445, 2819 and 4223 regex uses, 4962-4994 `_out_of_scope_cookies`)
+- Modify: `src/graftpunk/har/digest.py` (lines 163-170 `INTERNAL`/`OMIT_EMPTY`, 180-181 caps, 238-261 auth and logout patterns, 332-350 `ShapeNode`, 531-537 `endpoint_key`, 1366-1397 `_shape_of`, the two `_shape_of` call sites at 1429 and 1445, 2819 and 4223 regex uses, 4962-4995 `_out_of_scope_cookies`)
 - Modify: `src/graftpunk/har/paths.py` (append the predicates)
 - Modify: `tests/unit/test_har_digest.py:30-31` (`    _SHAPE_MAX_DEPTH,`), to import the caps from `har/model.py`
 - Create: `tests/unit/test_har_model.py`, `tests/unit/test_har_layering.py`, `tests/unit/test_digest_unprobed_golden.py`, `tests/fixtures/digest_without_logged_out.json`
@@ -86,13 +88,15 @@ Inputs the spec is silent on that a user will hit. Each has a test in the task n
 **Interfaces:**
 - Produces in `har/model.py`: `INTERNAL = "internal"`, `OMIT_EMPTY = "omit_empty"`, `SHAPE_MAX_DEPTH: Final = 3`, `SHAPE_MAX_KEYS: Final = 12`, `ShapeNode` (moved unchanged), `shape_of(value: Any, depth: int = 0) -> ShapeNode` (moved `_shape_of` with `_ID_KEY`), `endpoint_key(method: str, template: str, operation: str = "") -> str` (moved; imports `ANONYMOUS_OPERATION` from `har/graphql.py`), and `@dataclass(frozen=True) class RowRef: position: int; fixture_entry_index: int | None; key: str`.
 - Produces in `har/paths.py`: `is_auth_path(path: str) -> bool` and `is_logout_path(path: str) -> bool`, with the pattern lists moved as private names.
-- Produces in `har/digest.py`: `in_primary_scope(d: RunDigest, host: str) -> bool`, returning `_in_scope(_host_name(host), _scope_root(_host_name(d.primary_host)))`; `_out_of_scope_cookies` calls it. Added to `__all__`.
+- Produces in `har/digest.py`: `in_primary_scope(d: RunDigest, host: str) -> bool`, returning `host_in_scope(host, primary_scope_root(d))`; `primary_scope_root(d: RunDigest) -> str` is `_scope_root(_host_name(d.primary_host))`, and `host_in_scope(host: str, scope_root: str) -> bool` moves to `har/paths.py`, beside `bare_host` and `normal_host`, as the body of today's `_in_scope` with `_host_name` (moved there too, as `scope_host`) applied to *host*; `har/digest.py` keeps calling both from there; `_out_of_scope_cookies` calls `in_primary_scope`. Added to `__all__`.
 - Produces: `tests/unit/test_digest_unprobed_golden.py::write_golden() -> None` and `outputs() -> dict[str, dict[str, str]]`.
 
 - [ ] **Step 1: Write the golden generator and test, and generate the golden on the unmodified tree.**
 
 ```python
 # tests/unit/test_digest_unprobed_golden.py
+from tests.unit.guide_harness import REPO_ROOT
+
 _GOLDEN = REPO_ROOT / "tests" / "fixtures" / "digest_without_logged_out.json"
 
 def outputs() -> dict[str, dict[str, str]]:
@@ -248,8 +252,10 @@ git commit -m "feat: document_definitions reads the kind of every GraphQL defini
   - `ProbeResponse(first_status: int, first_location: str, final_status: int, final_url: str, media_type: str, text: str, body_length: int, offsite_host: str = "", retry_after: bool = False, headers_sent: tuple[str, ...] = (), proxy_used: bool = False)`. `first_location` is absolute or empty; `media_type` is normalised (`normalize_media_type`).
   - `NotProbed(reason: NotProbedReason)`.
   - `LoggedOutEntry(endpoint_key: str, entry_index: int | None, method: str, graphql: bool, recorded_size: int, probe_class: ProbeClass | None = None, login_signal: LoginSignal | None = None, not_probed: NotProbedReason | None = None, first_status: int | None = None, location: Location | None = None, final_status: int | None = None, media_type: str = "", body_length: int | None = None, offsite_host: str = "", emptied_paths: tuple[str, ...] = (), emptied_count: int = 0)`.
-  - `classify(response: ProbeResponse | NotProbed, recorded: LoggedInRecording) -> LoggedOutEntry`.
-  - `runtime_catches(entry: LoggedOutEntry) -> bool`: `probe_class == "rejected"`, or `probe_class == "login_page" and login_signal == "login_form"`.
+  - `ProbeOutcome = ProbeResponse | NotProbed` (the one declaration; `observe/probe.py` imports it).
+  - `classify(response: ProbeOutcome, recorded: LoggedInRecording) -> LoggedOutEntry`. `LoggedOutEntry.__post_init__` holds the record's rules and raises `ValueError` when one fails: exactly one of `probe_class` and `not_probed` is set; `login_signal` is set only when `probe_class == "login_page"`; and a not-probed entry has no response facts. So `classify` and the reader both get them, a hand-edited file that breaks one is `Ignored` (the reader catches `ValueError`), and nothing depends on `assert`.
+  - `entries_from(plan_skips: Sequence[tuple[LoggedInRecording, NotProbedReason]], probed: Sequence[tuple[LoggedInRecording, ProbeOutcome]]) -> tuple[LoggedOutEntry, ...]`: the one rule for building a run's entries, skips first in plan order, then each item paired with its outcome. The command and `run_probe` both call it.
+  - `runtime_catches(entry: LoggedOutEntry, call: Literal["request_json", "request_text"] = "request_json") -> bool`: for `request_json`, `probe_class == "rejected"`, or `probe_class == "login_page" and login_signal == "login_form"`; for `request_text`, `probe_class == "rejected"` only (it decides by status). `summarize` uses the `request_json` answer; the scaffold passes the stub's call.
 
 - [ ] **Step 1: Write the failing tests.** Helpers in the test file: `_rec(**kw) -> LoggedInRecording` (defaults `endpoint_key="GET /api/me"`, `entry_index=0`, `method="GET"`, `graphql=False`, `media_type="application/json"`, `body='{"id": "u1"}'`, `body_size=12`) and `_resp(**kw) -> ProbeResponse` (defaults `first_status=200`, `first_location=""`, `final_status=200`, `final_url="https://myshop.example/api/me"`, `media_type="application/json"`, `text="{}"`, `body_length=2`).
 
@@ -350,6 +356,7 @@ def test_the_location_is_templated_and_drops_the_query() -> None:
 def test_runtime_catches(probe_class: str, signal: str | None, caught: bool) -> None:
     entry = LoggedOutEntry("GET /a", 0, "GET", False, 1, probe_class=probe_class, login_signal=signal)
     assert runtime_catches(entry) is caught
+    assert runtime_catches(entry, "request_text") is (probe_class == "rejected")
 ```
 
 ```python
@@ -510,9 +517,10 @@ git commit -m "feat: summarize ranks the suggested session check and words every
 - Consumes: `in_primary_scope`, `flagged_values_of`, `entry_operations`, `RunDigest`, `Endpoint` (`har/digest.py`); `document_definitions`, `UNPARSED` (Task 2); `is_auth_path`, `is_logout_path` (Task 1); `LoggedInRecording`, `NotProbedReason` (Task 3); `normalize_media_type` (`har/naming.py`); `HAREntry` (`har/parser.py`); `recorded_values`, `read_run_har`, `RunUnreadableError` (`testing/recorded.py`).
 - Produces in `har/probe_select.py`:
   - `UNSAFE_SEGMENTS: Final = frozenset({"unsubscribe", "confirm", "verify", "activate", "delete", "remove", "cancel", "approve", "reset"})`, compared with each path segment casefolded.
-  - `ProbeItem(recording: LoggedInRecording, url: str, headers: tuple[tuple[str, str], ...], body: str | None)`; `Skip(recording: LoggedInRecording, reason: NotProbedReason)`; `ProbePlan(host: str, items: tuple[ProbeItem, ...], skipped: tuple[Skip, ...], digest: RunDigest = field(repr=False, compare=False))` with `in_scope(self, host: str) -> bool` (`in_primary_scope(self.digest, host)`).
+  - `ProbeItem(recording: LoggedInRecording, url: str, headers: tuple[tuple[str, str], ...], body: str | None)`; `Skip(recording: LoggedInRecording, reason: NotProbedReason)`; `ProbePlan(host: str, items: tuple[ProbeItem, ...], skipped: tuple[Skip, ...], scope_root: str)` with `in_scope(self, host: str) -> bool`, which calls `har/paths.py`'s `host_in_scope(host, scope_root)` (the comparison `in_primary_scope` also uses, moved there), so `send` depends on the plan alone and two plans with different scopes never compare equal.
   - `class MissingUserAgentError(ValueError)`, message `"<endpoint key>: the recording holds no User-Agent header for it, and the probe sends none of its own; record the run again"`.
-  - `select(digest: RunDigest, har: Sequence[HAREntry], secret_values: AbstractSet[str], *, limit: int = 50) -> ProbePlan`.
+  - `select(digest: RunDigest, har: Sequence[HAREntry], secret_values: AbstractSet[str], *, limit: int = 50) -> ProbePlan`, with `scope_root=primary_scope_root(digest)`.
+- Produces in `devtools/probe_secrets.py`, beside `secret_values`: `plan_for(digest: RunDigest, har: Sequence[HAREntry], *, limit: int = 50) -> ProbePlan`, which is `select(digest, har, secret_values(digest, har), limit=limit)`; the command and `run_probe` both call it.
   - `describe_plan(plan: ProbePlan) -> list[str]`.
   - `looks_like_jwt(text: str) -> bool`: `re.fullmatch(r"eyJ[A-Za-z0-9_-]{2,}\.eyJ[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]*", text)`.
 - Produces in `devtools/probe_secrets.py`: `secret_values(digest: RunDigest, har: Sequence[HAREntry]) -> set[str]`: the non-empty values of every non-None set `flagged_values_of(digest, har)` returns, plus every value `recorded_values(read_run_har(run_dir), {t.name for t in digest.tokens}, run_dir)` returns, where `run_dir = digest.source.har_path.parent`. Raises `RunUnreadableError`.
@@ -586,8 +594,8 @@ def test_a_recording_without_a_user_agent_refuses_the_run(tmp_path: Path) -> Non
         select(d, entries, set())
 
 def test_an_unreadable_run_raises_before_any_plan(tmp_path: Path) -> None:
-    # write_probe_run, then give entry CATALOG's response content {"_bodyFile": "bodies/gone.json"} and no text
-    with pytest.raises(RunUnreadableError, match="bodies/gone.json"):
+    # write_probe_run, then give entry ORDERS's response (recorded as text/html; recorded_values reads only HTML body files) content {"_bodyFile": "bodies/gone.html"} and no text
+    with pytest.raises(RunUnreadableError, match="bodies/gone.html"):
         secret_values(d, entries)
 
 @pytest.mark.parametrize(("text", "jwt"), [(JWT, True), ("eyJhbGciOiJIUzI1NiJ9", False), ("abc.def.ghi", False)])
@@ -634,8 +642,8 @@ git commit -m "feat: select the requests a logged-out probe replays, with every 
 - Create: `tests/unit/probe_site.py`, `tests/unit/test_observe_probe_send.py`; modify `tests/unit/conftest.py:32` (`observe_http_site`), to import `probe_site` beside it
 
 **Interfaces:**
-- Consumes: `ProbePlan`, `ProbeItem` (Task 5); `ProbeResponse`, `NotProbed`, `classify`, `runtime_catches` (Task 3); `normalize_media_type`, `normal_host`.
-- Produces in `observe/probe.py`: `ACCEPT_ENCODING: Final = "gzip, deflate, br"`, `MAX_REDIRECTS: Final = 5`, `TIMEOUT_SECONDS: Final = 10`, `MAX_BODY_BYTES: Final = 256 * 1024`; `ProbeOutcome = ProbeResponse | NotProbed`; `default_session() -> requests.Session`; `send(plan: ProbePlan, *, session_factory: Callable[[], requests.Session] | None = None, delay: float = 1.0, sleep: Callable[[float], None] = time.sleep) -> list[ProbeOutcome]` (one outcome per `plan.items`, in order).
+- Consumes: `ProbePlan`, `ProbeItem` (Task 5); `ProbeResponse`, `NotProbed`, `ProbeOutcome` (Task 3); `normalize_media_type`, `normal_host`.
+- Produces in `observe/probe.py`: `ACCEPT_ENCODING: Final = "gzip, deflate, br"`, `MAX_REDIRECTS: Final = 5`, `TIMEOUT_SECONDS: Final = 10`, `MAX_BODY_BYTES: Final = 256 * 1024`; `ProbeOutcome` imported from `har/logged_out.py`; `default_session() -> requests.Session`; `send(plan: ProbePlan, *, session_factory: Callable[[], requests.Session] | None = None, delay: float = 1.0, sleep: Callable[[float], None] = time.sleep) -> list[ProbeOutcome]` (one outcome per `plan.items`, in order).
 - Behaviour: the session from `(session_factory or default_session)()` gets `trust_env = False`, `headers.clear()`, and `cookies.set_policy(http.cookiejar.DefaultCookiePolicy(allowed_domains=[]))`. Each request: `session.request(method, url, headers={**dict(item.headers), "Accept-Encoding": ACCEPT_ENCODING}, data=body, proxies=requests.utils.get_environ_proxies(url), verify=os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE") or True, timeout=TIMEOUT_SECONDS, allow_redirects=False, stream=True)`. A 301, 302, 303, 307, or 308 with a `Location` is followed by hand up to `MAX_REDIRECTS` times: the target is `urljoin(current, location)`; a target whose `normal_host` fails `plan.in_scope` (or whose scheme is not http or https) is not requested and ends the chain with `offsite_host` set (the host, or the scheme when there is none); 303, and 301 or 302 after a POST, continue as a GET with no body; 307 and 308 keep the method and body. The final body is read with `iter_content` until `MAX_BODY_BYTES` and decoded with the response's encoding (UTF-8 when it names none or an unknown one), `errors="replace"`. `headers_sent` is the case-insensitive union over the hops of `list(response.request.headers)` plus `"Host"`; `proxy_used` is whether `requests.utils.select_proxy(url, proxies)` chose one on any hop; `retry_after` is whether the final response has a `Retry-After`. A `requests.RequestException` gives `NotProbed("request_failed")`. After a final status of 429, or 503 with `Retry-After`, every later item is `NotProbed("rate_limited")` and is not sent. `sleep(delay)` runs before every request but the first.
 
 - [ ] **Step 1: Write `tests/unit/probe_site.py`** (see Shared test helpers, `run_probe` included) **and the failing tests.**
@@ -733,7 +741,7 @@ def test_at_most_five_redirects_are_followed(tmp_path, probe_site) -> None:
     d, entries = probe_digest(write_probe_run(tmp_path))
     me = select(d, entries, set(), limit=1).items[0]
     loop = ProbeItem(recording=me.recording, url="https://myshop.example/loop", headers=me.headers, body=None)
-    (outcome,) = send(ProbePlan(host="myshop.example", items=(loop,), skipped=(), digest=d), session_factory=probe_site.session, delay=0)
+    (outcome,) = send(ProbePlan(host="myshop.example", items=(loop,), skipped=(), scope_root=primary_scope_root(d)), session_factory=probe_site.session, delay=0)
     assert [r.path for r in probe_site.received] == ["/loop"] * 6
     assert isinstance(outcome, ProbeResponse) and outcome.final_status == 302
 
@@ -757,6 +765,20 @@ def test_request_json_agrees_with_runtime_catches(tmp_path, probe_site) -> None:
             site_requests.json("GET", PATHS[entry.entry_index])
         checked.add((entry.probe_class, entry.login_signal))
     assert checked == {("rejected", None), ("login_page", "login_form"), ("login_page", "auth_path")}
+
+def test_request_text_agrees_with_runtime_catches(tmp_path, probe_site) -> None:
+    """The same pin for request_text stubs: it raises SessionRejectedError only where
+    runtime_catches(entry, "request_text") says so, and returns the page otherwise."""
+    result = run_probe(write_probe_run(tmp_path), probe_site)
+    site_requests = SiteRequests(probe_site.session(), "myshop", "https://myshop.example")
+    for entry in result.entries:
+        if entry.method != "GET" or entry.probe_class not in ("rejected", "login_page"):
+            continue
+        if runtime_catches(entry, "request_text"):
+            with pytest.raises(SessionRejectedError):
+                site_requests.text("GET", PATHS[entry.entry_index])
+        else:
+            assert isinstance(site_requests.text("GET", PATHS[entry.entry_index]), str)
 ```
 
 Run: `NO_COLOR=1 PYTHONDONTWRITEBYTECODE=1 uv run -p 3.12 --all-extras pytest -q -rf -n 4 tests/unit/test_observe_probe_send.py`
@@ -785,8 +807,8 @@ git commit -m "feat: send replays a probe plan without cookies or credentials, o
 
 **Interfaces:**
 - Produces in `contracts.py`: `Surface = Literal["endpoints", "info", "logged_out", "sidecar"]`, `LOGGED_OUT_SCHEMA: Final = 1`, `_CURRENT["logged_out"] = LOGGED_OUT_SCHEMA`; not in `CLI_SURFACES`.
-- Produces in `har/logged_out.py`: `LOGGED_OUT_FILE: Final = "logged-out.json"`; `Ignored(line: str)`; `to_json(entries: Sequence[LoggedOutEntry], outcomes: Sequence[ProbeResponse | NotProbed]) -> dict[str, Any]` returning `{"headers_sent": [...], "proxy_used": bool, "entries": [...]}` (headers sorted, deduplicated without regard to case; each entry with every key always present: `endpoint_key`, `entry_index`, `method`, `graphql`, `recorded_size`, `class`, `login_signal`, `not_probed`, `first_status`, `location` (`{"scheme", "host", "path"}` or null), `final_status`, `media_type`, `body_length`, `offsite_host`, `emptied_paths`, `emptied_count`); `read_logged_out(run_dir: Path) -> LoggedOut | Ignored | None`; `join(entries: Iterable[LoggedOutEntry], rows: Iterable[RowRef]) -> tuple[dict[int, LoggedOutEntry], int]` (keyed by `RowRef.position`; an entry goes to every row with its `entry_index`, else to every row whose `key` equals its `endpoint_key`, else counts as unjoined; an `entry_index` of None never matches by index).
-- Produces in `observe/probe.py`: `write_logged_out(run_dir: Path, entries: Sequence[LoggedOutEntry], outcomes: Sequence[ProbeOutcome], *, now: datetime | None = None) -> Path`, writing `json.dumps({**to_json(entries, outcomes), "schema": current_schema("logged_out"), "probed_at": (now or datetime.now(UTC)).isoformat(timespec="seconds")}, indent=2, sort_keys=True) + "\n"` with `write_private_file` and returning the path.
+- Produces in `har/logged_out.py`: `LOGGED_OUT_FILE: Final = "logged-out.json"`; `Ignored(line: str)`; `RunFacts(headers_sent: tuple[str, ...], proxy_used: bool)`; `run_facts(outcomes: Sequence[ProbeOutcome]) -> RunFacts` (header names sorted and deduplicated without regard to case; `proxy_used` true when any response used one); `to_json(entries: Sequence[LoggedOutEntry], facts: RunFacts) -> dict[str, Any]` returning `{"headers_sent": [...], "proxy_used": bool, "entries": [...]}` (headers sorted, deduplicated without regard to case; each entry with every key always present: `endpoint_key`, `entry_index`, `method`, `graphql`, `recorded_size`, `class`, `login_signal`, `not_probed`, `first_status`, `location` (`{"scheme", "host", "path"}` or null), `final_status`, `media_type`, `body_length`, `offsite_host`, `emptied_paths`, `emptied_count`); `read_logged_out(run_dir: Path) -> LoggedOut | Ignored | None`; `join(entries: Iterable[LoggedOutEntry], rows: Iterable[RowRef]) -> tuple[dict[int, LoggedOutEntry], int]` (keyed by `RowRef.position`; an entry goes to every row with its `entry_index`, else to every row whose `key` equals its `endpoint_key`, else counts as unjoined; an `entry_index` of None never matches by index).
+- Produces in `observe/probe.py`: `finish(plan: ProbePlan, outcomes: Sequence[ProbeOutcome]) -> tuple[tuple[LoggedOutEntry, ...], RunFacts]`, which is `entries_from([(s.recording, s.reason) for s in plan.skipped], list(zip((i.recording for i in plan.items), outcomes)))` and `run_facts(outcomes)`; `write_logged_out(run_dir: Path, entries: Sequence[LoggedOutEntry], facts: RunFacts, *, now: datetime | None = None) -> Path`, writing `json.dumps({**to_json(entries, facts), "schema": current_schema("logged_out"), "probed_at": (now or datetime.now(UTC)).isoformat(timespec="seconds")}, indent=2, sort_keys=True) + "\n"` with `write_private_file` and returning the path.
 - `Ignored` lines, exact: a missing or unknown schema gives `logged-out.json is ignored: its schema is missing or not one this graftpunk reads (a newer graftpunk wrote it, or it was edited); run gp observe probe again to replace it.`; anything else that does not read gives `logged-out.json is ignored: it cannot be read as a logged-out probe (<exception class name>); run gp observe probe again to replace it.`
 
 - [ ] **Step 1: Write the failing tests.**
@@ -807,7 +829,7 @@ _SKIP = LoggedOutEntry("GET /logout", 16, "GET", False, 0, not_probed="logout_ur
 _RESP = ProbeResponse(401, "", 401, "https://myshop.example/api/me", "application/json", '{"error": "x"}', 14, headers_sent=("User-Agent", "Host", "accept-encoding"), proxy_used=False)
 
 def test_the_file_round_trips(tmp_path: Path) -> None:
-    path = write_logged_out(tmp_path, (_ENTRY, _SKIP), (_RESP,), now=datetime(2026, 11, 27, tzinfo=UTC))
+    path = write_logged_out(tmp_path, (_ENTRY, _SKIP), run_facts((_RESP,)), now=datetime(2026, 11, 27, tzinfo=UTC))
     assert path == tmp_path / LOGGED_OUT_FILE
     read = read_logged_out(tmp_path)
     assert isinstance(read, LoggedOut)
@@ -818,14 +840,14 @@ def test_the_file_round_trips(tmp_path: Path) -> None:
     assert json.loads(path.read_text())["entries"][0]["class"] == "rejected"
 
 def test_the_file_is_private(tmp_path: Path) -> None:
-    assert stat.S_IMODE(write_logged_out(tmp_path, (_ENTRY,), (_RESP,)).stat().st_mode) == 0o600
+    assert stat.S_IMODE(write_logged_out(tmp_path, (_ENTRY,), run_facts((_RESP,))).stat().st_mode) == 0o600
 
 def test_no_file_reads_as_none(tmp_path: Path) -> None:
     assert read_logged_out(tmp_path) is None
 
 @pytest.mark.parametrize("schema", [{}, {"schema": 0}, {"schema": 2}, {"schema": "1"}], ids=["missing", "zero", "newer", "text"])
 def test_an_unknown_schema_is_ignored_with_one_line(tmp_path: Path, schema: dict[str, object]) -> None:
-    doc = json.loads(write_logged_out(tmp_path, (_ENTRY,), (_RESP,)).read_text())
+    doc = json.loads(write_logged_out(tmp_path, (_ENTRY,), run_facts((_RESP,))).read_text())
     del doc["schema"]
     (tmp_path / LOGGED_OUT_FILE).write_text(json.dumps({**doc, **schema}))
     read = read_logged_out(tmp_path)
@@ -852,7 +874,7 @@ def test_the_file_holds_no_body_cookie_header_value_or_proxy_url(tmp_path: Path,
     monkeypatch.setenv("HTTPS_PROXY", "http://ada:hunter2@proxy.myshop.example:3128")
     run_dir = write_probe_run(tmp_path)
     result = run_probe(run_dir, probe_site)
-    text = write_logged_out(run_dir, result.entries, result.outcomes).read_text()
+    text = write_logged_out(run_dir, result.entries, run_facts(result.outcomes)).read_text()
     for needle in (SESSION_VALUE, JWT, "web-7", "login required", "Print preview", "Ada", "proxy.myshop.example", "hunter2", "ref=promo", "Mozilla/5.0"):
         assert needle not in text, needle
     assert json.loads(text)["proxy_used"] is True
@@ -860,7 +882,7 @@ def test_the_file_holds_no_body_cookie_header_value_or_proxy_url(tmp_path: Path,
 def test_the_listed_headers_are_the_ones_the_server_saw(tmp_path: Path, probe_site) -> None:
     run_dir = write_probe_run(tmp_path)
     result = run_probe(run_dir, probe_site)
-    listed = json.loads(write_logged_out(run_dir, result.entries, result.outcomes).read_text())["headers_sent"]
+    listed = json.loads(write_logged_out(run_dir, result.entries, run_facts(result.outcomes)).read_text())["headers_sent"]
     assert {n.lower() for n in listed} == {n.lower() for r in probe_site.received for n, _ in r.headers}
 ```
 
@@ -869,7 +891,7 @@ The schema parametrisation builds four files by hand: no `schema` key, then `0`,
 Run: `NO_COLOR=1 PYTHONDONTWRITEBYTECODE=1 uv run -p 3.12 --all-extras pytest -q -rf -n 4 tests/unit/test_logged_out_file.py tests/unit/test_contracts.py`
 Expected: FAIL with `ImportError: cannot import name 'LOGGED_OUT_SCHEMA'`.
 
-- [ ] **Step 2: Implement the contracts surface, `to_json`, `read_logged_out` (with `refuse_unknown_schema("logged_out", doc.get("schema"))` first, then a parse that checks each Literal field against its tuple and each type, raising on anything else), `join`, and `write_logged_out`.** The reader catches `UnknownSchemaError` for the schema line and `(OSError, ValueError, TypeError, KeyError, RecursionError)` for the other; it never echoes file content.
+- [ ] **Step 2: Implement the contracts surface, `to_json`, `read_logged_out` (with an `isinstance(doc, dict)` check that raises `TypeError` first, then `refuse_unknown_schema("logged_out", doc.get("schema"))`, then a parse that checks each Literal field against its tuple and each type, raising on anything else), `join`, and `write_logged_out`.** The reader catches `UnknownSchemaError` for the schema line and `(OSError, ValueError, TypeError, KeyError, RecursionError)` for the other; it never echoes file content.
 
 - [ ] **Step 3: Run the tests.**
 
@@ -890,9 +912,9 @@ git commit -m "feat: logged-out.json, its versioned reader, the row join, and th
 - Test: `tests/unit/test_observe_probe_command.py`
 
 **Interfaces:**
-- Consumes: `resolve_run`, `_refuse_recording`; `DigestSource`, `digest`; `parse_har_file`, `HARParseError`; `secret_values` (Task 5); `select`, `describe_plan`, `MissingUserAgentError` (Task 5); `send` and `write_logged_out` through `from graftpunk.observe import probe as observe_probe` (so a test's patch of `graftpunk.observe.probe.default_session` is seen); `classify`, `NotProbed`, `read_logged_out`, `LoggedOut`, `summarize`, `describe_summary`; `RunUnreadableError`.
+- Consumes: `resolve_run`, `_refuse_recording`; `DigestSource`, `digest`; `parse_har_file`, `HARParseError`; `secret_values` (Task 5); `select`, `describe_plan`, `MissingUserAgentError` (Task 5); `send` and `write_logged_out` through `from graftpunk.observe import probe as observe_probe` (so a test's patch of `graftpunk.observe.probe.default_session` is seen); `plan_for` (Task 5) and `finish` (Task 7), the two halves `run_probe` shares; `describe_summary` and `RunDigest.logged_out_summary` (Task 9); `RunUnreadableError`. The command imports neither `read_logged_out` nor `summarize` (Ruling 6).
 - Produces: `observe_probe(ctx: typer.Context, session_name: str | None = None, run_id: str | None = None, *, yes: bool = False, limit: int = 50, delay: float = 1.0, dry_run: bool = False) -> None`, registered as `@observe_app.command("probe")`, options `--yes`, `--limit` (`min=1`), `--delay` (`min=0.0`), `--dry-run`. Help: `Replay the run's safe requests without the session and record what each endpoint answers logged out.`
-- Flow, in this order and with no other logic: session from the argument or `ctx.obj["observe_session"]` (refused as `observe_show` refuses); `resolve_run`; `DigestSource.from_run_dir`; `parse_har_file(...).entries` and `digest(source)` (`FileNotFoundError` and `HARParseError` go to `_refuse_recording`); `secret_values` (`RunUnreadableError` prints `Could not read the run: <message>` in red and exits 1); `select(..., limit=limit)` (`MissingUserAgentError` prints its message in red and exits 1); print `describe_plan` lines; `--dry-run` exits 0; when `plan.items` is non-empty and `--yes` is absent, `typer.confirm("Send these requests?", default=False, abort=True)`; `observe_probe.send(plan, delay=delay)`; entries are `classify(NotProbed(s.reason), s.recording)` for each skip followed by `classify(o, i.recording)` for each item and outcome; `write_logged_out`; print `Written: <path>`; print `describe_summary(summarize(read))` for `read = read_logged_out(run_dir)`. Every printed line goes through `escape` with `soft_wrap=True` and `highlight=False`.
+- Flow, in this order and with no other logic: session from the argument or `ctx.obj["observe_session"]` (refused as `observe_show` refuses); `resolve_run`; `DigestSource.from_run_dir`; `parse_har_file(...).entries` and `digest(source)` (`FileNotFoundError` and `HARParseError` go to `_refuse_recording`); `secret_values` (`RunUnreadableError` prints `Could not read the run: <message>` in red and exits 1); `select(..., limit=limit)` (`MissingUserAgentError` prints its message in red and exits 1); print `describe_plan` lines; `--dry-run` exits 0; when `plan.items` is non-empty and `--yes` is absent, `typer.confirm("Send these requests?", default=False, abort=True)`; `observe_probe.send(plan, delay=delay)`; `entries, facts = finish(plan, outcomes)`; `write_logged_out(run, entries, facts)`; print `Written: <path>`; build the digest again from the run (`digest(DigestSource.from_run_dir(run))`, which now reads the file just written, so the summary is checked against what is on disk) and print `describe_summary(d.logged_out_summary)`. Every printed line goes through `escape` with `soft_wrap=True` and `highlight=False`.
 
 - [ ] **Step 1: Write the failing tests.** Fixture `probe_env(tmp_path, monkeypatch, probe_site)`: patches `graftpunk.cli.observe_commands.OBSERVE_BASE_DIR` to `tmp_path`, `graftpunk.observe.probe.default_session` to `probe_site.session`, clears the proxy variables, and returns `write_probe_run(tmp_path)`. App built as `test_observe_commands._build_app` builds it.
 
@@ -936,9 +958,9 @@ def test_the_group_session_option_names_the_run(probe_env, probe_site) -> None:
     assert result.exit_code == 0, result.output
 
 def test_an_unreadable_run_is_a_one_line_refusal(probe_env, probe_site) -> None:
-    # give entry CATALOG's response {"_bodyFile": "bodies/gone.json"} in network.har
+    # give entry ORDERS's response (text/html) {"_bodyFile": "bodies/gone.html"} in network.har
     result = _invoke("--yes")
-    assert result.exit_code == 1 and "Could not read the run: cannot read bodies/gone.json" in result.output
+    assert result.exit_code == 1 and "Could not read the run: cannot read bodies/gone.html" in result.output
     assert probe_site.received == []
 
 def test_a_missing_user_agent_is_a_refusal(probe_env, probe_site) -> None:
@@ -993,7 +1015,7 @@ git commit -m "feat: gp observe probe records what each endpoint of a run answer
 - Produces: `DigestSource.logged_out: Path | None = field(default=None, metadata={OMIT_EMPTY: True})`, set by `from_run_dir` to `run_dir / LOGGED_OUT_FILE` when that is a file; `Endpoint.logged_out: LoggedOutEntry | None = field(default=None, metadata={OMIT_EMPTY: True})`; `RunDigest.logged_out_summary: LoggedOutSummary | None = field(default=None, metadata={OMIT_EMPTY: True})`; `RunDigest.logged_out_ignored: Ignored | None = field(default=None, repr=False, metadata={INTERNAL: True})`; private `_with_logged_out(source: DigestSource, endpoints: tuple[Endpoint, ...]) -> tuple[tuple[Endpoint, ...], LoggedOutSummary | None, Ignored | None]`, called on the final endpoints immediately before `RunDigest(...)` is built: no file gives the input unchanged; `Ignored` passes through; otherwise `join(read.entries, [RowRef(i, e.fixture_entry_index, e.key) for i, e in enumerate(endpoints) if not e.family_members])`, each joined row gets `replace(e, logged_out=entry)`, and the summary is `summarize(read, unjoined=unjoined)`.
 - Report: `_endpoint_block` appends `f"- {describe(endpoint.logged_out)}"` just before the `- examples:` line. `render_markdown` adds, after the Endpoints block and before `## Shared values`, `## Logged out` followed by `- <line>` for each `describe_summary` line, or `- <ignored.line>`, then a blank line; nothing when the run was not probed. `_projected_endpoint` adds `logged_out` only when the entry has a `probe_class`: `{"class", "login_signal", "final_status", "media_type", "emptied_paths"}` built field by field. The projection's schema rule is unchanged.
 
-- [ ] **Step 1: Write the failing tests.** Fixture `probed(tmp_path, probe_site)`: `run_dir = write_probe_run(tmp_path)`, `result = run_probe(run_dir, probe_site)`, `write_logged_out(run_dir, result.entries, result.outcomes)`, returns `run_dir`. `_digest(run_dir)` is `digest(DigestSource.from_run_dir(run_dir, session="myshop", run_id="run-1"))`.
+- [ ] **Step 1: Write the failing tests.** Fixture `probed(tmp_path, probe_site)`: `run_dir = write_probe_run(tmp_path)`, `result = run_probe(run_dir, probe_site)`, `write_logged_out(run_dir, result.entries, run_facts(result.outcomes))`, returns `run_dir`. `_digest(run_dir)` is `digest(DigestSource.from_run_dir(run_dir, session="myshop", run_id="run-1"))`.
 
 ```python
 def test_the_source_finds_the_file(probed) -> None:
@@ -1069,7 +1091,7 @@ def test_removing_the_file_renders_the_run_as_before(tmp_path, probe_site) -> No
     run_dir = write_probe_run(tmp_path)
     before = {f.__name__: f(_digest(run_dir)) for f in (render_markdown, render_json, render_endpoints_json)}
     result = run_probe(run_dir, probe_site)
-    write_logged_out(run_dir, result.entries, result.outcomes).unlink()
+    write_logged_out(run_dir, result.entries, run_facts(result.outcomes)).unlink()
     assert {f.__name__: f(_digest(run_dir)) for f in (render_markdown, render_json, render_endpoints_json)} == before
 ```
 
@@ -1093,15 +1115,15 @@ git commit -m "feat: the digest prints each endpoint's logged-out answer and the
 ### Task 10: What the scaffold suggests
 
 **Files:**
-- Modify: `src/graftpunk/devtools/scaffold/render.py` (`ScaffoldSpec` at 233-249; `_render_command_stub` notes loop near 1940; `_render_graphql_stub` notes at 1771-1775)
+- Modify: `src/graftpunk/devtools/scaffold/render.py` (`_render_command_stub` notes loop near 1940; `_render_graphql_stub` notes at 1771-1775)
 - Modify: `src/graftpunk/cli/scaffold_commands.py` (`plugin_new` after the digest; `_print_next_steps`)
 - Test: `tests/unit/test_scaffold_logged_out.py`
 
 **Interfaces:**
-- Consumes: `Endpoint.logged_out`, `RunDigest` (Task 9); `runtime_catches`, `read_logged_out`, `summarize`, `describe_summary`, `LoggedOut`, `Ignored`, `LoggedOutSummary`; `GP_FILL_MARKER` (`devtools/scaffold/policy.py`).
-- Produces: `ScaffoldSpec.logged_out_summary: LoggedOutSummary | None = None`; private `_logged_out_notes(endpoint: Endpoint, call: Literal["request_json", "request_text"]) -> list[str]`, added to each stub's notes (the GraphQL stub passes `"request_json"`), so `gp plugin add-command` stubs carry them too. `_print_next_steps` prints `describe_summary(spec.logged_out_summary)` lines before the fixture list, and before its early return. `plugin_new` reads `read_logged_out(run_dir)` after the digest, prints `ignored.line` for an `Ignored`, and passes `summarize(read)` for a `LoggedOut`.
+- Consumes: `Endpoint.logged_out`, `RunDigest.logged_out_summary`, `RunDigest.logged_out_ignored` (Task 9); `runtime_catches`, `describe_summary`; `GP_FILL_MARKER` (`devtools/scaffold/policy.py`).
+- Produces: private `_logged_out_notes(endpoint: Endpoint, call: Literal["request_json", "request_text"]) -> list[str]`, added to each stub's notes (the GraphQL stub passes `"request_json"`), so `gp plugin add-command` stubs carry them too. `_print_next_steps` prints `describe_summary(spec.digest.logged_out_summary)` lines when that is set, and `spec.digest.logged_out_ignored.line` when that is set, before the fixture list and before its early return. `ScaffoldSpec` gains no field and `plugin_new` reads no file of its own: the digest it already builds carries both.
 - Notes, exact copy, by the entry's class (no note for `redirect_offsite`, `rate_limited`, `not_found`, `server_error`, `other`, or a not-probed entry):
-  - `rejected` (either call), and `login_page` with `login_form` on `request_json`: `Logged out, this endpoint answered <HTTP <status> | a login form>: <call> raises SessionRejectedError then, so it needs no session check of its own (gp observe probe).`
+  - an entry for which `runtime_catches(entry, call)` is true (`_logged_out_notes` asks it, and lists no class of its own): `Logged out, this endpoint answered <HTTP <status> | a login form>: <call> raises SessionRejectedError then, so it needs no session check of its own (gp observe probe).`
   - `login_page` with `auth_path` on `request_json`: `GP-FILL: logged out, this endpoint ends on an auth path<, <location path>,> with a page that holds no password form, so request_json raises UnexpectedResponseError there, not SessionRejectedError; catch it and raise SessionRejectedError(...) for a dead session.`
   - `login_page` (either signal) on `request_text`: `GP-FILL: logged out, this endpoint answers a login page, and request_text decides by status alone, so it returns that page on a dead session; check the text and raise SessionRejectedError(...).`
   - `empty_data`: `GP-FILL: logged out, this endpoint answers <status> with <paths> empty, which no status check sees; check it, for example: if not body["data"]["viewer"]: raise SessionRejectedError(...)` (the example from the first stored path; with none stored, `check the field that is empty logged out` in its place).
@@ -1152,8 +1174,8 @@ def test_plugin_new_prints_the_summary_lines(probed, monkeypatch, tmp_path) -> N
     monkeypatch.setattr("graftpunk.cli.observe_commands.OBSERVE_BASE_DIR", probed.parent.parent)
     result = runner.invoke(_build_app(), ["plugin", "new", "myshop", "--from-run", "myshop", "--dir", str(tmp_path / "out")])
     assert result.exit_code == 0, result.output
-    read = read_logged_out(probed)
-    for line in describe_summary(summarize(read)):
+    d = digest(DigestSource.from_run_dir(probed))
+    for line in describe_summary(d.logged_out_summary):
         assert line in " ".join(result.output.split())
 
 def test_the_digest_and_plugin_new_print_the_same_suggested_check(probed, monkeypatch, tmp_path) -> None:
@@ -1171,9 +1193,9 @@ def test_an_ignored_file_prints_its_line_on_plugin_new(probed, monkeypatch, tmp_
 The CLI tests build the app as `tests/unit/test_scaffold_cli.py::_build_app` does, and the digest output comes from `gp observe digest myshop` on the same patched `OBSERVE_BASE_DIR`. The command names in `_stub` calls are the ones `_default_name` derives; confirm each in the rendered module on the first run and correct the literal in the test, never the renderer.
 
 Run: `NO_COLOR=1 PYTHONDONTWRITEBYTECODE=1 uv run -p 3.12 --all-extras pytest -q -rf -n 4 tests/unit/test_scaffold_logged_out.py`
-Expected: FAIL on the first assertion of each stub test (no logged-out note rendered) and with `TypeError` on `logged_out_summary` once the CLI tests reach it.
+Expected: FAIL on the first assertion of each stub test (no logged-out note rendered), and on the summary-line assertions of the CLI tests (plugin new prints no logged-out lines yet).
 
-- [ ] **Step 2: Implement `_logged_out_notes`, the `ScaffoldSpec` field, and the two `scaffold_commands.py` changes.** Notes go through `wrapped_comment_lines(note, indent=len(L2))` like the other notes.
+- [ ] **Step 2: Implement `_logged_out_notes` and the `_print_next_steps` change (no `ScaffoldSpec` change, no new read in `plugin_new`).** Notes go through `wrapped_comment_lines(note, indent=len(L2))` like the other notes.
 
 - [ ] **Step 3: Run the tests and the scaffold suites, the frozen goldens included.**
 
@@ -1193,13 +1215,13 @@ git commit -m "feat: gp plugin new writes a session check note per stub from the
 - Modify: `docs/PLUGIN_DEVELOPMENT.md` (a new `### What a dead session answers` under `## Understand`, after the digest options paragraph at about line 400)
 - Modify: `skills/graft/SKILL.md` (step 3 and the sentence near line 103 naming where live calls happen), `skills/graft/references/commands.md` (Understand block; the allow-rules paragraph), `skills/graft/references/digest.md`
 - Modify: `.claude-plugin/plugin.json` (`0.1.41` to `0.1.42`)
-- Modify: `README.md` (the "From recording to plugin" block, lines 432-436)
+- Modify: `README.md` (the "From recording to plugin" block, lines 433-437)
 - Modify: `CHANGELOG.md` (a `## [Unreleased]` section above `## [1.46.1]`)
 
 **Interfaces:**
 - Consumes: the command and options of Task 8; the digest lines of Task 9; the stub notes of Task 10.
 
-- [ ] **Step 1: The guide.** The new subsection says, in this order: what the probe is for (learn what each endpoint answers without the session, so the plugin can tell a dead session from a live one); `gp observe probe myshop --dry-run` and `gp observe probe myshop`, with `--yes`, `--limit N` (50), `--delay SECONDS` (1.0); which requests are replayed (one per row; GETs off auth, logout and the listed action segments; GraphQL POSTs whose every operation is a query; never a mutation, a mixed document, or a persisted query) and which are skipped and why; what is sent and never sent (the header lists from Global Constraints, no cookies, proxies from the environment, `~/.netrc` unused); the stops (429, or 503 with `Retry-After`); that `logged-out.json` (0600) holds no body, header value, or query value; the eleven classes in one list with a clause each; the digest's `- logged out:` line and `## Logged out` section; the stub notes; and the bot-defence warning. Every `gp` invocation in it must pass `tests/unit/test_plugin_development_guide.py`.
+- [ ] **Step 1: The guide.** The new subsection says, in this order: what the probe is for (learn what each endpoint answers without the session, so the plugin can tell a dead session from a live one); `gp observe probe myshop --dry-run` and `gp observe probe myshop`, with `--yes`, `--limit N` (50), `--delay SECONDS` (1.0); which requests are replayed (one per row; GETs off auth, logout and the listed action segments; GraphQL POSTs whose every operation is a query; never a mutation, a mixed document, or a persisted query) and which are skipped and why; what is sent and never sent (the header lists from Global Constraints, no cookies, proxies from the environment (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`), or on macOS and Windows from the system proxy settings when none is set, as requests chooses them, `~/.netrc` unused); the stops (429, or 503 with `Retry-After`); that `logged-out.json` (0600) holds no body, header value, or query value; the eleven classes in one list with a clause each; the digest's `- logged out:` line and `## Logged out` section; the stub notes; and the bot-defence warning. Every `gp` invocation in it must pass `tests/unit/test_plugin_development_guide.py`.
 - [ ] **Step 2: The skill.** `commands.md` Understand block gains `gp observe probe <session> <run> --dry-run` and `gp observe probe <session> <run> --yes`; the allow-rules paragraph says none is offered for `gp observe probe`, which sends requests to the live site. `SKILL.md` step 3, after the user's keep, rename, or drop answer and before scaffolding: ask in words "send each kept endpoint's recorded request to the live site once, without cookies or credentials, to learn what a dead session gets?"; on yes run the probe's `--dry-run` line, show its plan, then run its `--yes` line; on no, skip it. The sentence near line 103 that names the kick-the-tires step as the only live calls names the probe too. `digest.md`: after the paragraph ending "`content_type` and `shape`, never the call.", one sentence: after a probe, a row's `logged_out.class` says what a dead session gets; show it as a column. `digest.md` is at 119 lines and `test_each_reference_stays_short` requires fewer than 120: tighten the worked example's three-line opening sentence to two lines without changing what it says, so `wc -l skills/graft/references/digest.md` prints at most 119. No run of eight words may repeat the guide (`test_no_run_of_eight_words_from_the_guide`). Bump `.claude-plugin/plugin.json` to `0.1.42`.
 - [ ] **Step 3: README and changelog.** README: add `gp observe probe mybank --dry-run` between the digest and `gp plugin new` lines of the block, and one sentence before the block naming it as the optional logged-out check that feeds the stubs' session-check notes, linking the guide's new subsection. CHANGELOG `## [Unreleased]`: an `### Added` list with `gp observe probe` (what it sends, the file, the defaults), the digest's `logged out` line and section and the `logged_out` field of `--json` and `--endpoints-json` (optional, within the current endpoints schema), the stub notes, `graftpunk.har.logged_out`, `graftpunk.har.probe_select`, `graftpunk.har.model`, `is_auth_path`, `is_logout_path`, `in_primary_scope`, `document_definitions`, and the `logged_out` contracts surface; and an `### Upgrading` note that a run without `logged-out.json` digests and scaffolds byte for byte as before, and that the graft skill is 0.1.42.
 - [ ] **Step 4: Run the documentation suites, the skill version check, and the dash check.**
@@ -1210,7 +1232,7 @@ Expected: PASS.
 Run: `scripts/check-skill-version.sh main`
 Expected: exit 0, naming the bump to 0.1.42.
 
-Run: `grep -nP '[\x{2013}\x{2014}]' docs/PLUGIN_DEVELOPMENT.md README.md CHANGELOG.md skills/graft/SKILL.md skills/graft/references/*.md docs/superpowers/plans/2026-11-27-logged-out-probe.md`
+Run: `git diff -U0 origin/main -- docs/PLUGIN_DEVELOPMENT.md README.md CHANGELOG.md skills/graft/SKILL.md skills/graft/references/ docs/superpowers/plans/2026-11-27-logged-out-probe.md | python3 -c "import sys; bad=[l for l in sys.stdin if l.startswith('+') and ('\u2013' in l or '\u2014' in l)]; print(''.join(bad), end=''); sys.exit(1 if bad else 0)"`
 Expected: no output. Then the full gate.
 
 - [ ] **Step 5: Commit.**

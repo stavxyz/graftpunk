@@ -169,6 +169,8 @@ Writing the plan (`docs/superpowers/plans/2026-11-27-logged-out-probe.md`, Rulin
 
 1. An off-scope redirect is a `ProbeResponse` whose `offsite_host` is set, not a `NotProbed`: only `classify` can produce `redirect_offsite` with its host. `send` does not request that hop.
 2. `--limit` is applied by `select` (rows past it are skips with reason `over_limit`, so `--dry-run` prints the true count), and `--delay` by `send`.
-3. `to_json` and `write_logged_out` also take the outcomes, because the header names sent and whether a proxy was used come from the responses.
+3. `to_json` and `write_logged_out` also take the run's two file-level facts (the header names sent and whether a proxy was used), as a `RunFacts` value that `run_facts(outcomes)` reduces from the responses, so no response body reaches the writer.
 4. `empty_data` compares paths only while both sides are objects and depth is under 3; a parent object that is non-empty on both sides is descended into, not counted as a path still holding a value.
 5. The file stores emptied path names and an `emptied_count`, not whether each path was null, `[]`, `{}`, or missing, so a digest line reads `empty_data (data.viewer, data.orders)`; the ranking compares `emptied_count`.
+6. The digest is the only reader of `logged-out.json` for display. The probe command and `gp plugin new` print `RunDigest.logged_out_summary` and call neither `read_logged_out` nor `summarize`; `ScaffoldSpec` gains no field.
+7. Building a plan from a run (`plan_for`, in `devtools/probe_secrets.py`) and turning a plan and its outcomes into entries and facts (`finish`, in `observe/probe.py`) are named functions the command and the tests share. `host_in_scope` lives in `har/paths.py`.
