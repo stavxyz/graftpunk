@@ -60,7 +60,8 @@ ANONYMOUS_OPERATION = "(anonymous)"
 
 MAX_OPERATION_NAME = 128
 
-UNPARSED: Final = "unparsed"
+Unparsed = Literal["unparsed"]
+UNPARSED: Final[Unparsed] = "unparsed"
 """What :func:`document_definitions` answers for text that is not an executable
 GraphQL document."""
 
@@ -503,7 +504,7 @@ def _usable_name(name: str) -> bool:
     )
 
 
-def document_definitions(document: str) -> tuple[tuple[str, str], ...] | Literal["unparsed"]:
+def document_definitions(document: str) -> tuple[tuple[str, str], ...] | Unparsed:
     """``(name, kind)`` of every definition in *document*, in document order, or
     :data:`UNPARSED` when *document* is not an executable GraphQL document. *kind*
     is ``query``, ``mutation``, ``subscription``, or ``fragment`` (``query`` for the

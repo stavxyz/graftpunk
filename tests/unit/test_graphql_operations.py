@@ -186,9 +186,25 @@ class TestDocumentDefinitions:
             ("A", "query"),
             ("B", "mutation"),
         )
+        assert document_definitions("subscription S { s }") == (("S", "subscription"),)
 
     def test_the_shorthand_is_an_anonymous_query(self) -> None:
         assert document_definitions("{ viewer { id } }") == ((ANONYMOUS_OPERATION, "query"),)
+
+    def test_a_fragments_only_document_has_no_operation(self) -> None:
+        document = "fragment F on T { a }"
+        definitions = document_definitions(document)
+        assert definitions != UNPARSED
+        assert definitions
+        assert {kind for _, kind in definitions} == {"fragment"}
+        assert document_operation(document) is None
+
+    def test_an_unusable_name_is_anonymous_with_its_kind(self) -> None:
+        # The six-digit run makes holds_an_id reject the name, so the module files it
+        # as anonymous while the kind of the definition stays.
+        assert document_definitions("mutation Order_40912873 { cancel }") == (
+            (ANONYMOUS_OPERATION, "mutation"),
+        )
 
     @pytest.mark.parametrize("text", ["red shoes", "{}", "query {"])
     def test_a_document_that_does_not_parse_is_unparsed(self, text: str) -> None:
