@@ -148,6 +148,26 @@ def test_every_probed_endpoint_rejected_warns_of_bot_defence() -> None:
             ),
             "logged out: 200 application/json, empty_data (data, 1 more not shown)",
         ),
+        (
+            _e(
+                "empty_data",
+                first_status=200,
+                final_status=200,
+                emptied_paths=(),
+                emptied_count=2,
+            ),
+            "logged out: 200, empty_data (2 not shown)",
+        ),
+        (
+            _e(
+                "other",
+                first_status=302,
+                final_status=302,
+                location=Location("https", "myshop.example", "/x"),
+                media_type="text/html",
+            ),
+            "logged out: 302 to /x, text/html, other",
+        ),
         (_e(not_probed="secret_value"), "logged out: not probed (secret_value)"),
     ],
 )

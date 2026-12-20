@@ -507,10 +507,14 @@ def describe(entry: LoggedOutEntry) -> str:
     target = entry.offsite_host or (entry.location.path if entry.location else "")
     if target:
         answer = f"{answer} to {target}"
-    if entry.final_status != entry.first_status:
+    then = entry.final_status != entry.first_status
+    if then:
         answer = f"{answer}, then {entry.final_status}"
     if entry.media_type:
-        answer = f"{answer} {entry.media_type}"
+        # A media type right after a location is set off by a comma. After a "then"
+        # clause it describes the final status, so it stays attached by a space.
+        separator = ", " if target and not then else " "
+        answer = f"{answer}{separator}{entry.media_type}"
     return f"logged out: {answer}, {_class_label(entry)}"
 
 
