@@ -35,16 +35,18 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import Any
+from typing import Any, Final, Literal
 
 from graftpunk.har.paths import holds_an_id
 
 __all__ = [
     "ANONYMOUS_OPERATION",
     "MAX_OPERATION_NAME",
+    "UNPARSED",
     "DocumentFill",
     "FilledDocument",
     "GraphQLOperation",
+    "document_definitions",
     "document_operation",
     "filled_document",
     "form_state_value",
@@ -57,6 +59,10 @@ ANONYMOUS_OPERATION = "(anonymous)"
 """The key of every operation without a usable name; never a GraphQL Name."""
 
 MAX_OPERATION_NAME = 128
+
+UNPARSED: Final = "unparsed"
+"""What :func:`document_definitions` answers for text that is not an executable
+GraphQL document."""
 
 _NAME_RE = re.compile(r"[_A-Za-z][_0-9A-Za-z]*")
 _OPERATION_KEYWORDS = frozenset({"query", "mutation", "subscription"})
@@ -497,6 +503,20 @@ def _usable_name(name: str) -> bool:
     )
 
 
+def document_definitions(document: str) -> tuple[tuple[str, str], ...] | Literal["unparsed"]:
+    """``(name, kind)`` of every definition in *document*, in document order, or
+    :data:`UNPARSED` when *document* is not an executable GraphQL document. *kind*
+    is ``query``, ``mutation``, ``subscription``, or ``fragment`` (``query`` for the
+    ``{ ... }`` shorthand); *name* is gated as :func:`document_operation` gates it."""
+    parsed = _parsed(document)
+    if parsed is None:
+        return UNPARSED
+    return tuple(
+        (definition.name if _usable_name(definition.name) else ANONYMOUS_OPERATION, definition.kind)
+        for definition in parsed.definitions
+    )
+
+
 def document_operation(document: str) -> tuple[str, str] | None:
     """``(name, kind)`` of *document*'s first operation definition, or None when
     *document* is not an executable GraphQL document or holds no operation.
@@ -505,14 +525,10 @@ def document_operation(document: str) -> tuple[str, str] | None:
     :data:`ANONYMOUS_OPERATION` when it has none or one this module's gate files as
     anonymous (see the module docstring). Fragment definitions before it are
     skipped."""
-    parsed = _parsed(document)
-    if parsed is None:
+    definitions = document_definitions(document)
+    if definitions == UNPARSED:
         return None
-    for definition in parsed.definitions:
-        if definition.kind != "fragment":
-            name = definition.name if _usable_name(definition.name) else ANONYMOUS_OPERATION
-            return name, definition.kind
-    return None
+    return next((pair for pair in definitions if pair[1] != "fragment"), None)
 
 
 def operation_kind(document: str | None) -> str:

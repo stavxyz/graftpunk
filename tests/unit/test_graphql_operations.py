@@ -35,9 +35,12 @@ from graftpunk.har.digest import (
 )
 from graftpunk.har.graphql import (
     ANONYMOUS_OPERATION,
+    UNPARSED,
+    document_definitions,
     document_operation,
     filled_document,
     form_state_value,
+    operation_kind,
     operations_in,
     request_operation,
 )
@@ -173,6 +176,35 @@ class TestTheReader:
             operations_in({"query": graphql_har.ORDERS_DOCUMENT}, path=_PATH)
         info = graphql._parsed.cache_info()
         assert info.misses == 1
+
+
+class TestDocumentDefinitions:
+    def test_every_definition_in_order(self) -> None:
+        doc = "fragment F on T { a } query A { ...F } mutation B { b }"
+        assert document_definitions(doc) == (
+            ("F", "fragment"),
+            ("A", "query"),
+            ("B", "mutation"),
+        )
+
+    def test_the_shorthand_is_an_anonymous_query(self) -> None:
+        assert document_definitions("{ viewer { id } }") == ((ANONYMOUS_OPERATION, "query"),)
+
+    @pytest.mark.parametrize("text", ["red shoes", "{}", "query {"])
+    def test_a_document_that_does_not_parse_is_unparsed(self, text: str) -> None:
+        assert document_definitions(text) == UNPARSED
+        assert operation_kind(text) == "query"
+
+    def test_document_operation_is_the_first_operation_of_the_definitions(self) -> None:
+        for doc in (
+            graphql_har.ORDERS_DOCUMENT,
+            graphql_har.ADD_TO_CART_DOCUMENT,
+            "fragment F on T { a } mutation M { ...F }",
+        ):
+            definitions = document_definitions(doc)
+            assert definitions != UNPARSED
+            first = next(d for d in definitions if d[1] != "fragment")
+            assert document_operation(doc) == first
 
 
 class TestTheDocumentFile:
