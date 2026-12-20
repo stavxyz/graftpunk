@@ -1766,3 +1766,104 @@ class TestADeclaredRoleWithNoSecFetchSite:
         assert sent.headers["Sec-Fetch-Site"] == fetch_site
         assert sent.headers["Sec-Fetch-Mode"] == "cors"
         assert sent.headers["X-Api-Key"] == "k1"
+
+
+_FORM_WITH_TYPE = {
+    "form": {
+        **_IDENTITY_HEADERS,
+        "Accept": "text/html",
+        "Content-Type": "application/x-www-form-urlencoded",
+    },
+    "xhr": {
+        **_IDENTITY_HEADERS,
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    },
+}
+
+
+def _typed_wire() -> tuple[GraftpunkSession, _Wire]:
+    session = GraftpunkSession(header_roles=_FORM_WITH_TYPE, base_url="https://myshop.example")
+    wire = _Wire()
+    session.mount("https://", wire)
+    session.mount("http://", wire)
+    return session, wire
+
+
+class TestBodyTypeBeatsTheRole:
+    """A body requests encodes itself (files=, json=) keeps the Content-Type requests
+    computed; a role's Content-Type is for the bodies requests gives none of its own."""
+
+    def test_a_file_upload_with_form_fields_goes_as_multipart(self) -> None:
+        session, wire = _typed_wire()
+        session.post(
+            "https://myshop.example/imports",
+            data={"commit": "Next"},
+            files={"import_file": ("rows.csv", b"sku,qty\na1,2\n", "text/csv")},
+        )
+        sent = wire.sent[-1]
+        assert sent.headers["Content-Type"].startswith("multipart/form-data; boundary=")
+        assert b'name="import_file"; filename="rows.csv"' in sent.body
+
+    def test_a_file_upload_under_the_xhr_role_goes_as_multipart(self) -> None:
+        session, wire = _typed_wire()
+        session.put(
+            "https://myshop.example/avatar", files={"f": ("a.png", b"\x89PNG", "image/png")}
+        )
+        assert wire.sent[-1].headers["Content-Type"].startswith("multipart/form-data; boundary=")
+
+    def test_json_under_an_explicit_form_role_goes_as_json(self) -> None:
+        session, wire = _typed_wire()
+        session.request_with_role(
+            "form", "POST", "https://myshop.example/api/cart", json={"sku": "a1"}
+        )
+        assert wire.sent[-1].headers["Content-Type"] == "application/json"
+
+    def test_a_form_dict_keeps_the_roles_content_type(self) -> None:
+        session, wire = _typed_wire()
+        session.post("https://myshop.example/login", data={"user": "ada"})
+        assert wire.sent[-1].headers["Content-Type"] == "application/x-www-form-urlencoded"
+
+    def test_a_raw_string_body_takes_the_roles_content_type(self) -> None:
+        session, wire = _typed_wire()
+        session.post("https://myshop.example/login", data="user=ada")
+        assert wire.sent[-1].headers["Content-Type"] == "application/x-www-form-urlencoded"
+
+    def test_a_caller_content_type_still_wins_over_files(self) -> None:
+        session, wire = _typed_wire()
+        session.post(
+            "https://myshop.example/imports",
+            files={"f": ("rows.csv", b"a", "text/csv")},
+            headers={"Content-Type": "multipart/mixed; boundary=x"},
+        )
+        assert wire.sent[-1].headers["Content-Type"] == "multipart/mixed; boundary=x"
+
+    def test_the_session_headers_are_unchanged_after_an_upload(self) -> None:
+        session, _ = _typed_wire()
+        before = dict(session.headers)
+        session.post("https://myshop.example/imports", files={"f": ("rows.csv", b"a", "text/csv")})
+        assert dict(session.headers) == before
+
+    @pytest.mark.parametrize("status", [307, 308])
+    def test_a_redirect_that_keeps_the_body_keeps_multipart(self, status: int) -> None:
+        session = GraftpunkSession(header_roles=_FORM_WITH_TYPE, base_url="https://myshop.example")
+        wire = _Redirecting(
+            "https://myshop.example/imports", "https://myshop.example/imports/2", status
+        )
+        session.mount("https://", wire)
+        session.post(
+            "https://myshop.example/imports",
+            data={"commit": "Next"},
+            files={"f": ("rows.csv", b"a", "text/csv")},
+        )
+        first, hop = wire.sent
+        assert hop.url == "https://myshop.example/imports/2"
+        assert hop.headers["Content-Type"] == first.headers["Content-Type"]
+        assert hop.headers["Content-Type"].startswith("multipart/form-data; boundary=")
+
+    def test_a_form_redirect_that_keeps_the_body_keeps_the_roles_type(self) -> None:
+        session = GraftpunkSession(header_roles=_FORM_WITH_TYPE, base_url="https://myshop.example")
+        wire = _Redirecting("https://myshop.example/login", "https://myshop.example/login/2", 307)
+        session.mount("https://", wire)
+        session.post("https://myshop.example/login", data={"user": "ada"})
+        assert wire.sent[-1].headers["Content-Type"] == "application/x-www-form-urlencoded"

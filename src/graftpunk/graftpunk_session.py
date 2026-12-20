@@ -245,6 +245,8 @@ class _HopMarks:
     token names injected. *detected* is the role ``_detect_role`` gave the
     first request (None when the session has no roles), which a hop falls
     back to when *role* gives it nothing, and *method* that request's method.
+    *body_typed* is whether that request's body is one requests gives its own
+    ``Content-Type`` (``_body_is_typed``), so a hop that keeps the body keeps it.
     """
 
     role: str | None
@@ -253,11 +255,29 @@ class _HopMarks:
     csrf: frozenset[str]
     detected: str | None = None
     method: str = "GET"
+    body_typed: bool = False
 
 
 _LOWER_IDENTITY_HEADERS: Final[frozenset[str]] = frozenset(
     name.lower() for name in _BROWSER_IDENTITY_HEADERS
 )
+
+
+def _body_is_typed(request: requests.Request) -> bool:
+    """Whether requests gives *request*'s body a ``Content-Type`` of its own.
+
+    It does for ``files=`` (multipart with a boundary only it knows) and for
+    ``json=`` without ``data=``. Role headers are applied as session headers,
+    and requests sets the body's type only when no ``Content-Type`` is present
+    yet, so a role's would otherwise label a multipart upload as a urlencoded
+    form (a server then finds no file part) or a JSON body as a form.
+    """
+    return bool(request.files) or (not request.data and request.json is not None)
+
+
+def _without_content_type(headers: dict[str, str]) -> dict[str, str]:
+    """*headers* less any ``Content-Type``, in any case."""
+    return {name: value for name, value in headers.items() if name.lower() != "content-type"}
 
 
 def _layered(base: dict[str, str], over: dict[str, str]) -> dict[str, str]:
@@ -726,6 +746,12 @@ class GraftpunkSession(BrowserCookiesMixin, requests.Session):
             The response object.
         """
         role_headers = self._role_headers_for(role_name, url, method)
+        if _body_is_typed(
+            requests.Request(
+                files=kwargs.get("files"), data=kwargs.get("data"), json=kwargs.get("json")
+            )
+        ):
+            role_headers = _without_content_type(role_headers)
 
         if referer is not None:
             role_headers["Referer"] = self._resolve_referer(referer)
@@ -930,9 +956,15 @@ class GraftpunkSession(BrowserCookiesMixin, requests.Session):
         caller |= user_set
 
         detected = self._detect_role(request) if self._gp_header_roles else None
-        if detected is not None and (
-            role_headers := self._resolve_role(detected, request.url, request.method or "GET")
-        ):
+        body_typed = _body_is_typed(request)
+        role_headers = (
+            self._resolve_role(detected, request.url, request.method or "GET") or {}
+            if detected is not None
+            else {}
+        )
+        if body_typed:
+            role_headers = _without_content_type(role_headers)
+        if role_headers:
             # Apply role headers as session defaults (lowest priority).
             # Priority: request headers (caller-supplied) >
             # user-modified session headers > role > session defaults.
@@ -976,6 +1008,7 @@ class GraftpunkSession(BrowserCookiesMixin, requests.Session):
                 csrf=csrf,
                 detected=detected,
                 method=(request.method or "GET").upper(),
+                body_typed=body_typed,
             ),
         )
         return prepared
@@ -1023,7 +1056,7 @@ class GraftpunkSession(BrowserCookiesMixin, requests.Session):
             lower = name.lower()
             if lower in marks.caller or lower in _LOWER_IDENTITY_HEADERS:
                 continue
-            if lower == "content-type" and prepared_request.body is None:
+            if lower == "content-type" and (prepared_request.body is None or marks.body_typed):
                 continue
             headers[name] = value
             added.add(lower)
