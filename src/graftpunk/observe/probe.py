@@ -113,10 +113,10 @@ def _read_capped(response: requests.Response) -> bytes:
     return bytes(body[:MAX_BODY_BYTES])
 
 
-def _next_hop(current: str, location: str, plan: ProbePlan) -> tuple[str, str]:
-    """The URL a redirect from *current* to *location* would request, and the
-    host it names (or, with none, its scheme) when the chain may not go there,
-    else an empty string.
+def _sendable(target: str, plan: ProbePlan) -> tuple[str, str]:
+    """*target* as it would be requested, and the host it names (or, with none,
+    its scheme) when the probe may not send it there, else an empty string. The
+    one scope test for an item's own URL and every redirect hop.
 
     Scope is judged on the URL as requests prepares it and urllib3 reads its
     host, since that is where it would be sent; a target whose ``urlsplit`` host
@@ -124,10 +124,9 @@ def _next_hop(current: str, location: str, plan: ProbePlan) -> tuple[str, str]:
     off scope too.
 
     Raises:
-        ValueError: *location* cannot be read as a URL.
+        ValueError: *target* cannot be read as a URL.
         requests.RequestException: requests cannot prepare it.
     """
-    target = urljoin(current, location)
     parts = urlsplit(target)
     scheme = parts.scheme.lower()
     split_host = normal_host(scheme, parts.netloc)
@@ -154,7 +153,12 @@ def _fetch(
     """One item: the request and its in-scope redirects, the capped body, and
     the header names and proxy use of every hop. Every request but the run's
     *first* waits *delay* seconds, redirect hops included."""
-    url = item.url
+    try:
+        url, offsite = _sendable(item.url, plan)
+    except (ValueError, requests.RequestException):
+        return NotProbed("request_failed")
+    if offsite:
+        return NotProbed("off_scope_host")
     method = item.recording.method
     headers = {**dict(item.headers), "Accept-Encoding": ACCEPT_ENCODING}
     body = item.body.encode("utf-8") if item.body is not None else None
@@ -184,19 +188,17 @@ def _fetch(
                 names.setdefault(name.lower(), name)
             status = response.status_code
             location = response.headers.get("Location", "")
-            if status not in _REDIRECT_STATUSES or not location:
+            # hops counts the responses before this one, so at MAX_REDIRECTS this
+            # is request MAX_REDIRECTS + 1: the chain ends here, Location unread.
+            if status not in _REDIRECT_STATUSES or not location or len(hops) >= MAX_REDIRECTS:
                 hops.append((status, ""))
                 break
             try:
-                target, offsite = _next_hop(url, location, plan)
+                target, offsite = _sendable(urljoin(url, location), plan)
             except (ValueError, requests.RequestException):
                 response.close()
                 return NotProbed("request_failed")
             hops.append((status, target))
-            # hops counts the first response, so MAX_REDIRECTS + 1 requests
-            # are MAX_REDIRECTS redirects followed.
-            if len(hops) > MAX_REDIRECTS:
-                break
             if offsite:
                 offsite_host = offsite
                 break

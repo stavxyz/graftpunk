@@ -8,6 +8,7 @@ probe_site fixture clears the proxy variables itself.
 from __future__ import annotations
 
 import dataclasses
+import json
 from collections.abc import Callable
 from pathlib import Path
 
@@ -15,7 +16,7 @@ import pytest
 import requests
 
 import graftpunk.exceptions
-from graftpunk.devtools.probe_secrets import secret_values
+from graftpunk.devtools.probe_secrets import plan_for, secret_values
 from graftpunk.exceptions import SessionRejectedError
 from graftpunk.har.digest import primary_scope_root
 from graftpunk.har.logged_out import (
@@ -397,3 +398,29 @@ def test_a_redirect_hop_waits_the_delay_too(tmp_path, probe_site) -> None:
     _send_paths(tmp_path, probe_site, "/account", "/echo", delay=0.25, sleep=waits.append)
     assert [r.path for r in probe_site.received] == ["/account", "/login", "/echo"]
     assert waits == [0.25, 0.25]
+
+
+def test_an_item_url_that_would_reach_another_host_is_not_sent(tmp_path, probe_site) -> None:
+    # select reads myshop.example after the @ and keeps the row; requests would
+    # send to elsewhere.example, where _Refuse raises.
+    run_dir = write_probe_run(tmp_path)
+    har_path = run_dir / "network.har"
+    har = json.loads(har_path.read_text(encoding="utf-8"))
+    har["log"]["entries"][ME]["request"]["url"] = (
+        "https://elsewhere.example\\@myshop.example/api/me"
+    )
+    har_path.write_text(json.dumps(har), encoding="utf-8")
+    d, entries = probe_digest(run_dir)
+    plan = plan_for(d, entries, limit=50)
+    assert plan.items[0].recording.entry_index == ME
+    outcomes = send(plan, session_factory=probe_site.session, delay=0)
+    assert outcomes[0] == NotProbed("off_scope_host")
+    assert "/api/me" not in [r.path for r in probe_site.received]
+    assert probe_site.received[0].path == "/graphql"
+
+
+def test_the_last_hop_ends_the_chain_without_reading_its_location(tmp_path, probe_site) -> None:
+    _, (outcome,) = _send_paths(tmp_path, probe_site, "/hop1")
+    assert [r.path for r in probe_site.received] == [f"/hop{n}" for n in range(1, 7)]
+    assert isinstance(outcome, ProbeResponse) and outcome.final_status == 302
+    assert outcome.first_location == "https://myshop.example/hop2"
