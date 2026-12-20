@@ -41,6 +41,7 @@ from tests.unit.probe_har import (
     MIXED,
     ORDERS,
     PATHS,
+    PERSISTED_GET,
     PRINT,
     PROMO,
     SEARCH,
@@ -125,6 +126,7 @@ def test_each_skip_has_its_reason(run: Run) -> None:
         UNSUBSCRIBE: "unsafe_segment",
         SESSION_API: "auth_url",
         GET_MUTATION: "not_a_query",
+        PERSISTED_GET: "persisted_query",
     }
 
 
@@ -175,6 +177,83 @@ def test_an_encoded_or_parameterised_action_path_is_skipped(
     url = f"https://myshop.example{path}"
     entries[CATALOG] = replace(entries[CATALOG], request=replace(entries[CATALOG].request, url=url))
     assert _reasons(select(d, entries, set()))[CATALOG] == reason
+
+
+def _with_url(entries: list[HAREntry], index: int, url: str) -> list[HAREntry]:
+    entries = list(entries)
+    entries[index] = replace(entries[index], request=replace(entries[index].request, url=url))
+    return entries
+
+
+@pytest.mark.parametrize(
+    ("query", "reason"),
+    [
+        ("?query=red%20shoes", "unparsed_document"),
+        ("?query=query%20Q%20%7B%20a%20%7D&extensions=%7B%22persistedQuery%22%3A%7B%7D%7D", None),
+        ("?extensions=%7B%22persistedQuery%22%3A%7B%7D%7D", "persisted_query"),
+        ("?extensions=%7B%22other%22%3A1%7D", None),
+        ("?extensions=not-json", None),
+    ],
+)
+def test_a_get_on_a_graphql_path_is_read_as_graphql(
+    run: Run, query: str, reason: str | None
+) -> None:
+    d, entries = run
+    entries = _with_url(entries, CATALOG, f"https://myshop.example/api/GraphQL{query}")
+    assert _reasons(select(d, entries, set())).get(CATALOG) == reason
+
+
+def test_an_unparsed_query_parameter_off_a_graphql_path_is_a_search_term(run: Run) -> None:
+    d, entries = run
+    entries = _with_url(entries, CATALOG, "https://myshop.example/api/catalog?query=red%20shoes")
+    plan = select(d, entries, set())
+    assert CATALOG not in _reasons(plan)
+    assert CATALOG in [i.recording.entry_index for i in plan.items]
+
+
+@pytest.mark.parametrize(
+    "path", ["/api/catalog/delete.json", "/api/catalog%2Fdelete", "/api/catalog%2FRemove.v2;x=1"]
+)
+def test_an_action_hidden_by_an_extension_or_an_encoded_slash_is_skipped(
+    run: Run, path: str
+) -> None:
+    d, entries = run
+    entries = _with_url(entries, CATALOG, f"https://myshop.example{path}")
+    assert _reasons(select(d, entries, set()))[CATALOG] == "unsafe_segment"
+
+
+def test_a_segment_that_only_contains_an_action_word_is_replayed(run: Run) -> None:
+    d, entries = run
+    entries = _with_url(entries, CATALOG, "https://myshop.example/api/deleted-items")
+    assert CATALOG not in _reasons(select(d, entries, set()))
+
+
+_QUERY = {"operationName": "Viewer", "query": "query Viewer { viewer { id } }"}
+
+
+@pytest.mark.parametrize(
+    ("batch", "reason"),
+    [
+        ([_QUERY, {"operationName": "Drop", "query": "mutation Drop { drop }"}], "not_a_query"),
+        (
+            [
+                _QUERY,
+                {
+                    "operationName": "Wishlist",
+                    "extensions": {"persistedQuery": {"version": 1, "sha256Hash": "d" * 64}},
+                },
+            ],
+            "persisted_query",
+        ),
+        ([_QUERY, {"operationName": "Odd", "query": {"not": "a string"}}], "unparsed_document"),
+    ],
+)
+def test_a_batch_is_judged_by_every_element(run: Run, batch: list, reason: str) -> None:
+    d, entries = run
+    entries = list(entries)
+    request = replace(entries[VIEWER].request, post_data=json.dumps(batch))
+    entries[VIEWER] = replace(entries[VIEWER], request=request)
+    assert _reasons(select(d, entries, set()))[VIEWER] == reason
 
 
 def test_a_negative_limit_is_refused(run: Run) -> None:
@@ -366,7 +445,7 @@ def test_describe_plan(run: Run) -> None:
     assert lines[0] == "host: myshop.example"
     assert lines[1] == "requests: 14, one at a time"
     assert "  GET /api/me" in lines
-    assert "skipped: 10" in lines
+    assert "skipped: 11" in lines
     assert "  GET /api/search: secret_value" in lines
     assert any(line.endswith(": secret_value") for line in lines)
     assert lines[-4:] == [

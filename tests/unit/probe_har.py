@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from urllib.parse import quote
 
 from graftpunk.har.digest import DigestSource, RunDigest, digest
 from graftpunk.har.parser import HAREntry, parse_har_file
@@ -45,6 +46,7 @@ SESSION_API = 20
 GET_MUTATION = 21
 SLOW_DOWN = 22
 AFTER = 23
+PERSISTED_GET = 24
 
 PATHS: dict[int, str] = {
     ME: "/api/me",
@@ -71,6 +73,8 @@ PATHS: dict[int, str] = {
     GET_MUTATION: "/graphql?query=mutation%20Drop%20%7B%20drop%20%7D",
     SLOW_DOWN: "/api/slow-down",
     AFTER: "/api/after",
+    PERSISTED_GET: "/api/graphql?operationName=DeleteAll&extensions="
+    + quote(json.dumps({"persistedQuery": {"version": 1, "sha256Hash": "c" * 64}})),
 }
 
 # Every recorded body but ME's is at least this long, so the smallest recording,
@@ -225,6 +229,7 @@ def entries() -> list[dict]:
         _json("GET", GET_MUTATION, {"data": {"drop": True}}),
         _json("GET", SLOW_DOWN, {"ok": True}),
         _json("GET", AFTER, {"ok": True}),
+        _json("GET", PERSISTED_GET, {"data": {"deleteAll": True}}),
     ]
     assert len(recorded) == len(PATHS)
     return recorded

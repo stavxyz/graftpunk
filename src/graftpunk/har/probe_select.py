@@ -11,6 +11,7 @@ into the plan. Pure: it sends nothing and imports nothing from ``observe/`` or
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Iterable, Iterator, Sequence, Set
 from dataclasses import dataclass
@@ -182,6 +183,40 @@ def _graphql_reason(entry: HAREntry) -> NotProbedReason | None:
     return "not_a_query" if _not_a_query(documents) else None
 
 
+def _action_names(path: str) -> Iterator[str]:
+    """Each segment of the percent-decoded *path* (an encoded ``/`` splits too),
+    casefolded and without its ``;params``, as written and with a trailing
+    ``.ext`` removed."""
+    for segment in unquote(path).split("/"):
+        name = segment.split(";")[0].casefold()
+        yield name
+        yield name.rpartition(".")[0] if "." in name else name
+
+
+def _persisted_extensions(text: str) -> bool:
+    try:
+        extensions = json.loads(text)
+    except ValueError:
+        return False
+    return isinstance(extensions, dict) and "persistedQuery" in extensions
+
+
+def _get_graphql_reason(path: str, query: str) -> NotProbedReason | None:
+    params = parse_qsl(query, keep_blank_values=True)
+    documents = [value for name, value in params if name == "query"]
+    parsed = [d for d in documents if document_definitions(d) != UNPARSED]
+    if _not_a_query(parsed):
+        return "not_a_query"
+    if not parsed and any(
+        name == "extensions" and _persisted_extensions(value) for name, value in params
+    ):
+        return "persisted_query"
+    # On any other path a query parameter is a search term, not a document.
+    if len(parsed) < len(documents) and "graphql" in path.casefold():
+        return "unparsed_document"
+    return None
+
+
 def _get_reason(row: Endpoint, url: str) -> NotProbedReason | None:
     parts = urlsplit(url)
     # A percent-encoded spelling of a login or logout path reaches the same handler.
@@ -192,13 +227,9 @@ def _get_reason(row: Endpoint, url: str) -> NotProbedReason | None:
         return "logout_url"
     if row.login_flow:
         return "login_flow"
-    names = (segment.split(";")[0].casefold() for segment in _segments(parts.path))
-    if any(name in UNSAFE_SEGMENTS for name in names):
+    if any(name in UNSAFE_SEGMENTS for name in _action_names(parts.path)):
         return "unsafe_segment"
-    queries = [value for name, value in parse_qsl(parts.query) if name == "query"]
-    if _not_a_query(queries):
-        return "not_a_query"
-    return None
+    return _get_graphql_reason(parts.path, parts.query)
 
 
 def _reason(
