@@ -22,6 +22,19 @@ Routes (logged-out answers):
     GET  /api/slow-down    429, ``Retry-After: 30``
     GET  /api/after        200 JSON
     GET  /loop             302 to /loop
+
+Routes for single-request tests (GET, and POST where a method is kept or changed):
+    /see-other, /moved, /found, /temporary, /permanent
+                           303, 301, 302, 307, 308 to /echo
+    /echo                  200 JSON
+    /backslash             302 to https://elsewhere.example\\@myshop.example/x
+    /bad-ipv6              302 to http://[::1/x (no URL can be read from it)
+    /mailto                302 to mailto:help@myshop.example
+    GET  /ok-bad-location  200 ``ok``, with ``Location: http://[::1/x``
+    GET  /base64           200 HTML declaring ``charset=base64``
+    GET  /busy             503, ``Retry-After: 5``
+    GET  /down             503, no ``Retry-After``
+    GET  /big-offsite      302 to https://elsewhere.example/landing, a 3 MiB body
 """
 
 from __future__ import annotations
@@ -41,7 +54,6 @@ from requests.adapters import HTTPAdapter
 from graftpunk.devtools.probe_secrets import plan_for
 from graftpunk.har.logged_out import LoggedOutEntry, ProbeOutcome
 from graftpunk.har.probe_select import ProbePlan
-from graftpunk.observe.probe import finish, send
 from tests.unit.probe_har import probe_digest
 
 SITE = "https://myshop.example"
@@ -56,6 +68,7 @@ PROXY_VARIABLES = (
     "no_proxy",
 )
 BIG_BODY_BYTES = 300 * 1024
+OFFSITE_BODY_BYTES = 3 * 1024 * 1024
 
 _JSON = "application/json"
 _HTML = "text/html; charset=utf-8"
@@ -100,6 +113,28 @@ _GET_ROUTES: dict[str, tuple[int, bytes, str, dict[str, str]]] = {
     "/api/slow-down": (429, b'{"error": "slow down"}', _JSON, {"Retry-After": "30"}),
     "/api/after": (200, b'{"ok": true}', _JSON, {}),
     "/loop": (302, b"", _HTML, {"Location": "/loop"}),
+    "/ok-bad-location": (200, b"ok", "text/plain", {"Location": "http://[::1/x"}),
+    "/base64": (200, "<html><body>café</body></html>".encode(), "text/html; charset=base64", {}),
+    "/busy": (503, b'{"error": "busy"}', _JSON, {"Retry-After": "5"}),
+    "/down": (503, b'{"error": "down"}', _JSON, {}),
+    "/big-offsite": (
+        302,
+        b"x" * OFFSITE_BODY_BYTES,
+        _HTML,
+        {"Location": "https://elsewhere.example/landing"},
+    ),
+}
+
+# Answered the same way to a GET and a POST.
+_REDIRECTS: dict[str, tuple[int, str]] = {
+    "/see-other": (303, "/echo"),
+    "/moved": (301, "/echo"),
+    "/found": (302, "/echo"),
+    "/temporary": (307, "/echo"),
+    "/permanent": (308, "/echo"),
+    "/backslash": (302, "https://elsewhere.example\\@myshop.example/x"),
+    "/bad-ipv6": (302, "http://[::1/x"),
+    "/mailto": (302, "mailto:help@myshop.example"),
 }
 
 
@@ -124,9 +159,22 @@ def _handler(received: list[Received]) -> type[BaseHTTPRequestHandler]:
             with contextlib.suppress(OSError):
                 self.wfile.write(body)
 
+        def _shared(self, path: str) -> bool:
+            """Answer a route that GET and POST share; False when *path* is none."""
+            if path in _REDIRECTS:
+                status, location = _REDIRECTS[path]
+                self._send(status, b"", _HTML, Location=location)
+                return True
+            if path == "/echo":
+                self._send(200, b'{"ok": true}', _JSON)
+                return True
+            return False
+
         def do_GET(self) -> None:
             self._record()
             path = self.path.split("?")[0]
+            if self._shared(path):
+                return
             if path == "/api/hangup":
                 self.close_connection = True
                 return
@@ -140,6 +188,8 @@ def _handler(received: list[Received]) -> type[BaseHTTPRequestHandler]:
 
         def do_POST(self) -> None:
             body = self._record()
+            if self._shared(self.path):
+                return
             if self.path == "/graphql" and b"Viewer" in body:
                 self._send(200, b'{"data": {"viewer": null, "orders": []}}', _JSON)
             elif self.path == "/graphql" and b"Cart" in body:
@@ -219,6 +269,10 @@ class ProbeRun:
 
 def run_probe(run_dir: Path, site: ProbeSite, *, delay: float = 0.0) -> ProbeRun:
     """Probe the run at *run_dir* against *site*, as the command does without the prompt."""
+    # Imported here so an import error in the probe fails the probe tests only,
+    # not the collection of every test through conftest.
+    from graftpunk.observe.probe import finish, send
+
     digest, har = probe_digest(run_dir)
     plan = plan_for(digest, har, limit=50)
     outcomes = send(plan, session_factory=site.session, delay=delay)

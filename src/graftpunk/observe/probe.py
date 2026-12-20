@@ -21,6 +21,7 @@ from typing import Final
 from urllib.parse import urljoin, urlsplit
 
 import requests
+import urllib3.util
 
 from graftpunk.har.logged_out import (
     LoggedOutEntry,
@@ -69,6 +70,11 @@ def _harden(session: requests.Session) -> requests.Session:
     session.trust_env = False
     session.headers.clear()
     session.cookies.set_policy(http.cookiejar.DefaultCookiePolicy(allowed_domains=[]))
+    # Even with allow_redirects=False, Session.send runs one resolve_redirects
+    # step on a 3xx: it buffers the whole body with no cap and parses Location
+    # itself. With no redirect target it does neither, so _fetch is the only
+    # reader of Location and _read_capped the only reader of a body.
+    session.get_redirect_target = lambda response: None  # ty: ignore[invalid-assignment]
     return session
 
 
@@ -77,16 +83,25 @@ def _verify() -> str | bool:
 
 
 def _charset(content_type: str) -> str:
+    """The text encoding *content_type* names, or UTF-8 when it names none, an
+    unknown one, or a bytes-to-bytes codec such as ``base64``."""
     message = Message()
     message["Content-Type"] = content_type
     charset = message.get_content_charset()
-    if charset:
-        try:
-            codecs.lookup(charset)
-        except LookupError:
-            return "utf-8"
-        return charset
-    return "utf-8"
+    if not charset:
+        return "utf-8"
+    try:
+        info = codecs.lookup(charset)
+    except LookupError:
+        return "utf-8"
+    return charset if getattr(info, "_is_text_encoding", False) else "utf-8"
+
+
+def _decode(raw: bytes, content_type: str) -> str:
+    try:
+        return raw.decode(_charset(content_type), errors="replace")
+    except (LookupError, UnicodeError):
+        return raw.decode("utf-8", errors="replace")
 
 
 def _read_capped(response: requests.Response) -> bytes:
@@ -98,19 +113,47 @@ def _read_capped(response: requests.Response) -> bytes:
     return bytes(body[:MAX_BODY_BYTES])
 
 
-def _offsite(target: str, plan: ProbePlan) -> str:
-    """The host (or, with none, the scheme) of *target* when the chain may not
-    go there, else an empty string."""
+def _next_hop(current: str, location: str, plan: ProbePlan) -> tuple[str, str]:
+    """The URL a redirect from *current* to *location* would request, and the
+    host it names (or, with none, its scheme) when the chain may not go there,
+    else an empty string.
+
+    Scope is judged on the URL as requests prepares it and urllib3 reads its
+    host, since that is where it would be sent; a target whose ``urlsplit`` host
+    disagrees (a backslash before ``@`` ends the authority for urllib3 only) is
+    off scope too.
+
+    Raises:
+        ValueError: *location* cannot be read as a URL.
+        requests.RequestException: requests cannot prepare it.
+    """
+    target = urljoin(current, location)
     parts = urlsplit(target)
-    host = normal_host(parts.scheme, parts.netloc)
-    if parts.scheme.lower() in _HTTP_SCHEMES and host and plan.in_scope(host):
-        return ""
-    return host or parts.scheme or target
+    scheme = parts.scheme.lower()
+    split_host = normal_host(scheme, parts.netloc)
+    if scheme not in _HTTP_SCHEMES:
+        return target, split_host or scheme or target
+    prepared = requests.Request("GET", target).prepare().url or ""
+    sent = urllib3.util.parse_url(prepared)
+    netloc = f"{sent.host or ''}:{sent.port}" if sent.port is not None else sent.host or ""
+    sent_host = normal_host(scheme, netloc)
+    if not sent_host or sent_host != split_host or not plan.in_scope(sent_host):
+        return prepared, sent_host or split_host or scheme
+    return prepared, ""
 
 
-def _fetch(session: requests.Session, plan: ProbePlan, item: ProbeItem) -> ProbeOutcome:
+def _fetch(
+    session: requests.Session,
+    plan: ProbePlan,
+    item: ProbeItem,
+    *,
+    delay: float,
+    sleep: Callable[[float], None],
+    first: bool,
+) -> ProbeOutcome:
     """One item: the request and its in-scope redirects, the capped body, and
-    the header names and proxy use of every hop."""
+    the header names and proxy use of every hop. Every request but the run's
+    *first* waits *delay* seconds, redirect hops included."""
     url = item.url
     method = item.recording.method
     headers = {**dict(item.headers), "Accept-Encoding": ACCEPT_ENCODING}
@@ -122,6 +165,8 @@ def _fetch(session: requests.Session, plan: ProbePlan, item: ProbeItem) -> Probe
     offsite_host = ""
     try:
         while True:
+            if hops or not first:
+                sleep(delay)
             proxies = requests.utils.get_environ_proxies(url)
             proxy_used = proxy_used or requests.utils.select_proxy(url, proxies) is not None
             response = session.request(
@@ -139,18 +184,21 @@ def _fetch(session: requests.Session, plan: ProbePlan, item: ProbeItem) -> Probe
                 names.setdefault(name.lower(), name)
             status = response.status_code
             location = response.headers.get("Location", "")
+            if status not in _REDIRECT_STATUSES or not location:
+                hops.append((status, ""))
+                break
             try:
-                target = urljoin(url, location) if location else ""
-                urlsplit(target)
-            except ValueError:
-                # A Location urlsplit cannot read, such as a broken IPv6 literal.
+                target, offsite = _next_hop(url, location, plan)
+            except (ValueError, requests.RequestException):
                 response.close()
                 return NotProbed("request_failed")
             hops.append((status, target))
-            if status not in _REDIRECT_STATUSES or not target or len(hops) > MAX_REDIRECTS:
+            # hops counts the first response, so MAX_REDIRECTS + 1 requests
+            # are MAX_REDIRECTS redirects followed.
+            if len(hops) > MAX_REDIRECTS:
                 break
-            offsite_host = _offsite(target, plan)
-            if offsite_host:
+            if offsite:
+                offsite_host = offsite
                 break
             response.close()
             if status == 303 or (status in (301, 302) and method == "POST"):
@@ -171,7 +219,7 @@ def _fetch(session: requests.Session, plan: ProbePlan, item: ProbeItem) -> Probe
         final_status=status,
         final_url=url,
         media_type=normalize_media_type(content_type),
-        text=raw.decode(_charset(content_type), errors="replace"),
+        text=_decode(raw, content_type),
         body_length=len(raw),
         offsite_host=offsite_host,
         retry_after="Retry-After" in response.headers,
@@ -208,9 +256,7 @@ def send(
             if stopped:
                 outcomes.append(NotProbed("rate_limited"))
                 continue
-            if outcomes:
-                sleep(delay)
-            outcome = _fetch(session, plan, item)
+            outcome = _fetch(session, plan, item, delay=delay, sleep=sleep, first=not outcomes)
             outcomes.append(outcome)
             stopped = _rate_limited(outcome)
     finally:

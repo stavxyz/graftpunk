@@ -7,6 +7,10 @@ probe_site fixture clears the proxy variables itself.
 
 from __future__ import annotations
 
+import dataclasses
+from collections.abc import Callable
+from pathlib import Path
+
 import pytest
 import requests
 
@@ -14,7 +18,15 @@ import graftpunk.exceptions
 from graftpunk.devtools.probe_secrets import secret_values
 from graftpunk.exceptions import SessionRejectedError
 from graftpunk.har.digest import primary_scope_root
-from graftpunk.har.logged_out import LoggedOutEntry, ProbeResponse, runtime_catches, runtime_raises
+from graftpunk.har.logged_out import (
+    LoggedOutEntry,
+    NotProbed,
+    ProbeOutcome,
+    ProbeResponse,
+    classify,
+    runtime_catches,
+    runtime_raises,
+)
 from graftpunk.har.probe_select import ProbeItem, ProbePlan, select
 from graftpunk.observe.probe import MAX_BODY_BYTES, send
 from graftpunk.plugins.site_requests import SiteRequests
@@ -38,7 +50,7 @@ from tests.unit.probe_har import (
     probe_digest,
     write_probe_run,
 )
-from tests.unit.probe_site import ProbeRun, run_probe
+from tests.unit.probe_site import OFFSITE_BODY_BYTES, ProbeRun, ProbeSite, run_probe
 
 
 def _by_index(result: ProbeRun) -> dict[int, LoggedOutEntry]:
@@ -243,3 +255,145 @@ def test_request_text_agrees_with_runtime_catches(tmp_path, probe_site) -> None:
                 site_requests.text("GET", PATHS[entry.entry_index])
         else:
             assert isinstance(site_requests.text("GET", PATHS[entry.entry_index]), str)
+
+
+def _send_paths(
+    tmp_path: Path,
+    probe_site: ProbeSite,
+    *paths: str,
+    method: str = "GET",
+    body: str | None = None,
+    delay: float = 0,
+    sleep: Callable[[float], None] | None = None,
+    session_factory: Callable[[], requests.Session] | None = None,
+) -> tuple[ProbePlan, list[ProbeOutcome]]:
+    """Send one item per path of the local site, each carrying ME's headers."""
+    d, entries = probe_digest(write_probe_run(tmp_path))
+    me = select(d, entries, set(), limit=1).items[0]
+    recording = dataclasses.replace(me.recording, method=method)
+    headers = me.headers + ((("Content-Type", "application/json"),) if body is not None else ())
+    items = tuple(
+        ProbeItem(recording=recording, url=f"https://myshop.example{p}", headers=headers, body=body)
+        for p in paths
+    )
+    plan = ProbePlan(
+        host="myshop.example", items=items, skipped=(), scope_root=primary_scope_root(d)
+    )
+    outcomes = send(
+        plan,
+        session_factory=session_factory or probe_site.session,
+        delay=delay,
+        sleep=sleep or (lambda _: None),
+    )
+    return plan, outcomes
+
+
+def _header_names(received) -> set[str]:  # noqa: ANN001
+    return {name.lower() for name, _ in received.headers}
+
+
+def test_a_backslash_before_the_at_sign_is_judged_by_where_it_would_go(
+    tmp_path, probe_site
+) -> None:
+    # urlsplit reads myshop.example after the @; urllib3 ends the host at the
+    # backslash and would send to elsewhere.example, where _Refuse raises.
+    plan, (outcome,) = _send_paths(tmp_path, probe_site, "/backslash")
+    assert isinstance(outcome, ProbeResponse)
+    assert outcome.offsite_host == "elsewhere.example"
+    assert classify(outcome, plan.items[0].recording).probe_class == "redirect_offsite"
+    assert [r.path for r in probe_site.received] == ["/backslash"]
+
+
+def test_a_location_no_url_can_be_read_from_fails_that_request_only(tmp_path, probe_site) -> None:
+    _, outcomes = _send_paths(tmp_path, probe_site, "/bad-ipv6", "/echo")
+    assert outcomes[0] == NotProbed("request_failed")
+    assert isinstance(outcomes[1], ProbeResponse) and outcomes[1].final_status == 200
+    assert [r.path for r in probe_site.received] == ["/bad-ipv6", "/echo"]
+
+
+def test_a_redirect_body_is_read_only_up_to_the_cap(tmp_path, probe_site) -> None:
+    responses: list[requests.Response] = []
+
+    def recording_session() -> requests.Session:
+        session = probe_site.session()
+        plain = session.request
+
+        def request(*args, **kwargs) -> requests.Response:  # noqa: ANN002, ANN003
+            response = plain(*args, **kwargs)
+            responses.append(response)
+            return response
+
+        session.request = request  # ty: ignore[invalid-assignment]
+        return session
+
+    _, (outcome,) = _send_paths(
+        tmp_path, probe_site, "/big-offsite", session_factory=recording_session
+    )
+    assert isinstance(outcome, ProbeResponse) and outcome.offsite_host == "elsewhere.example"
+    assert outcome.body_length == MAX_BODY_BYTES
+    # raw.tell() counts the bytes pulled off the wire, so a full read would be 3 MiB.
+    assert responses[0].raw.tell() <= MAX_BODY_BYTES < OFFSITE_BODY_BYTES
+
+
+def test_a_charset_that_is_not_a_text_encoding_reads_as_utf8(tmp_path, probe_site) -> None:
+    _, (outcome,) = _send_paths(tmp_path, probe_site, "/base64")
+    assert isinstance(outcome, ProbeResponse)
+    assert outcome.text == "<html><body>café</body></html>"
+    assert outcome.media_type == "text/html"
+
+
+def test_a_location_on_an_answer_that_is_not_a_redirect_is_ignored(tmp_path, probe_site) -> None:
+    _, (outcome,) = _send_paths(tmp_path, probe_site, "/ok-bad-location")
+    assert isinstance(outcome, ProbeResponse)
+    assert (outcome.final_status, outcome.text, outcome.first_location) == (200, "ok", "")
+
+
+def test_a_303_continues_as_a_get_without_the_body(tmp_path, probe_site) -> None:
+    _send_paths(tmp_path, probe_site, "/see-other", method="POST", body='{"query": "q"}')
+    first, second = probe_site.received
+    assert (first.method, first.body) == ("POST", b'{"query": "q"}')
+    assert (second.method, second.path, second.body) == ("GET", "/echo", b"")
+    assert "content-type" not in _header_names(second)
+
+
+@pytest.mark.parametrize("path", ["/moved", "/found"])
+def test_a_301_or_302_after_a_post_continues_as_a_get_without_the_body(
+    tmp_path, probe_site, path
+) -> None:
+    _send_paths(tmp_path, probe_site, path, method="POST", body='{"query": "q"}')
+    second = probe_site.received[1]
+    assert (second.method, second.path, second.body) == ("GET", "/echo", b"")
+    assert "content-type" not in _header_names(second)
+
+
+@pytest.mark.parametrize("path", ["/temporary", "/permanent"])
+def test_a_307_or_308_keeps_the_method_and_body(tmp_path, probe_site, path) -> None:
+    _send_paths(tmp_path, probe_site, path, method="POST", body='{"query": "q"}')
+    second = probe_site.received[1]
+    assert (second.method, second.path, second.body) == ("POST", "/echo", b'{"query": "q"}')
+    assert "content-type" in _header_names(second)
+
+
+def test_a_location_with_another_scheme_names_the_scheme(tmp_path, probe_site) -> None:
+    _, (outcome,) = _send_paths(tmp_path, probe_site, "/mailto")
+    assert isinstance(outcome, ProbeResponse) and outcome.offsite_host == "mailto"
+    assert [r.path for r in probe_site.received] == ["/mailto"]
+
+
+def test_a_503_with_retry_after_stops_the_run(tmp_path, probe_site) -> None:
+    _, outcomes = _send_paths(tmp_path, probe_site, "/busy", "/echo")
+    assert outcomes[1] == NotProbed("rate_limited")
+    assert [r.path for r in probe_site.received] == ["/busy"]
+
+
+def test_a_503_without_retry_after_does_not_stop_the_run(tmp_path, probe_site) -> None:
+    _, outcomes = _send_paths(tmp_path, probe_site, "/down", "/echo")
+    assert isinstance(outcomes[1], ProbeResponse) and outcomes[1].final_status == 200
+    assert [r.path for r in probe_site.received] == ["/down", "/echo"]
+
+
+def test_a_redirect_hop_waits_the_delay_too(tmp_path, probe_site) -> None:
+    waits: list[float] = []
+    _send_paths(tmp_path, probe_site, "/account", "/echo", delay=0.25, sleep=waits.append)
+    assert [r.path for r in probe_site.received] == ["/account", "/login", "/echo"]
+    assert waits == [0.25, 0.25]
