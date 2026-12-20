@@ -13,6 +13,8 @@ import unicodedata
 from collections.abc import Callable, Iterable
 from urllib.parse import unquote, unquote_plus, urlsplit, urlunsplit
 
+from graftpunk.public_suffix import is_ip_address
+
 # The name rule's length thresholds (see holds_an_id): mixed hex, a prefixed id's
 # tail, and a base64-like token.
 _MIN_HEX_LEN = 12
@@ -42,6 +44,10 @@ __all__ = [
     "bare_url",
     "family_param_name",
     "holds_an_id",
+    "host_in_scope",
+    "ip_literal",
+    "is_auth_path",
+    "is_logout_path",
     "is_placeholder",
     "keys_are_ids",
     "looks_dynamic",
@@ -50,6 +56,7 @@ __all__ = [
     "printable_name",
     "reads_as_cased_words",
     "reads_as_words",
+    "scope_host",
     "split_parts",
     "template_path",
     "templated_url",
@@ -1356,3 +1363,73 @@ def printable_name(text: str) -> bool:
 def _long_capitals(part: str) -> bool:
     letters = part.rstrip("0123456789")
     return letters.isupper() and len(letters) > 3 and letters not in _ACRONYMS
+
+
+_AUTH_URL_PATTERNS = [
+    r"/login",
+    r"/signin",
+    r"/sign-in",
+    r"/auth",
+    r"/oauth",
+    r"/authenticate",
+    r"/session",
+    r"/api/auth",
+    r"/api/login",
+    r"/api/session",
+    r"/token",
+    r"/callback",
+    r"/sso",
+]
+# Each pattern ends at a segment boundary: as bare substrings they labelled
+# /api/tokens/list an auth endpoint. Every pattern
+# already begins with "/", which anchors the left side.
+_AUTH_URL_REGEX = re.compile(
+    "|".join(f"(?:{pattern})(?=/|$)" for pattern in _AUTH_URL_PATTERNS), re.IGNORECASE
+)
+# A logout's path, on the same segment-boundary rule: a redirect chain through one
+# never names the page a login opens at (LoginForm.opened_from).
+_LOGOUT_URL_REGEX = re.compile(r"/(?:log[-_]?out|sign[-_]?out|log[-_]?off)(?=/|$)", re.IGNORECASE)
+
+
+def is_auth_path(path: str) -> bool:
+    """True when *path* names an authentication endpoint (login, SSO, session,
+    token, callback), each matched at a segment boundary."""
+    return _AUTH_URL_REGEX.search(path) is not None
+
+
+def is_logout_path(path: str) -> bool:
+    """True when *path* names a logout endpoint."""
+    return _LOGOUT_URL_REGEX.search(path) is not None
+
+
+def scope_host(host: str) -> str:
+    """*host*, as :func:`normal_host` spells it, without its port:
+    ``myshop.example.com:8443`` gives ``myshop.example.com`` and
+    ``[::1]:8000`` gives ``[::1]``."""
+    if host.startswith("["):
+        end = host.find("]")
+        return host[: end + 1] if end != -1 else host
+    if is_ip_address(host):
+        return host
+    name, colon, port = host.rpartition(":")
+    return name if colon and port.isdigit() else host
+
+
+def ip_literal(host: str) -> bool:
+    """True when *host*, with or without a port, is an IPv4 or a bracketed IPv6
+    address."""
+    return is_ip_address(scope_host(host))
+
+
+def host_in_scope(host: str, scope_root: str) -> bool:
+    """True when *host* is *scope_root* or a subdomain of it, by name: a port on
+    either is not part of the comparison, so ``api.myshop.example:8443`` is in
+    scope under ``myshop.example`` as ``api.myshop.example`` is. An IP address has
+    no subdomains: when either is one, *host* is in scope only when it equals
+    *scope_root*, port and all."""
+    if not scope_root:
+        return False
+    if ip_literal(scope_root) or ip_literal(host):
+        return host == scope_root
+    name, root_name = scope_host(host), scope_host(scope_root)
+    return name == root_name or name.endswith(f".{root_name}")

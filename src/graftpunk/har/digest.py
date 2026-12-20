@@ -35,7 +35,6 @@ from graftpunk.har.documents import (
     selector_attribute_value,
 )
 from graftpunk.har.graphql import (
-    ANONYMOUS_OPERATION,
     GraphQLOperation,
     form_state_value,
     operations_in,
@@ -49,6 +48,9 @@ from graftpunk.har.login_signals import (
     is_login_step_post,
     success_candidates,
 )
+
+# Moved to graftpunk.har.model; re-exported here for the code that imports them from the digest.
+from graftpunk.har.model import INTERNAL, OMIT_EMPTY, ShapeNode, endpoint_key, shape_of
 from graftpunk.har.naming import capture_text, fixture_rank, normalize_media_type
 from graftpunk.har.parser import (
     FAILURE_TEXT_LENGTH,
@@ -65,14 +67,18 @@ from graftpunk.har.paths import (
     bare_url,
     family_param_name,
     holds_an_id,
+    host_in_scope,
+    ip_literal,
+    is_auth_path,
+    is_logout_path,
     is_placeholder,
-    keys_are_ids,
     looks_dynamic,
     normal_host,
     param_name_for_segment,
     printable_name,
     reads_as_cased_words,
     reads_as_words,
+    scope_host,
     split_parts,
     template_path,
 )
@@ -80,7 +86,7 @@ from graftpunk.har.selectors import bounded_selector, selector_holds_an_id, sele
 from graftpunk.har.token_pairing import TokenPairing, TokenValueTracker
 from graftpunk.logging import get_logger
 from graftpunk.plugins.login_settle import failure_text_on_lowered_page
-from graftpunk.public_suffix import is_ip_address, is_public_suffix
+from graftpunk.public_suffix import is_public_suffix
 from graftpunk.session_identity import identifier_key, is_identifier_field
 
 LOG = get_logger(__name__)
@@ -93,6 +99,8 @@ ObservationKind = Literal["form_page", "credential_post", "redirect", "set_cooki
 DropReason = Literal["static", "third_party", "error", "other_scheme"]
 
 __all__ = [
+    "in_primary_scope",
+    "primary_scope_root",
     "BodyKind",
     "BodyLayout",
     "CookieFacts",
@@ -160,15 +168,6 @@ __all__ = [
     "redacted_names_of",
 ]
 
-INTERNAL = "internal"
-"""The dataclass field metadata key marking a field that is a lookup for code, not
-part of the digest a reader sees: ``render_json`` skips a field that carries it."""
-
-OMIT_EMPTY = "omit_empty"
-"""The dataclass field metadata key marking a field ``render_json`` leaves out while
-it holds an empty value: a field added for a finding most runs do not have, so a
-run without that finding renders as it did before the field existed."""
-
 # Thresholds, every one a named constant (plugin tooling spec, "Rules the digest applies").
 # A body over this size that does not parse is reported as "shape unavailable"
 # rather than as non-JSON: a capture routinely truncates a body this large, and
@@ -177,8 +176,6 @@ _BODY_SAMPLE_THRESHOLD = 256 * 1024
 _HIGH_CARDINALITY_THRESHOLD = 8  # a segment with more distinct values than this collapses too
 _DYNAMIC_MAJORITY = 0.5  # ... but only when more than this fraction of them look like identifiers
 _LOGIN_WINDOW = 20  # entries after a credential post that may carry a redirect/set_cookie
-_SHAPE_MAX_DEPTH = 3
-_SHAPE_MAX_KEYS = 12
 _MAX_ENDPOINT_EXAMPLES = 3  # example paths kept per endpoint, first seen wins
 _REDIRECT_STATUSES = (301, 302, 303, 307, 308)
 
@@ -234,31 +231,6 @@ _STATIC_CONTENT_TYPES = frozenset(
         "image/svg+xml",
     }
 )
-
-_AUTH_URL_PATTERNS = [
-    r"/login",
-    r"/signin",
-    r"/sign-in",
-    r"/auth",
-    r"/oauth",
-    r"/authenticate",
-    r"/session",
-    r"/api/auth",
-    r"/api/login",
-    r"/api/session",
-    r"/token",
-    r"/callback",
-    r"/sso",
-]
-# Each pattern ends at a segment boundary: as bare substrings they labelled
-# /api/tokens/list an auth endpoint. Every pattern
-# already begins with "/", which anchors the left side.
-_AUTH_URL_REGEX = re.compile(
-    "|".join(f"(?:{pattern})(?=/|$)" for pattern in _AUTH_URL_PATTERNS), re.IGNORECASE
-)
-# A logout's path, on the same segment-boundary rule: a redirect chain through one
-# never names the page a login opens at (LoginForm.opened_from).
-_LOGOUT_URL_REGEX = re.compile(r"/(?:log[-_]?out|sign[-_]?out|log[-_]?off)(?=/|$)", re.IGNORECASE)
 
 # Browser-set request headers a stub does not list. The ones the HTTP client
 # sets itself are graftpunk.client_headers.client_sets_header's.
@@ -327,26 +299,6 @@ class DigestSource:
     @classmethod
     def from_har(cls, har_path: Path) -> DigestSource:
         return cls(har_path=har_path)
-
-
-@dataclass(frozen=True)
-class ShapeNode:
-    """The shape of one JSON value: its kind, and (for objects/arrays) its children.
-
-    ``kind="unavailable"`` is the one node that is not a JSON value: it marks a
-    JSON response whose shape could not be read (see
-    :data:`SHAPE_UNAVAILABLE` and :data:`SHAPE_TOO_DEEP`), distinct from
-    ``shape=None``, which means the endpoint does not return JSON at all.
-    """
-
-    kind: Literal["object", "array", "string", "number", "boolean", "null", "unavailable"]
-    children: dict[str, ShapeNode] | None = None  # objects: key -> node, at most _SHAPE_MAX_KEYS
-    item: ShapeNode | None = None  # arrays: the first element's node
-    truncated: bool = False  # keys beyond the cap or depth beyond the cap were dropped
-    # An unavailable node only: the body was nested past the JSON parser's limit,
-    # not too large. Left out of --json while False, so every other node renders
-    # as it did before the field existed.
-    too_deep: bool = field(default=False, metadata={OMIT_EMPTY: True})
 
 
 @dataclass(frozen=True)
@@ -526,15 +478,6 @@ class Endpoint:
         """The row as the digest prints it and as ``--command`` and ``--match`` take
         it: ``METHOD template``, plus `` (Operation)`` on an operation row."""
         return endpoint_key("/".join(self.methods), self.template, self.operation)
-
-
-def endpoint_key(method: str, template: str, operation: str = "") -> str:
-    """``METHOD template``, plus `` (Operation)`` for a GraphQL operation (#367);
-    the anonymous one reads ``(anonymous)``."""
-    if not operation:
-        return f"{method} {template}"
-    label = operation if operation == ANONYMOUS_OPERATION else f"({operation})"
-    return f"{method} {template} {label}"
 
 
 @dataclass(frozen=True)
@@ -764,7 +707,7 @@ def _scope_root(primary_host: str) -> str:
     gives ``example.com``, and ``example.com`` and ``myshop.co.uk`` are their
     own roots (:func:`graftpunk.public_suffix.is_public_suffix`, a fixed list
     of two-label suffixes). A host is in scope when it equals the root or is a
-    subdomain of it (:func:`_in_scope`).
+    subdomain of it (:func:`graftpunk.har.paths.host_in_scope`).
 
     Taking the last two labels instead needs the full public suffix list to
     be correct, and without it a site under a two-label public suffix (a
@@ -778,32 +721,24 @@ def _scope_root(primary_host: str) -> str:
     own root: its dotted parts are not labels, and dropping the first gave
     ``168.1.10``, under which ``10.168.1.10`` counted as in scope.
     """
-    if _ip_literal(primary_host):
+    if ip_literal(primary_host):
         return primary_host
     labels = primary_host.split(".")
     if len(labels) <= 2:
         return primary_host
     parent = ".".join(labels[1:])
-    return primary_host if is_public_suffix(_host_name(parent)) else parent
+    return primary_host if is_public_suffix(scope_host(parent)) else parent
 
 
-def _host_name(host: str) -> str:
-    """*host*, as :func:`graftpunk.har.paths.normal_host` spells it, without its
-    port: ``myshop.example.com:8443`` gives ``myshop.example.com`` and
-    ``[::1]:8000`` gives ``[::1]``."""
-    if host.startswith("["):
-        end = host.find("]")
-        return host[: end + 1] if end != -1 else host
-    if is_ip_address(host):
-        return host
-    name, colon, port = host.rpartition(":")
-    return name if colon and port.isdigit() else host
+def primary_scope_root(d: RunDigest) -> str:
+    """The scope root of the run's primary host (:func:`_scope_root`)."""
+    return _scope_root(scope_host(d.primary_host))
 
 
-def _ip_literal(host: str) -> bool:
-    """True when *host*, with or without a port, is an IPv4 or a bracketed IPv6
-    address."""
-    return is_ip_address(_host_name(host))
+def in_primary_scope(d: RunDigest, host: str) -> bool:
+    """True when *host* (a port is ignored) is the run's primary host's site or a
+    subdomain of it. ``all_hosts`` does not change the answer."""
+    return host_in_scope(host, primary_scope_root(d))
 
 
 def _primary_host(non_static_hosts: dict[str, int], document_hosts: set[str]) -> str:
@@ -826,20 +761,6 @@ def _primary_host(non_static_hosts: dict[str, int], document_hosts: set[str]) ->
         key=lambda host: (host in document_hosts, non_static_hosts[host]),
         default="",
     )
-
-
-def _in_scope(host: str, root: str) -> bool:
-    """True when *host* is *root* or a subdomain of it, by name: a port on either
-    is not part of the comparison, so ``api.myshop.example:8443`` is in scope under
-    ``myshop.example`` as ``api.myshop.example`` is. An IP address has no
-    subdomains: when either is one, *host* is in scope only when it equals *root*,
-    port and all."""
-    if not root:
-        return False
-    if _ip_literal(root) or _ip_literal(host):
-        return host == root
-    name, root_name = _host_name(host), _host_name(root)
-    return name == root_name or name.endswith(f".{root_name}")
 
 
 def _is_static(entry: HAREntry) -> bool:
@@ -1363,40 +1284,6 @@ def body_params(entry: HAREntry) -> dict[str, str]:
     return types
 
 
-_ID_KEY = "{key}"
-
-
-def _shape_of(value: Any, depth: int = 0) -> ShapeNode:
-    if isinstance(value, dict):
-        if depth >= _SHAPE_MAX_DEPTH:
-            return ShapeNode(kind="object", truncated=bool(value))
-        # A key holding an id (a map keyed by account or order ids) is data, not
-        # a field: every such key becomes one "{key}", whose shape is the first
-        # such sibling's. A map whose keys are ids as a group (keys_are_ids) has
-        # every key replaced.
-        children: dict[str, ShapeNode] = {}
-        map_of_ids = keys_are_ids(value)
-        for key, child in value.items():
-            name = _ID_KEY if map_of_ids or holds_an_id(key) else key
-            if name not in children:
-                children[name] = _shape_of(child, depth + 1)
-        truncated = len(children) > _SHAPE_MAX_KEYS
-        kept = dict(list(children.items())[:_SHAPE_MAX_KEYS])
-        return ShapeNode(kind="object", children=kept, truncated=truncated)
-    if isinstance(value, list):
-        if depth >= _SHAPE_MAX_DEPTH:
-            return ShapeNode(kind="array", truncated=bool(value))
-        item = _shape_of(value[0], depth + 1) if value else None
-        return ShapeNode(kind="array", item=item)
-    if isinstance(value, bool):
-        return ShapeNode(kind="boolean")
-    if isinstance(value, (int, float)):
-        return ShapeNode(kind="number")
-    if isinstance(value, str):
-        return ShapeNode(kind="string")
-    return ShapeNode(kind="null")
-
-
 def _body_missing(entry: HAREntry) -> bool:
     return entry.response.body_file is not None and entry.response.body is None
 
@@ -1426,7 +1313,7 @@ def _response_shape(entry: HAREntry) -> ShapeNode | None:
         # JSON nested past the parser's limit (platform-dependent): its shape
         # cannot be read, but it is a JSON response.
         return SHAPE_TOO_DEEP
-    return _shape_of(parsed)
+    return shape_of(parsed)
 
 
 _HTML_MEDIA_TYPES = frozenset({"text/html", "application/xhtml+xml"})
@@ -1436,13 +1323,13 @@ def _inline_json_of(media_type: str, text: str) -> InlineJson | None:
     """The inline JSON state *text*, a recorded response body of normalised
     *media_type*, carries when it is an HTML page
     (:func:`graftpunk.har.inline_state.inline_json`), with its object's shape
-    read by :func:`_shape_of`; None for any other body or a page holding none."""
+    read by :func:`shape_of`; None for any other body or a page holding none."""
     if media_type not in _HTML_MEDIA_TYPES or not text:
         return None
     state = inline_json(text)
     if state is None:
         return None
-    return InlineJson(target=state.target, shape=_shape_of(state.value))
+    return InlineJson(target=state.target, shape=shape_of(state.value))
 
 
 def _custom_headers(entry: HAREntry) -> tuple[tuple[str, ...], set[str]]:
@@ -2816,7 +2703,7 @@ def _opened_from(via: tuple[str, ...], here_host: str) -> str:
         (
             hop
             for hop in reversed(via)
-            if _host_of(hop) != here_host and not _LOGOUT_URL_REGEX.search(urlparse(hop).path)
+            if _host_of(hop) != here_host and not is_logout_path(urlparse(hop).path)
         ),
         "",
     )
@@ -3956,7 +3843,7 @@ def digest(source: DigestSource, *, all_hosts: bool = False) -> RunDigest:
         if static:
             dropped["static"] += 1
             continue
-        in_scope = all_hosts or _in_scope(host, scope_root)
+        in_scope = all_hosts or host_in_scope(host, scope_root)
         if not in_scope:
             dropped["third_party"] += 1
             continue
@@ -4220,7 +4107,7 @@ def digest(source: DigestSource, *, all_hosts: bool = False) -> RunDigest:
             elif _response_cookie_names(entry):
                 kind = "set_cookie"
                 fields = tuple(n for n in _response_cookie_names(entry) if not holds_an_id(n))
-        fallback: ObservationKind | None = "auth_api" if _AUTH_URL_REGEX.search(path) else None
+        fallback: ObservationKind | None = "auth_api" if is_auth_path(path) else None
         if kind is None:
             kind = fallback
 
@@ -4918,7 +4805,7 @@ def flagged_reasons_of(
       cookie and the digest's own list does not name it;
     - ``out_of_scope_only``: alongside another reason, every entry of *entries*
       whose request sent the cookie or whose response set it was addressed to a
-      host outside the run's scope (:func:`_in_scope` of the scope root of
+      host outside the run's scope (:func:`graftpunk.har.paths.host_in_scope` of the scope root of
       ``d.primary_host``), at least one such entry exists, and the digest's own
       list, which holds the in-scope hosts' cookies, does not name it. A cookie
       set by an out-of-scope response and sent to an in-scope host is in scope.
@@ -4974,7 +4861,6 @@ def _out_of_scope_cookies(d: RunDigest, entries: Sequence[HAREntry]) -> set[str]
     ``localhost:8000``, is the site's own."""
     if not d.primary_host:
         return set()
-    root = _scope_root(_host_name(d.primary_host))
     outside: set[str] = set()
     inside: set[str] = set(d.cookies)
     for entry in entries:
@@ -4991,7 +4877,7 @@ def _out_of_scope_cookies(d: RunDigest, entries: Sequence[HAREntry]) -> set[str]
         host = ""
         if parsed.scheme.lower() in _HTTP_SCHEMES:
             host = normal_host(parsed.scheme, parsed.netloc)
-        (outside if host and not _in_scope(_host_name(host), root) else inside).update(names)
+        (outside if host and not in_primary_scope(d, scope_host(host)) else inside).update(names)
     return outside - inside
 
 

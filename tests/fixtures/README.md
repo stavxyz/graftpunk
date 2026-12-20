@@ -17,3 +17,11 @@ are placeholders except the ones the correlator and the classifier read, and no
 request body is kept. `tests/unit/test_observe_headers.py` replays it through
 `SeleniumCaptureBackend` to check the POST and the GET keep their own sent
 headers.
+
+## `digest_without_logged_out.json`
+
+The markdown, `--json` and endpoints renderings of `sample.har`, as a bare HAR and as
+a run directory with no `logged-out.json`, written by `write_golden()` in
+`tests/unit/test_digest_unprobed_golden.py` from the digest before the logged-out
+probe existed. `test_a_run_without_logged_out_renders_as_before` compares against it.
+Regenerate it only when a change is meant to alter how an unprobed run renders.
