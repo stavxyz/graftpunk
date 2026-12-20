@@ -1,0 +1,367 @@
+"""har/logged_out.py: classifying a logged-out answer against the logged-in recording."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from graftpunk.har.documents import is_json_media_type, rejected_status
+from graftpunk.har.logged_out import (
+    Location,
+    LoggedInRecording,
+    LoggedOutEntry,
+    NotProbed,
+    ProbeResponse,
+    classify,
+    entries_from,
+    run_facts,
+    runtime_catches,
+    runtime_raises,
+)
+
+LOGIN_FORM = '<form><input name="u"><input type="password" name="p"></form>'
+FILLED = '{"data": {"viewer": {"id": "u1"}, "orders": [{"id": "o1"}]}}'
+
+
+def _rec(**kw: Any) -> LoggedInRecording:
+    values: dict[str, Any] = {
+        "endpoint_key": "GET /api/me",
+        "entry_index": 0,
+        "method": "GET",
+        "graphql": False,
+        "media_type": "application/json",
+        "body": '{"id": "u1"}',
+        "body_size": 12,
+    }
+    values.update(kw)
+    return LoggedInRecording(**values)
+
+
+def _resp(**kw: Any) -> ProbeResponse:
+    values: dict[str, Any] = {
+        "first_status": 200,
+        "first_location": "",
+        "final_status": 200,
+        "final_url": "https://myshop.example/api/me",
+        "media_type": "application/json",
+        "text": "{}",
+        "body_length": 2,
+    }
+    values.update(kw)
+    return ProbeResponse(**values)
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_401_and_403_are_rejected(status: int) -> None:
+    entry = classify(_resp(first_status=status, final_status=status), _rec())
+    assert (entry.probe_class, entry.login_signal, entry.final_status) == ("rejected", None, status)
+
+
+def test_a_login_page_served_with_403_is_rejected() -> None:
+    entry = classify(_resp(final_status=403, media_type="text/html", text=LOGIN_FORM), _rec())
+    assert entry.probe_class == "rejected"
+
+
+def test_an_offsite_redirect_keeps_the_target_host() -> None:
+    entry = classify(
+        _resp(
+            first_status=302,
+            first_location="https://elsewhere.example/landing?ref=promo",
+            final_status=302,
+            offsite_host="elsewhere.example",
+        ),
+        _rec(),
+    )
+    assert entry.probe_class == "redirect_offsite"
+    assert entry.offsite_host == "elsewhere.example"
+    assert entry.location == Location("https", "elsewhere.example", "/landing")
+
+
+def test_a_login_form_below_400_is_login_page_with_signal_login_form() -> None:
+    entry = classify(
+        _resp(
+            first_status=302,
+            first_location="https://myshop.example/login",
+            final_url="https://myshop.example/login",
+            media_type="text/html",
+            text=LOGIN_FORM,
+        ),
+        _rec(),
+    )
+    assert (entry.probe_class, entry.login_signal) == ("login_page", "login_form")
+    assert entry.location == Location("https", "myshop.example", "/login")
+
+
+def test_a_page_ending_on_an_auth_path_is_login_page_with_signal_auth_path() -> None:
+    entry = classify(
+        _resp(
+            final_url="https://myshop.example/sso/start",
+            media_type="text/html",
+            text="<p>Continue</p>",
+        ),
+        _rec(),
+    )
+    assert (entry.probe_class, entry.login_signal) == ("login_page", "auth_path")
+
+
+def test_json_on_an_auth_path_is_not_a_login_page() -> None:
+    entry = classify(_resp(final_url="https://myshop.example/login", text='{"id": "u2"}'), _rec())
+    assert entry.probe_class == "same_as_logged_in"
+
+
+@pytest.mark.parametrize(
+    ("status", "retry_after", "expected"),
+    [
+        (429, False, "rate_limited"),
+        (503, True, "rate_limited"),
+        (503, False, "server_error"),
+        (500, False, "server_error"),
+        (404, False, "not_found"),
+    ],
+)
+def test_status_classes(status: int, retry_after: bool, expected: str) -> None:
+    entry = classify(_resp(final_status=status, retry_after=retry_after), _rec())
+    assert entry.probe_class == expected
+
+
+def test_errors_with_null_data_are_graphql_error() -> None:
+    rec = _rec(method="POST", graphql=True, body=FILLED)
+    assert (
+        classify(_resp(text='{"errors": [{"message": "x"}], "data": null}'), rec).probe_class
+        == "graphql_error"
+    )
+    assert (
+        classify(_resp(text='{"errors": [{"message": "x"}]}'), rec).probe_class == "graphql_error"
+    )
+    assert classify(_resp(text='{"errors": [], "data": null}'), rec).probe_class != "graphql_error"
+
+
+def test_emptied_paths_are_empty_data_in_recorded_order() -> None:
+    entry = classify(_resp(text='{"data": {"viewer": null, "orders": []}}'), _rec(body=FILLED))
+    assert entry.probe_class == "empty_data"
+    assert entry.emptied_paths == ("data.viewer", "data.orders")
+    assert entry.emptied_count == 2
+
+
+def test_a_missing_path_counts_as_emptied() -> None:
+    entry = classify(_resp(text='{"data": {"viewer": {}}}'), _rec(body=FILLED))
+    assert entry.emptied_paths == ("data.viewer", "data.orders")
+
+
+def test_a_path_still_holding_a_value_is_not_empty_data() -> None:
+    entry = classify(
+        _resp(text='{"data": {"viewer": null, "orders": [{"id": "o2"}]}}'), _rec(body=FILLED)
+    )
+    assert entry.probe_class == "other"
+
+
+def test_the_walk_stops_at_depth_three() -> None:
+    rec = _rec(body='{"a": {"b": {"c": {"d": 1}}}}')
+    assert classify(_resp(text='{"a": {"b": {"c": {"d": null}}}}'), rec).probe_class != "empty_data"
+
+
+def test_an_emptied_name_that_reads_as_a_value_is_counted_not_stored() -> None:
+    entry = classify(
+        _resp(text="{}"), _rec(body='{"Zq9XkLmPwR4t7Bv2Hn8Ks3Jd": {"a": 1}, "data": 1}')
+    )
+    assert (entry.probe_class, entry.emptied_paths, entry.emptied_count) == (
+        "empty_data",
+        ("data",),
+        2,
+    )
+
+
+def test_html_where_the_recording_was_not_html() -> None:
+    html = _resp(media_type="text/html", text="<p>Print</p>")
+    assert classify(html, _rec()).probe_class == "html_for_non_html"
+    assert classify(html, _rec(media_type="text/html", body="<p>x</p>")).probe_class == "other"
+
+
+def test_the_same_shape_is_same_as_logged_in() -> None:
+    rec = _rec(body='{"items": [{"sku": "a1"}]}')
+    assert (
+        classify(_resp(text='{"items": [{"sku": "b2"}]}'), rec).probe_class == "same_as_logged_in"
+    )
+
+
+def test_a_recording_without_a_readable_body_is_other() -> None:
+    assert classify(_resp(text='{"id": "u2"}'), _rec(body=None)).probe_class == "other"
+    assert classify(_resp(text='{"id": "u2"}'), _rec(body="{not json")).probe_class == "other"
+
+
+def test_anything_else_is_other_with_its_media_type() -> None:
+    entry = classify(_resp(media_type="text/plain", text="hello"), _rec())
+    assert (entry.probe_class, entry.media_type) == ("other", "text/plain")
+
+
+def test_cut_json_is_other() -> None:
+    assert classify(_resp(text='{"items": [', body_length=262144), _rec()).probe_class == "other"
+
+
+def test_not_probed_carries_its_reason_and_no_response_fact() -> None:
+    entry = classify(NotProbed("secret_value"), _rec())
+    assert (
+        entry.probe_class,
+        entry.not_probed,
+        entry.first_status,
+        entry.final_status,
+        entry.body_length,
+    ) == (None, "secret_value", None, None, None)
+
+
+def test_the_entry_keeps_the_recordings_identity() -> None:
+    entry = classify(
+        _resp(final_status=401),
+        _rec(
+            endpoint_key="POST /graphql (Viewer)",
+            entry_index=7,
+            method="POST",
+            graphql=True,
+            body_size=99,
+        ),
+    )
+    assert (
+        entry.endpoint_key,
+        entry.entry_index,
+        entry.method,
+        entry.graphql,
+        entry.recorded_size,
+    ) == ("POST /graphql (Viewer)", 7, "POST", True, 99)
+
+
+def test_the_location_is_templated_and_drops_the_query() -> None:
+    entry = classify(
+        _resp(
+            first_status=302,
+            first_location="https://myshop.example/orders/12345678?next=/x",
+            final_url="https://myshop.example/orders/12345678",
+        ),
+        _rec(),
+    )
+    assert entry.location == Location("https", "myshop.example", "/orders/{order_id}")
+
+
+@pytest.mark.parametrize(
+    ("probe_class", "signal", "caught"),
+    [
+        ("rejected", None, True),
+        ("login_page", "login_form", True),
+        ("login_page", "auth_path", False),
+        ("empty_data", None, False),
+        ("html_for_non_html", None, False),
+        ("same_as_logged_in", None, False),
+    ],
+)
+def test_runtime_catches(probe_class: Any, signal: Any, caught: bool) -> None:
+    entry = LoggedOutEntry(
+        "GET /a", 0, "GET", False, 1, probe_class=probe_class, login_signal=signal
+    )
+    assert runtime_catches(entry) is caught
+    assert runtime_catches(entry, "request_text") is (probe_class == "rejected")
+
+
+@pytest.mark.parametrize(
+    ("kw", "json_answer", "text_answer"),
+    [
+        ({"probe_class": "rejected"}, "SessionRejectedError", "SessionRejectedError"),
+        ({"probe_class": "login_page", "login_signal": "login_form"}, "SessionRejectedError", None),
+        (
+            {"probe_class": "login_page", "login_signal": "auth_path"},
+            "UnexpectedResponseError",
+            None,
+        ),
+        ({"probe_class": "html_for_non_html"}, "UnexpectedResponseError", None),
+        (
+            {"probe_class": "other", "final_status": 200, "media_type": "text/plain"},
+            "UnexpectedResponseError",
+            None,
+        ),
+        (
+            {"probe_class": "other", "final_status": 200, "media_type": "application/json"},
+            None,
+            None,
+        ),
+        ({"probe_class": "rate_limited", "final_status": 429}, None, None),
+        ({"probe_class": "not_found", "final_status": 404}, None, None),
+        ({"probe_class": "server_error", "final_status": 500}, None, None),
+        ({"probe_class": "redirect_offsite", "offsite_host": "elsewhere.example"}, None, None),
+        ({"probe_class": "same_as_logged_in"}, None, None),
+        ({"not_probed": "request_failed"}, None, None),
+    ],
+)
+def test_runtime_raises(
+    kw: dict[str, Any], json_answer: str | None, text_answer: str | None
+) -> None:
+    entry = LoggedOutEntry("GET /a", 0, "GET", False, 1, **kw)
+    assert runtime_raises(entry, "request_json") == json_answer
+    assert runtime_raises(entry, "request_text") == text_answer
+
+
+def test_a_status_error_comes_before_the_body_at_runtime() -> None:
+    html = LoggedOutEntry(
+        "GET /a", 0, "GET", False, 1, probe_class="html_for_non_html", final_status=400
+    )
+    assert runtime_raises(html, "request_json") is None
+    other = LoggedOutEntry(
+        "GET /a", 0, "GET", False, 1, probe_class="other", final_status=410, media_type="text/plain"
+    )
+    assert runtime_raises(other, "request_json") is None
+
+
+def test_an_entry_with_a_class_and_a_reason_is_refused() -> None:
+    with pytest.raises(ValueError):
+        LoggedOutEntry("GET /a", 0, "GET", False, 1, probe_class="rejected", not_probed="method")
+    with pytest.raises(ValueError):
+        LoggedOutEntry(
+            "GET /a", 0, "GET", False, 1, probe_class="rejected", login_signal="login_form"
+        )
+    with pytest.raises(ValueError):
+        LoggedOutEntry("GET /a", 0, "GET", False, 1, not_probed="method", final_status=200)
+    with pytest.raises(ValueError):
+        LoggedOutEntry("GET /a", 0, "GET", False, 1)
+
+
+def test_entries_from_puts_skips_first() -> None:
+    skip, probed = _rec(endpoint_key="GET /logout", entry_index=16), _rec(entry_index=0)
+    entries = entries_from(
+        [(skip, "logout_url")], [(probed, _resp(first_status=401, final_status=401))]
+    )
+    assert [(e.entry_index, e.not_probed, e.probe_class) for e in entries] == [
+        (16, "logout_url", None),
+        (0, None, "rejected"),
+    ]
+
+
+def test_run_facts_reduces_the_responses() -> None:
+    facts = run_facts(
+        [
+            _resp(headers_sent=("User-Agent", "Host"), proxy_used=False),
+            NotProbed("request_failed"),
+            _resp(headers_sent=("user-agent", "Accept-Encoding"), proxy_used=True),
+        ]
+    )
+    assert [n.lower() for n in facts.headers_sent] == ["accept-encoding", "host", "user-agent"]
+    assert facts.headers_sent[2] == "User-Agent"
+    assert facts.proxy_used is True
+    assert run_facts([NotProbed("request_failed")]).proxy_used is False
+
+
+@pytest.mark.parametrize(
+    ("status", "rejected"), [(401, True), (403, True), (400, False), (200, False)]
+)
+def test_rejected_status(status: int, rejected: bool) -> None:
+    assert rejected_status(status) is rejected
+
+
+@pytest.mark.parametrize(
+    ("content_type", "is_json"),
+    [
+        ("application/json", True),
+        ("application/vnd.api+JSON; charset=utf-8", True),
+        ("text/html", False),
+        ("", False),
+    ],
+)
+def test_is_json_media_type(content_type: str, is_json: bool) -> None:
+    assert is_json_media_type(content_type) is is_json

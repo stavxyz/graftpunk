@@ -1,0 +1,400 @@
+"""What an endpoint answers logged out, classified against its logged-in recording.
+
+The vocabulary of ``gp observe probe`` (classes, login signal, not-probed
+reasons, and the entry and response types) and the rules that read it:
+:func:`classify`, :func:`entries_from`, :func:`run_facts`, :func:`runtime_raises`
+and :func:`runtime_catches`. A leaf: it imports from graftpunk only
+``har/model.py``, ``har/paths.py``, ``har/documents.py`` and ``contracts.py``,
+so it names runtime exceptions by their class names (logged-out probe spec,
+2026-11-27).
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Literal, get_args
+from urllib.parse import urlsplit
+
+from graftpunk.har.documents import is_json_media_type, is_login_document, rejected_status
+from graftpunk.har.model import shape_of
+from graftpunk.har.paths import is_auth_path, normal_host, printable_name, template_path
+
+__all__ = [
+    "NOT_PROBED_REASONS",
+    "PROBE_CLASSES",
+    "Location",
+    "LoggedInRecording",
+    "LoggedOutEntry",
+    "LoginSignal",
+    "NotProbed",
+    "NotProbedReason",
+    "ProbeClass",
+    "ProbeOutcome",
+    "ProbeResponse",
+    "RunFacts",
+    "classify",
+    "entries_from",
+    "run_facts",
+    "runtime_catches",
+    "runtime_raises",
+]
+
+ProbeClass = Literal[
+    "rejected",
+    "redirect_offsite",
+    "login_page",
+    "rate_limited",
+    "not_found",
+    "server_error",
+    "graphql_error",
+    "empty_data",
+    "html_for_non_html",
+    "same_as_logged_in",
+    "other",
+]
+PROBE_CLASSES: tuple[ProbeClass, ...] = get_args(ProbeClass)
+
+LoginSignal = Literal["login_form", "auth_path"]
+
+NotProbedReason = Literal[
+    "auth_url",
+    "logout_url",
+    "login_flow",
+    "unsafe_segment",
+    "not_a_query",
+    "unparsed_document",
+    "persisted_query",
+    "method",
+    "off_scope_host",
+    "no_recording",
+    "secret_value",
+    "jwt",
+    "over_limit",
+    "rate_limited",
+    "request_failed",
+]
+NOT_PROBED_REASONS: tuple[NotProbedReason, ...] = get_args(NotProbedReason)
+
+RuntimeCall = Literal["request_json", "request_text"]
+RuntimeErrorName = Literal["SessionRejectedError", "UnexpectedResponseError"]
+
+_HTML_MEDIA_TYPES = frozenset({"text/html", "application/xhtml+xml"})
+# The depth the emptied-path walk stops at, the spec's "depth 3".
+_EMPTY_DATA_DEPTH = 3
+
+
+@dataclass(frozen=True)
+class Location:
+    """The first hop's ``Location``: scheme, host, and templated path, query dropped."""
+
+    scheme: str
+    host: str
+    path: str
+
+
+@dataclass(frozen=True)
+class LoggedInRecording:
+    """What the logged-in recording of one endpoint holds. *media_type* is
+    normalised as ``har.naming.normalize_media_type`` spells it, and *body* is
+    the recorded response text, None when the recording has none."""
+
+    endpoint_key: str
+    entry_index: int | None
+    method: str
+    graphql: bool
+    media_type: str
+    body: str | None
+    body_size: int
+
+
+@dataclass(frozen=True)
+class ProbeResponse:
+    """One logged-out answer. *first_location* is absolute or empty, and
+    *media_type* is normalised (``normalize_media_type``). *offsite_host* is set
+    when the chain's next hop left the scope and was not requested."""
+
+    first_status: int
+    first_location: str
+    final_status: int
+    final_url: str
+    media_type: str
+    text: str
+    body_length: int
+    offsite_host: str = ""
+    retry_after: bool = False
+    headers_sent: tuple[str, ...] = ()
+    proxy_used: bool = False
+
+
+@dataclass(frozen=True)
+class NotProbed:
+    """An endpoint the probe did not send, and why."""
+
+    reason: NotProbedReason
+
+
+ProbeOutcome = ProbeResponse | NotProbed
+
+
+@dataclass(frozen=True)
+class LoggedOutEntry:
+    """One endpoint's logged-out record. Holds no body, header value, or query
+    value. Construction raises ``ValueError`` when the record's rules fail, so a
+    hand-edited file that breaks one is refused by whoever reads it."""
+
+    endpoint_key: str
+    entry_index: int | None
+    method: str
+    graphql: bool
+    recorded_size: int
+    probe_class: ProbeClass | None = None
+    login_signal: LoginSignal | None = None
+    not_probed: NotProbedReason | None = None
+    first_status: int | None = None
+    location: Location | None = None
+    final_status: int | None = None
+    media_type: str = ""
+    body_length: int | None = None
+    offsite_host: str = ""
+    emptied_paths: tuple[str, ...] = ()
+    emptied_count: int = 0
+
+    def __post_init__(self) -> None:
+        if (self.probe_class is None) == (self.not_probed is None):
+            raise ValueError("a logged-out entry holds exactly one of a class and a reason")
+        if self.login_signal is not None and self.probe_class != "login_page":
+            raise ValueError("a login signal belongs only to a login_page entry")
+        if self.not_probed is not None and (
+            self.first_status is not None
+            or self.location is not None
+            or self.final_status is not None
+            or self.media_type
+            or self.body_length is not None
+            or self.offsite_host
+            or self.emptied_paths
+            or self.emptied_count
+        ):
+            raise ValueError("a not-probed entry holds no response facts")
+
+
+@dataclass(frozen=True)
+class RunFacts:
+    """A run's two file-level facts: the header names sent and whether a proxy was used."""
+
+    headers_sent: tuple[str, ...]
+    proxy_used: bool
+
+
+_MISSING = object()
+
+
+def _is_filled(value: object) -> bool:
+    # logged in: a value counts when it is not null, "", [] or {}
+    return value is not None and value != "" and value != [] and value != {}
+
+
+def _is_emptied(value: object) -> bool:
+    # logged out: the spec's list exactly
+    return value is _MISSING or value is None or value == [] or value == {}
+
+
+def _walk(
+    recorded: object,
+    out: object,
+    path: tuple[str, ...],
+    depth: int,
+    emptied: list[tuple[str, ...]],
+) -> bool:
+    """Append each emptied path under *path*; return True when a path under it
+    still holds a value logged out."""
+    if not isinstance(recorded, dict) or depth >= _EMPTY_DATA_DEPTH:
+        return False
+    kept = False
+    for key, value in recorded.items():
+        if not _is_filled(value):
+            continue
+        child = out.get(key, _MISSING) if isinstance(out, dict) else _MISSING
+        here = (*path, str(key))
+        if _is_emptied(child):
+            emptied.append(here)
+        elif isinstance(value, dict) and isinstance(child, dict) and depth + 1 < _EMPTY_DATA_DEPTH:
+            kept = _walk(value, child, here, depth + 1, emptied) or kept
+        else:
+            kept = True
+    return kept
+
+
+def _loads(text: str | None) -> tuple[bool, object]:
+    """``(True, value)`` when *text* parses as JSON, ``(False, None)`` otherwise."""
+    if text is None:
+        return False, None
+    try:
+        return True, json.loads(text)
+    except (ValueError, RecursionError):
+        return False, None
+
+
+def _is_graphql_error(value: object) -> bool:
+    if not isinstance(value, dict):
+        return False
+    errors = value.get("errors")
+    return isinstance(errors, list) and bool(errors) and value.get("data") is None
+
+
+def _location(first_location: str) -> Location | None:
+    if not first_location:
+        return None
+    parts = urlsplit(first_location)
+    return Location(
+        parts.scheme, normal_host(parts.scheme, parts.netloc), template_path(parts.path)[0]
+    )
+
+
+def _status_class(response: ProbeResponse) -> ProbeClass | None:
+    status = response.final_status
+    if status == 429 or (status == 503 and response.retry_after):
+        return "rate_limited"
+    if status == 404:
+        return "not_found"
+    if status >= 500:
+        return "server_error"
+    return None
+
+
+def _json_class(text: str, recorded: LoggedInRecording) -> tuple[ProbeClass, list[tuple[str, ...]]]:
+    """The class of a JSON answer, and the emptied paths when it is ``empty_data``."""
+    parsed, out = _loads(text)
+    if not parsed:
+        return "other", []
+    if _is_graphql_error(out):
+        return "graphql_error", []
+    readable, recorded_json = _loads(recorded.body)
+    if not readable:
+        return "other", []
+    emptied: list[tuple[str, ...]] = []
+    if not _walk(recorded_json, out, (), 0, emptied) and emptied:
+        return "empty_data", emptied
+    if shape_of(out) == shape_of(recorded_json):
+        return "same_as_logged_in", []
+    return "other", []
+
+
+def _classify_response(
+    response: ProbeResponse, recorded: LoggedInRecording
+) -> tuple[ProbeClass, LoginSignal | None, list[tuple[str, ...]]]:
+    """The spec's classes, decided in its order on the final response."""
+    status = response.final_status
+    if rejected_status(status):
+        return "rejected", None, []
+    if response.offsite_host:
+        return "redirect_offsite", None, []
+    is_json = is_json_media_type(response.media_type)
+    if status < 400 and not is_json:
+        if is_login_document(response.text):
+            return "login_page", "login_form", []
+        if is_auth_path(urlsplit(response.final_url).path):
+            return "login_page", "auth_path", []
+    status_class = _status_class(response)
+    if status_class is not None:
+        return status_class, None, []
+    if is_json:
+        probe_class, emptied = _json_class(response.text, recorded)
+        return probe_class, None, emptied
+    if response.media_type in _HTML_MEDIA_TYPES and recorded.media_type not in _HTML_MEDIA_TYPES:
+        return "html_for_non_html", None, []
+    return "other", None, []
+
+
+def classify(response: ProbeOutcome, recorded: LoggedInRecording) -> LoggedOutEntry:
+    """*response* as a :class:`LoggedOutEntry` keyed by *recorded*'s identity."""
+    if isinstance(response, NotProbed):
+        return LoggedOutEntry(
+            recorded.endpoint_key,
+            recorded.entry_index,
+            recorded.method,
+            recorded.graphql,
+            recorded.body_size,
+            not_probed=response.reason,
+        )
+    probe_class, login_signal, emptied = _classify_response(response, recorded)
+    return LoggedOutEntry(
+        recorded.endpoint_key,
+        recorded.entry_index,
+        recorded.method,
+        recorded.graphql,
+        recorded.body_size,
+        probe_class=probe_class,
+        login_signal=login_signal,
+        first_status=response.first_status,
+        location=_location(response.first_location),
+        final_status=response.final_status,
+        media_type=response.media_type,
+        body_length=response.body_length,
+        offsite_host=response.offsite_host,
+        emptied_paths=tuple(
+            ".".join(path) for path in emptied if all(printable_name(part) for part in path)
+        ),
+        emptied_count=len(emptied),
+    )
+
+
+def entries_from(
+    plan_skips: Sequence[tuple[LoggedInRecording, NotProbedReason]],
+    probed: Sequence[tuple[LoggedInRecording, ProbeOutcome]],
+) -> tuple[LoggedOutEntry, ...]:
+    """A run's entries: the plan's skips first in plan order, then each probed
+    item classified against its outcome."""
+    skipped = (classify(NotProbed(reason), recorded) for recorded, reason in plan_skips)
+    answered = (classify(outcome, recorded) for recorded, outcome in probed)
+    return (*skipped, *answered)
+
+
+def run_facts(outcomes: Sequence[ProbeOutcome]) -> RunFacts:
+    """The run's header names, sorted and deduplicated without regard to case
+    (the first spelling seen is kept), and whether any response used a proxy."""
+    names: dict[str, str] = {}
+    proxy_used = False
+    for outcome in outcomes:
+        if not isinstance(outcome, ProbeResponse):
+            continue
+        proxy_used = proxy_used or outcome.proxy_used
+        for name in outcome.headers_sent:
+            names.setdefault(name.lower(), name)
+    return RunFacts(tuple(names[key] for key in sorted(names)), proxy_used)
+
+
+def runtime_raises(entry: LoggedOutEntry, call: RuntimeCall) -> RuntimeErrorName | None:
+    """The session-related exception *call* raises on *entry*'s final response,
+    by class name, or None: a returned body, a status error unrelated to the
+    session, an answer never fetched, or a not-probed entry. Decided by class
+    first, so an entry without response facts still answers."""
+    if entry.probe_class == "rejected":
+        return "SessionRejectedError"
+    if call != "request_json":
+        return None
+    # SiteRequests checks the status before it reads the body, so any other
+    # 4xx or 5xx raises a status error, never one about the body.
+    if entry.final_status is not None and entry.final_status >= 400:
+        return None
+    if entry.probe_class == "login_page":
+        if entry.login_signal == "login_form":
+            return "SessionRejectedError"
+        if entry.login_signal == "auth_path":
+            return "UnexpectedResponseError"
+        return None
+    if entry.probe_class == "html_for_non_html":
+        return "UnexpectedResponseError"
+    if (
+        entry.probe_class == "other"
+        and entry.final_status is not None
+        and not is_json_media_type(entry.media_type)
+    ):
+        return "UnexpectedResponseError"
+    return None
+
+
+def runtime_catches(entry: LoggedOutEntry, call: RuntimeCall = "request_json") -> bool:
+    """True when *call* already raises ``SessionRejectedError`` on *entry*."""
+    return runtime_raises(entry, call) == "SessionRejectedError"

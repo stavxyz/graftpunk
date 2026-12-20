@@ -43,6 +43,7 @@ __all__ = [
     "extract_token_candidates",
     "form_action_targets",
     "is_build_hashed_class",
+    "is_json_media_type",
     "is_login_document",
     "looks_like_new_password_name",
     "looks_like_token_name",
@@ -50,6 +51,7 @@ __all__ = [
     "selector_attribute_value",
     "printable_selectors",
     "printable_unresolved_roles",
+    "rejected_status",
 ]
 
 _USERNAME_HINTS = ("user", "email", "login", "account")
@@ -1921,3 +1923,19 @@ def is_login_document(html: str) -> bool:
     test's.
     """
     return any(_password_index(raw.inputs) is not None for raw in _parse(html).forms)
+
+
+_REJECTED_STATUSES = frozenset({401, 403})
+
+
+def rejected_status(status: int) -> bool:
+    """True when *status* says the site refused the session (401 or 403): the
+    one rule ``SiteRequests`` raises ``SessionRejectedError`` by and the
+    logged-out probe classifies ``rejected`` by."""
+    return status in _REJECTED_STATUSES
+
+
+def is_json_media_type(content_type: str) -> bool:
+    """True when *content_type* declares JSON: the one test ``SiteRequests.json``
+    reads a body as JSON by, and the logged-out probe classifies by."""
+    return "json" in content_type.lower()

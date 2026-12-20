@@ -58,3 +58,21 @@ def test_the_check_catches_a_relative_import_of_the_package() -> None:
     assert any(_is_observe(name) for name in names)
     names = _imported_in("from ..observe import capture\n")
     assert any(_is_observe(name) for name in names)
+
+
+_LOGGED_OUT_LEAVES = frozenset(
+    {"graftpunk.har.model", "graftpunk.har.paths", "graftpunk.har.documents", "graftpunk.contracts"}
+)
+
+
+def test_logged_out_imports_only_its_leaves() -> None:
+    # A from-import also yields "<module>.<name>" (the name may be a submodule),
+    # so a name whose parent is a leaf module is an import of that leaf.
+    graftpunk_names = {n for n in _imported(_HAR / "logged_out.py") if n.startswith("graftpunk")}
+    outside = {
+        n
+        for n in graftpunk_names
+        if n not in _LOGGED_OUT_LEAVES and n.rpartition(".")[0] not in _LOGGED_OUT_LEAVES
+    }
+    assert graftpunk_names
+    assert outside == set()

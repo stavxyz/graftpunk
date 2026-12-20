@@ -27,12 +27,11 @@ from graftpunk.exceptions import (
     SiteServerError,
     UnexpectedResponseError,
 )
-from graftpunk.har.documents import is_login_document
+from graftpunk.har.documents import is_json_media_type, is_login_document, rejected_status
 from graftpunk.logging import get_logger
 
 LOG = get_logger(__name__)
 
-_REJECTED_STATUSES = frozenset({401, 403})
 # Leading zeros aside, a delay of more digits than this is over the cap.
 _MAX_RETRY_AFTER_DIGITS = 16
 # The 5xx answers that mean the site is failing for now (RFC 9110 15.6). A 501
@@ -128,7 +127,7 @@ def error_for_status(plugin_name: str, response: requests.Response) -> CommandEr
     # reached this point always has one set, so 0 here is unreachable in
     # practice and only satisfies the type checker.
     status = response.status_code or 0
-    if status in _REJECTED_STATUSES:
+    if rejected_status(status):
         return SessionRejectedError(plugin_name, method, path, status)
     if status == 429:
         return RateLimitedError(
@@ -195,7 +194,7 @@ class SiteRequests:
         response = self._send(method, url, role, **kwargs)
         self._raise_for_rejection(response)
         content_type = response.headers.get("Content-Type", "")
-        if "json" not in content_type.lower():
+        if not is_json_media_type(content_type):
             if is_login_document(response.text):
                 raise SessionRejectedError(
                     self._plugin_name, method, _path_of(response.url), response.status_code or 0
