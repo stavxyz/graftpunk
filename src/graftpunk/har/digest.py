@@ -496,8 +496,9 @@ class Endpoint:
     # lookup for the generator, so render_json leaves it out.
     scheme: str = field(default="", metadata={INTERNAL: True})
     # What this row answered logged out (graftpunk.har.logged_out), joined from
-    # the run's logged-out.json by _with_logged_out. None on a family row and on
-    # a run that was not probed, and then left out of render_json.
+    # the run's logged-out.json by _with_logged_out. None when no entry joins the
+    # row (always on a family row, and on every row of a run that was not probed),
+    # and then left out of render_json.
     logged_out: LoggedOutEntry | None = field(default=None, metadata={OMIT_EMPTY: True})
 
     @property
@@ -727,8 +728,9 @@ class RunDigest:
     # None for a run that was not probed or whose file is ignored, and then left
     # out of render_json.
     logged_out_summary: LoggedOutSummary | None = field(default=None, metadata={OMIT_EMPTY: True})
-    # A logged-out.json that is present and unreadable, as the one line saying
-    # so. The markdown prints it; render_json leaves it out.
+    # A logged-out.json that is present and ignored (unreadable, or of a schema
+    # this graftpunk does not read), as the one line saying so. The markdown
+    # prints it; render_json leaves it out.
     logged_out_ignored: Ignored | None = field(default=None, repr=False, metadata={INTERNAL: True})
 
 
@@ -4518,6 +4520,13 @@ def _with_logged_out(
     recording of its own, so no entry joins it."""
     if source.logged_out is None:
         return endpoints, None, None
+    # read_logged_out takes the run directory and opens LOGGED_OUT_FILE in it, so
+    # a path with another name would silently read a different file.
+    if source.logged_out.name != LOGGED_OUT_FILE:
+        raise ValueError(
+            f"DigestSource.logged_out must name a {LOGGED_OUT_FILE} file, "
+            f"got {source.logged_out.name!r}"
+        )
     read = read_logged_out(source.logged_out.parent)
     if read is None:
         return endpoints, None, None

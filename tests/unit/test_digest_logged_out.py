@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 import pytest
+from structlog.testing import capture_logs
 
 from graftpunk.har.digest import DigestSource, RunDigest, digest
 from graftpunk.har.logged_out import describe_summary, run_facts
@@ -43,8 +44,10 @@ def test_a_file_resolving_outside_the_run_is_not_read(probed: Path, tmp_path: Pa
     outside.write_bytes((probed / "logged-out.json").read_bytes())
     (probed / "logged-out.json").unlink()
     (probed / "logged-out.json").symlink_to(outside)
-    source = DigestSource.from_run_dir(probed, session="myshop", run_id="run-1")
+    with capture_logs() as events:
+        source = DigestSource.from_run_dir(probed, session="myshop", run_id="run-1")
     assert source.logged_out is None
+    assert [e["event"] for e in events] == ["digest_logged_out_outside_run_dir"]
     text = render_markdown(_digest(probed))
     assert "- logged out:" not in text
     assert "## Logged out" not in text
@@ -127,7 +130,17 @@ def test_a_newer_schema_is_ignored_with_one_line(probed: Path) -> None:
 
 def test_a_file_that_does_not_read_is_ignored(probed: Path) -> None:
     (probed / "logged-out.json").write_text("{cut")
-    assert "logged-out.json is ignored: it cannot be read" in render_markdown(_digest(probed))
+    d = _digest(probed)
+    text = render_markdown(d)
+    assert text.count("logged-out.json is ignored: it cannot be read") == 1
+    assert "- logged out:" not in text
+    assert d.logged_out_summary is None
+
+
+def test_a_source_naming_another_file_is_refused(probed: Path) -> None:
+    source = DigestSource(har_path=probed / "network.har", logged_out=probed / "other.json")
+    with pytest.raises(ValueError, match="must name a logged-out.json file"):
+        digest(source)
 
 
 def test_an_entry_whose_key_changed_still_joins_by_index(probed: Path) -> None:
