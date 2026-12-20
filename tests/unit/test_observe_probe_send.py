@@ -258,6 +258,10 @@ def test_request_text_agrees_with_runtime_catches(tmp_path, probe_site) -> None:
             assert isinstance(site_requests.text("GET", PATHS[entry.entry_index]), str)
 
 
+def _site_url(path_or_url: str) -> str:
+    return path_or_url if "://" in path_or_url else f"https://myshop.example{path_or_url}"
+
+
 def _send_paths(
     tmp_path: Path,
     probe_site: ProbeSite,
@@ -274,8 +278,7 @@ def _send_paths(
     recording = dataclasses.replace(me.recording, method=method)
     headers = me.headers + ((("Content-Type", "application/json"),) if body is not None else ())
     items = tuple(
-        ProbeItem(recording=recording, url=f"https://myshop.example{p}", headers=headers, body=body)
-        for p in paths
+        ProbeItem(recording=recording, url=_site_url(p), headers=headers, body=body) for p in paths
     )
     plan = ProbePlan(
         host="myshop.example", items=items, skipped=(), scope_root=primary_scope_root(d)
@@ -400,23 +403,57 @@ def test_a_redirect_hop_waits_the_delay_too(tmp_path, probe_site) -> None:
     assert waits == [0.25, 0.25]
 
 
-def test_an_item_url_that_would_reach_another_host_is_not_sent(tmp_path, probe_site) -> None:
-    # select reads myshop.example after the @ and keeps the row; requests would
-    # send to elsewhere.example, where _Refuse raises.
+@pytest.mark.parametrize(
+    ("url", "reason"),
+    [
+        ("https://elsewhere.example\\@myshop.example/api/me", "off_scope_host"),
+        ("https://user:pw@myshop.example/api/me", "secret_value"),
+        ("https://user@myshop.example/api/me", "secret_value"),
+    ],
+)
+def test_a_recorded_url_send_may_not_send_is_skipped_by_select_and_never_sent(
+    tmp_path, probe_site, url, reason
+) -> None:
     run_dir = write_probe_run(tmp_path)
     har_path = run_dir / "network.har"
     har = json.loads(har_path.read_text(encoding="utf-8"))
-    har["log"]["entries"][ME]["request"]["url"] = (
-        "https://elsewhere.example\\@myshop.example/api/me"
-    )
+    har["log"]["entries"][ME]["request"]["url"] = url
     har_path.write_text(json.dumps(har), encoding="utf-8")
     d, entries = probe_digest(run_dir)
     plan = plan_for(d, entries, limit=50)
-    assert plan.items[0].recording.entry_index == ME
-    outcomes = send(plan, session_factory=probe_site.session, delay=0)
-    assert outcomes[0] == NotProbed("off_scope_host")
+    assert {s.recording.entry_index: s.reason for s in plan.skipped}[ME] == reason
+    send(plan, session_factory=probe_site.session, delay=0)
     assert "/api/me" not in [r.path for r in probe_site.received]
-    assert probe_site.received[0].path == "/graphql"
+    assert all("authorization" not in _header_names(r) for r in probe_site.received)
+
+
+@pytest.mark.parametrize(
+    ("url", "reason"),
+    [
+        # urlsplit reads myshop.example after the @; requests would connect to
+        # elsewhere.example.
+        ("https://elsewhere.example\\@myshop.example/api/me", "off_scope_host"),
+        # requests would send these as Authorization: Basic.
+        ("https://user:pw@myshop.example/api/me", "secret_value"),
+        ("https://user@myshop.example/api/me", "secret_value"),
+    ],
+)
+def test_send_itself_refuses_an_item_url_it_may_not_send(tmp_path, probe_site, url, reason) -> None:
+    # The local mount is a string prefix these URLs do not start with, so the
+    # proof is what the server received and the outcome, not _Refuse alone.
+    _, outcomes = _send_paths(tmp_path, probe_site, url, "/echo")
+    assert outcomes[0] == NotProbed(reason)
+    assert [r.path for r in probe_site.received] == ["/echo"]
+    assert all("authorization" not in _header_names(r) for r in probe_site.received)
+
+
+def test_a_redirect_to_a_url_with_userinfo_is_not_followed(tmp_path, probe_site) -> None:
+    plan, (outcome,) = _send_paths(tmp_path, probe_site, "/userinfo-redirect")
+    assert isinstance(outcome, ProbeResponse)
+    assert (outcome.final_status, outcome.offsite_host) == (302, "myshop.example")
+    assert classify(outcome, plan.items[0].recording).probe_class == "redirect_offsite"
+    assert [r.path for r in probe_site.received] == ["/userinfo-redirect"]
+    assert all("authorization" not in _header_names(r) for r in probe_site.received)
 
 
 def test_the_last_hop_ends_the_chain_without_reading_its_location(tmp_path, probe_site) -> None:

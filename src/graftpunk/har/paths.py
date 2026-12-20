@@ -11,7 +11,10 @@ import functools
 import re
 import unicodedata
 from collections.abc import Callable, Iterable
+from typing import Literal
 from urllib.parse import unquote, unquote_plus, urlsplit, urlunsplit
+
+import urllib3.util
 
 from graftpunk.public_suffix import is_ip_address
 
@@ -39,6 +42,7 @@ _SINGULAR_BEFORE_FINAL_S = frozenset("sui")
 _EMAIL_SEARCH_RE = re.compile(r"(?<=[^@\s/])@[^@\s/]+\.[^@\s/.]+")
 
 __all__ = [
+    "authority_problem",
     "bare_host",
     "bare_path",
     "bare_url",
@@ -57,6 +61,7 @@ __all__ = [
     "reads_as_cased_words",
     "reads_as_words",
     "scope_host",
+    "sent_host",
     "split_parts",
     "template_path",
     "templated_url",
@@ -74,6 +79,40 @@ def bare_path(path: str) -> str:
     the last, and it carries a session id or a token rather than a route.
     """
     return _PATH_PARAMS_RE.sub("", path)
+
+
+def sent_host(url: str) -> str:
+    """The host and port urllib3 (and so requests) connects to for *url*, spelled
+    as :func:`normal_host` spells a host, or an empty string when urllib3 cannot
+    read one."""
+    try:
+        parsed = urllib3.util.parse_url(url)
+    except ValueError:
+        return ""
+    if not parsed.host:
+        return ""
+    netloc = f"{parsed.host}:{parsed.port}" if parsed.port is not None else parsed.host
+    return normal_host(parsed.scheme or "", netloc)
+
+
+def authority_problem(url: str) -> Literal["host_mismatch", "userinfo"] | None:
+    """Why *url* may not be sent as it reads, or None.
+
+    ``"host_mismatch"``: the host ``urlsplit`` reads, which every scope check
+    sees, is not the host requests would connect to (a backslash before ``@``
+    ends the authority for urllib3 only), or either parser cannot read *url*.
+    ``"userinfo"``: *url* carries a username or password, which requests sends
+    as an ``Authorization`` header.
+    """
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "host_mismatch"
+    if normal_host(parts.scheme, parts.netloc) != sent_host(url):
+        return "host_mismatch"
+    if "@" in parts.netloc:
+        return "userinfo"
+    return None
 
 
 def bare_host(netloc: str) -> str:

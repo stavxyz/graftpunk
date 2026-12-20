@@ -320,6 +320,25 @@ def test_a_recording_whose_url_left_the_scope_is_skipped(run: Run) -> None:
     assert _reasons(select(d, entries, set()))[CATALOG] == "off_scope_host"
 
 
+@pytest.mark.parametrize(
+    ("url", "reason"),
+    [
+        # urlsplit reads myshop.example; requests would connect to elsewhere.example.
+        ("https://elsewhere.example\\@myshop.example/api/catalog", "off_scope_host"),
+        # requests would send these as Authorization: Basic.
+        ("https://user:pw@myshop.example/api/catalog", "secret_value"),
+        ("https://user@myshop.example/api/catalog", "secret_value"),
+    ],
+)
+def test_a_recorded_url_send_would_refuse_is_skipped(run: Run, url: str, reason: str) -> None:
+    d, entries = run
+    entries = list(entries)
+    entries[CATALOG] = replace(entries[CATALOG], request=replace(entries[CATALOG].request, url=url))
+    plan = select(d, entries, set())
+    assert _reasons(plan)[CATALOG] == reason
+    assert CATALOG not in [i.recording.entry_index for i in plan.items]
+
+
 def test_plans_with_different_scopes_differ(run: Run) -> None:
     d, entries = run
     here = select(d, entries, set())

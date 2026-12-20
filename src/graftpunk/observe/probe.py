@@ -21,11 +21,11 @@ from typing import Final
 from urllib.parse import urljoin, urlsplit
 
 import requests
-import urllib3.util
 
 from graftpunk.har.logged_out import (
     LoggedOutEntry,
     NotProbed,
+    NotProbedReason,
     ProbeOutcome,
     ProbeResponse,
     RunFacts,
@@ -33,7 +33,7 @@ from graftpunk.har.logged_out import (
     run_facts,
 )
 from graftpunk.har.naming import normalize_media_type
-from graftpunk.har.paths import normal_host
+from graftpunk.har.paths import authority_problem, normal_host, sent_host
 from graftpunk.har.probe_select import ProbeItem, ProbePlan
 
 __all__ = [
@@ -113,15 +113,16 @@ def _read_capped(response: requests.Response) -> bytes:
     return bytes(body[:MAX_BODY_BYTES])
 
 
-def _sendable(target: str, plan: ProbePlan) -> tuple[str, str]:
-    """*target* as it would be requested, and the host it names (or, with none,
-    its scheme) when the probe may not send it there, else an empty string. The
-    one scope test for an item's own URL and every redirect hop.
+def _sendable(target: str, plan: ProbePlan) -> tuple[str, str, NotProbedReason | None]:
+    """*target* as it would be requested, then, when the probe may not send it,
+    the host it names (or, with none, its scheme) and why; else ``""`` and None.
+    The one test for an item's own URL and every redirect hop.
 
-    Scope is judged on the URL as requests prepares it and urllib3 reads its
-    host, since that is where it would be sent; a target whose ``urlsplit`` host
-    disagrees (a backslash before ``@`` ends the authority for urllib3 only) is
-    off scope too.
+    ``off_scope_host``: another scheme, a host out of the plan's scope, or a host
+    requests would connect to that is not the one ``urlsplit`` reads
+    (:func:`~graftpunk.har.paths.authority_problem`, which ``select`` applies
+    too). ``secret_value``: a username or password in the URL, which requests
+    would send as ``Authorization``.
 
     Raises:
         ValueError: *target* cannot be read as a URL.
@@ -131,14 +132,16 @@ def _sendable(target: str, plan: ProbePlan) -> tuple[str, str]:
     scheme = parts.scheme.lower()
     split_host = normal_host(scheme, parts.netloc)
     if scheme not in _HTTP_SCHEMES:
-        return target, split_host or scheme or target
+        return target, split_host or scheme or target, "off_scope_host"
+    problem = authority_problem(target)
     prepared = requests.Request("GET", target).prepare().url or ""
-    sent = urllib3.util.parse_url(prepared)
-    netloc = f"{sent.host or ''}:{sent.port}" if sent.port is not None else sent.host or ""
-    sent_host = normal_host(scheme, netloc)
-    if not sent_host or sent_host != split_host or not plan.in_scope(sent_host):
-        return prepared, sent_host or split_host or scheme
-    return prepared, ""
+    # Judged again on the prepared URL, the one that is sent.
+    host = sent_host(prepared)
+    if problem == "host_mismatch" or host != split_host or not plan.in_scope(host):
+        return prepared, host or split_host or scheme, "off_scope_host"
+    if problem == "userinfo":
+        return prepared, host, "secret_value"
+    return prepared, "", None
 
 
 def _fetch(
@@ -154,11 +157,11 @@ def _fetch(
     the header names and proxy use of every hop. Every request but the run's
     *first* waits *delay* seconds, redirect hops included."""
     try:
-        url, offsite = _sendable(item.url, plan)
+        url, _, refused = _sendable(item.url, plan)
     except (ValueError, requests.RequestException):
         return NotProbed("request_failed")
-    if offsite:
-        return NotProbed("off_scope_host")
+    if refused is not None:
+        return NotProbed(refused)
     method = item.recording.method
     headers = {**dict(item.headers), "Accept-Encoding": ACCEPT_ENCODING}
     body = item.body.encode("utf-8") if item.body is not None else None
@@ -194,13 +197,13 @@ def _fetch(
                 hops.append((status, ""))
                 break
             try:
-                target, offsite = _sendable(urljoin(url, location), plan)
+                target, refused_host, refused = _sendable(urljoin(url, location), plan)
             except (ValueError, requests.RequestException):
                 response.close()
                 return NotProbed("request_failed")
             hops.append((status, target))
-            if offsite:
-                offsite_host = offsite
+            if refused is not None:
+                offsite_host = refused_host
                 break
             response.close()
             if status == 303 or (status in (301, 302) and method == "POST"):

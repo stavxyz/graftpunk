@@ -30,6 +30,7 @@ Routes for single-request tests (GET, and POST where a method is kept or changed
     /backslash             302 to https://elsewhere.example\\@myshop.example/x
     /bad-ipv6              302 to http://[::1/x (no URL can be read from it)
     /mailto                302 to mailto:help@myshop.example
+    /userinfo-redirect     302 to https://user:pw@myshop.example/x
     /hop1 to /hop5         302 to the next; /hop6 302 to http://[::1/x
     GET  /ok-bad-location  200 ``ok``, with ``Location: http://[::1/x``
     GET  /base64           200 HTML declaring ``charset=base64``
@@ -136,6 +137,7 @@ _REDIRECTS: dict[str, tuple[int, str]] = {
     "/backslash": (302, "https://elsewhere.example\\@myshop.example/x"),
     "/bad-ipv6": (302, "http://[::1/x"),
     "/mailto": (302, "mailto:help@myshop.example"),
+    "/userinfo-redirect": (302, "https://user:pw@myshop.example/x"),
     **{f"/hop{n}": (302, f"/hop{n + 1}") for n in range(1, 6)},
     "/hop6": (302, "http://[::1/x"),
 }

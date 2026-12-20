@@ -23,7 +23,13 @@ from graftpunk.har.graphql import UNPARSED, document_definitions
 from graftpunk.har.logged_out import LoggedInRecording, NotProbedReason
 from graftpunk.har.naming import normalize_media_type
 from graftpunk.har.parser import HAREntry
-from graftpunk.har.paths import host_in_scope, is_auth_path, is_logout_path, normal_host
+from graftpunk.har.paths import (
+    authority_problem,
+    host_in_scope,
+    is_auth_path,
+    is_logout_path,
+    normal_host,
+)
 
 __all__ = [
     "UNSAFE_SEGMENTS",
@@ -242,6 +248,12 @@ def _reason(
         normal_host(parts.scheme, parts.netloc), scope_root
     ):
         return "off_scope_host"
+    # send refuses the same URLs, so --dry-run lists exactly what is sent.
+    problem = authority_problem(url)
+    if problem == "host_mismatch":
+        return "off_scope_host"
+    if problem == "userinfo":
+        return "secret_value"
     method = entry.request.method.upper()
     if row.operation and method == "POST":
         reason = _graphql_reason(entry)
