@@ -744,18 +744,29 @@ def join(
 ) -> tuple[dict[int, LoggedOutEntry], int]:
     """Each entry onto the digest rows it describes, keyed by ``RowRef.position``:
     every row whose fixture entry index is the entry's, else every row whose key
-    is the entry's. Returns the mapping and how many entries matched no row."""
+    is the entry's. Returns the mapping and how many entries matched no row.
+
+    When entries collide on a row, an index hit beats a key hit whatever the
+    order, and within one tier the later entry wins: a run lists its skips
+    first and its probed results after, so the later one is the probed result.
+    A collision does not change the unjoined count."""
     rows = list(rows)
-    joined: dict[int, LoggedOutEntry] = {}
+    joined: dict[int, tuple[int, LoggedOutEntry]] = {}
     unjoined = 0
     for entry in entries:
+        tier = 0
         hits = [
             row.position
             for row in rows
             if entry.entry_index is not None and row.fixture_entry_index == entry.entry_index
-        ] or [row.position for row in rows if row.key == entry.endpoint_key]
+        ]
+        if not hits:
+            tier = 1
+            hits = [row.position for row in rows if row.key == entry.endpoint_key]
         if not hits:
             unjoined += 1
         for position in hits:
-            joined[position] = entry
-    return joined, unjoined
+            held = joined.get(position)
+            if held is None or tier <= held[0]:
+                joined[position] = (tier, entry)
+    return {position: entry for position, (_, entry) in joined.items()}, unjoined

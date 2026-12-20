@@ -209,7 +209,7 @@ def test_an_entry_that_breaks_a_rule_ignores_the_file(
 
 def test_an_ignored_line_never_echoes_file_content(tmp_path: Path) -> None:
     (tmp_path / LOGGED_OUT_FILE).write_text(
-        json.dumps(_entry_document(tmp_path, endpoint_key=7, **{"class": "hunter2-sideways"}))
+        json.dumps(_entry_document(tmp_path, **{"class": "hunter2-sideways"}))
     )
     read = read_logged_out(tmp_path)
     assert isinstance(read, Ignored)
@@ -252,6 +252,24 @@ def test_an_entry_goes_to_every_row_sharing_its_index() -> None:
     rows = [RowRef(0, 4, "GET /a"), RowRef(1, 4, "GET /b")]
     entry = replace(_ENTRY, entry_index=4, endpoint_key="GET /zzz")
     assert join([entry], rows) == ({0: entry, 1: entry}, 0)
+
+
+def test_an_index_hit_beats_a_key_hit_whatever_the_order() -> None:
+    rows = [RowRef(0, 0, "GET /api/me")]
+    by_index = replace(_ENTRY, entry_index=0, endpoint_key="GET /api/old")
+    by_key = replace(_ENTRY, entry_index=99, endpoint_key="GET /api/me", final_status=500)
+    assert join([by_index, by_key], rows) == ({0: by_index}, 0)
+    assert join([by_key, by_index], rows) == ({0: by_index}, 0)
+
+
+def test_two_entries_in_one_tier_keep_the_later() -> None:
+    rows = [RowRef(0, 0, "GET /api/me")]
+    first = replace(_SKIP, entry_index=0)
+    later = replace(_ENTRY, entry_index=0)
+    assert join([first, later], rows) == ({0: later}, 0)
+    first_key = replace(_SKIP, entry_index=None, endpoint_key="GET /api/me")
+    later_key = replace(_ENTRY, entry_index=None, endpoint_key="GET /api/me")
+    assert join([first_key, later_key], rows) == ({0: later_key}, 0)
 
 
 def test_the_file_holds_no_body_cookie_header_value_or_proxy_url(
