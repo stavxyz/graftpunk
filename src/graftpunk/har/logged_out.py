@@ -34,6 +34,8 @@ __all__ = [
     "ProbeOutcome",
     "ProbeResponse",
     "RunFacts",
+    "RuntimeCall",
+    "RuntimeErrorName",
     "classify",
     "entries_from",
     "run_facts",
@@ -166,6 +168,8 @@ class LoggedOutEntry:
             raise ValueError("a logged-out entry holds exactly one of a class and a reason")
         if self.login_signal is not None and self.probe_class != "login_page":
             raise ValueError("a login signal belongs only to a login_page entry")
+        if self.probe_class == "login_page" and self.login_signal is None:
+            raise ValueError("a login_page entry needs a login signal")
         if self.not_probed is not None and (
             self.first_status is not None
             or self.location is not None
@@ -273,9 +277,12 @@ def _json_class(text: str, recorded: LoggedInRecording) -> tuple[ProbeClass, lis
     readable, recorded_json = _loads(recorded.body)
     if not readable:
         return "other", []
-    emptied: list[tuple[str, ...]] = []
-    if not _walk(recorded_json, out, (), 0, emptied) and emptied:
-        return "empty_data", emptied
+    # A list or scalar on either side has no named paths to empty, and a check
+    # written as body["data"]["viewer"] would fail on it.
+    if isinstance(recorded_json, dict) and isinstance(out, dict):
+        emptied: list[tuple[str, ...]] = []
+        if not _walk(recorded_json, out, (), 0, emptied) and emptied:
+            return "empty_data", emptied
     if shape_of(out) == shape_of(recorded_json):
         return "same_as_logged_in", []
     return "other", []
@@ -369,7 +376,12 @@ def runtime_raises(entry: LoggedOutEntry, call: RuntimeCall) -> RuntimeErrorName
     """The session-related exception *call* raises on *entry*'s final response,
     by class name, or None: a returned body, a status error unrelated to the
     session, an answer never fetched, or a not-probed entry. Decided by class
-    first, so an entry without response facts still answers."""
+    first, so an entry without response facts still answers.
+
+    One known gap: an ``other`` answer that declares JSON but does not parse
+    gets None, while ``request_json`` raises ``UnexpectedResponseError`` on a
+    malformed body. The probe stops reading at 256 KiB and cannot tell its own
+    cut from a body the site sent malformed, so it does not claim the error."""
     if entry.probe_class == "rejected":
         return "SessionRejectedError"
     if call != "request_json":

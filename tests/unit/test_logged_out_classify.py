@@ -11,7 +11,9 @@ from graftpunk.har.logged_out import (
     Location,
     LoggedInRecording,
     LoggedOutEntry,
+    LoginSignal,
     NotProbed,
+    ProbeClass,
     ProbeResponse,
     classify,
     entries_from,
@@ -172,6 +174,18 @@ def test_an_emptied_name_that_reads_as_a_value_is_counted_not_stored() -> None:
     )
 
 
+@pytest.mark.parametrize("text", ['[{"id": 1}]', "null", '"ok"', "true"])
+def test_a_top_level_answer_that_is_not_an_object_is_not_empty_data(text: str) -> None:
+    rec = _rec(body='{"data": {"viewer": {"id": "u1"}}}')
+    assert classify(_resp(text=text), rec).probe_class == "other"
+
+
+def test_a_top_level_array_on_both_sides_is_compared_by_shape() -> None:
+    rec = _rec(body='[{"id": "a1"}]')
+    assert classify(_resp(text='[{"id": "b2"}]'), rec).probe_class == "same_as_logged_in"
+    assert classify(_resp(text="[]"), rec).probe_class == "other"
+
+
 def test_html_where_the_recording_was_not_html() -> None:
     html = _resp(media_type="text/html", text="<p>Print</p>")
     assert classify(html, _rec()).probe_class == "html_for_non_html"
@@ -253,7 +267,7 @@ def test_the_location_is_templated_and_drops_the_query() -> None:
         ("same_as_logged_in", None, False),
     ],
 )
-def test_runtime_catches(probe_class: Any, signal: Any, caught: bool) -> None:
+def test_runtime_catches(probe_class: ProbeClass, signal: LoginSignal | None, caught: bool) -> None:
     entry = LoggedOutEntry(
         "GET /a", 0, "GET", False, 1, probe_class=probe_class, login_signal=signal
     )
@@ -320,6 +334,11 @@ def test_an_entry_with_a_class_and_a_reason_is_refused() -> None:
         LoggedOutEntry("GET /a", 0, "GET", False, 1, not_probed="method", final_status=200)
     with pytest.raises(ValueError):
         LoggedOutEntry("GET /a", 0, "GET", False, 1)
+
+
+def test_a_login_page_without_a_signal_is_refused() -> None:
+    with pytest.raises(ValueError, match="login signal"):
+        LoggedOutEntry("GET /a", 0, "GET", False, 1, probe_class="login_page")
 
 
 def test_entries_from_puts_skips_first() -> None:
