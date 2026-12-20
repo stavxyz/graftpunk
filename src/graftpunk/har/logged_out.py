@@ -120,7 +120,9 @@ class LoggedInRecording:
 class ProbeResponse:
     """One logged-out answer. *first_location* is absolute or empty, and
     *media_type* is normalised (``normalize_media_type``). *offsite_host* is set
-    when the chain's next hop left the scope and was not requested."""
+    when the chain's next hop was refused and not requested: it is off scope, a
+    host the two URL parsers read differently, or a URL carrying userinfo (in
+    which case it names the in-scope host)."""
 
     first_status: int
     first_location: str

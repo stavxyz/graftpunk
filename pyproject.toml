@@ -39,6 +39,7 @@ classifiers = [
 # packages lite moves into its own [browser] extra.
 dependencies = [
     "requests>=2.28.0",
+    "urllib3>=2.6.0",
     "idna>=3.0",
     "cryptography>=42.0.0",
     "dill>=0.3.0",
