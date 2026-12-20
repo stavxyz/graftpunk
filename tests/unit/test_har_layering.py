@@ -65,14 +65,46 @@ _LOGGED_OUT_LEAVES = frozenset(
 )
 
 
-def test_logged_out_imports_only_its_leaves() -> None:
-    # A from-import also yields "<module>.<name>" (the name may be a submodule),
-    # so a name whose parent is a leaf module is an import of that leaf.
-    graftpunk_names = {n for n in _imported(_HAR / "logged_out.py") if n.startswith("graftpunk")}
-    outside = {
+def _outside(names: set[str], allowed: frozenset[str]) -> set[str]:
+    """The graftpunk modules of *names* not in *allowed*. A from-import also
+    yields "<module>.<name>" (the name may be a submodule), so a name whose parent
+    is an allowed module is an import of that module."""
+    return {
         n
-        for n in graftpunk_names
-        if n not in _LOGGED_OUT_LEAVES and n.rpartition(".")[0] not in _LOGGED_OUT_LEAVES
+        for n in names
+        if n.startswith("graftpunk") and n not in allowed and n.rpartition(".")[0] not in allowed
     }
-    assert graftpunk_names
-    assert outside == set()
+
+
+def _graftpunk_names(path: Path) -> set[str]:
+    return {n for n in _imported(path) if n.startswith("graftpunk")}
+
+
+def test_logged_out_imports_only_its_leaves() -> None:
+    path = _HAR / "logged_out.py"
+    assert _graftpunk_names(path)
+    assert _outside(_imported(path), _LOGGED_OUT_LEAVES) == set()
+
+
+_PROBE_SELECT_ALLOWED = frozenset(
+    {
+        "graftpunk.har.digest",
+        "graftpunk.har.graphql",
+        "graftpunk.har.logged_out",
+        "graftpunk.har.naming",
+        "graftpunk.har.paths",
+        "graftpunk.har.parser",
+    }
+)
+
+
+def test_probe_select_imports_only_its_allowed_modules() -> None:
+    # Never devtools/ or observe/: a plan is built from the digest and the HAR alone.
+    path = _HAR / "probe_select.py"
+    assert _graftpunk_names(path)
+    assert _outside(_imported(path), _PROBE_SELECT_ALLOWED) == set()
+
+
+def test_the_allowed_list_check_catches_a_devtools_import() -> None:
+    names = _imported_in("from graftpunk.devtools.probe_secrets import secret_values\n")
+    assert "graftpunk.devtools.probe_secrets" in _outside(names, _PROBE_SELECT_ALLOWED)
