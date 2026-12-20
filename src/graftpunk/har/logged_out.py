@@ -26,7 +26,9 @@ __all__ = [
     "PROBE_CLASSES",
     "Location",
     "LoggedInRecording",
+    "LoggedOut",
     "LoggedOutEntry",
+    "LoggedOutSummary",
     "LoginSignal",
     "NotProbed",
     "NotProbedReason",
@@ -37,10 +39,13 @@ __all__ = [
     "RuntimeCall",
     "RuntimeErrorName",
     "classify",
+    "describe",
+    "describe_summary",
     "entries_from",
     "run_facts",
     "runtime_catches",
     "runtime_raises",
+    "summarize",
 ]
 
 ProbeClass = Literal[
@@ -410,3 +415,147 @@ def runtime_raises(entry: LoggedOutEntry, call: RuntimeCall) -> RuntimeErrorName
 def runtime_catches(entry: LoggedOutEntry, call: RuntimeCall = "request_json") -> bool:
     """True when *call* already raises ``SessionRejectedError`` on *entry*."""
     return runtime_raises(entry, call) == "SessionRejectedError"
+
+
+@dataclass(frozen=True)
+class LoggedOut:
+    """A whole run: the file-level facts and every endpoint's entry."""
+
+    schema: int
+    probed_at: str
+    headers_sent: tuple[str, ...]
+    proxy_used: bool
+    entries: tuple[LoggedOutEntry, ...]
+
+
+@dataclass(frozen=True)
+class LoggedOutSummary:
+    """A run in counts, in ``PROBE_CLASSES`` and ``NOT_PROBED_REASONS`` order
+    with zero counts left out. *unjoined* is how many entries the caller found
+    matching no endpoint of the digest."""
+
+    counts: dict[ProbeClass, int]
+    not_probed: dict[NotProbedReason, int]
+    suggested: LoggedOutEntry | None
+    client_refused: bool
+    unjoined: int = 0
+
+
+def _rank(entry: LoggedOutEntry, measure: int) -> tuple[int, int]:
+    # An entry without an index sorts after every indexed one.
+    index = entry.entry_index if entry.entry_index is not None else 2**62
+    return (measure, index)
+
+
+def _suggest(entries: Sequence[LoggedOutEntry]) -> LoggedOutEntry | None:
+    caught = [
+        entry
+        for entry in entries
+        if entry.method == "GET"
+        and entry.probe_class is not None
+        and runtime_catches(entry, "request_json")
+    ]
+    if caught:
+        return min(caught, key=lambda entry: _rank(entry, entry.recorded_size))
+    emptied = [entry for entry in entries if entry.graphql and entry.probe_class == "empty_data"]
+    if emptied:
+        return min(emptied, key=lambda entry: _rank(entry, entry.emptied_count))
+    return None
+
+
+def summarize(logged_out: LoggedOut, *, unjoined: int = 0) -> LoggedOutSummary:
+    """Count a run per class and per not-probed reason, pick the suggested
+    session check, and note whether every probed endpoint was rejected."""
+    entries = logged_out.entries
+    counts: dict[ProbeClass, int] = {}
+    for probe_class in PROBE_CLASSES:
+        n = sum(1 for entry in entries if entry.probe_class == probe_class)
+        if n:
+            counts[probe_class] = n
+    skipped: dict[NotProbedReason, int] = {}
+    for reason in NOT_PROBED_REASONS:
+        n = sum(1 for entry in entries if entry.not_probed == reason)
+        if n:
+            skipped[reason] = n
+    probed = [entry for entry in entries if entry.probe_class is not None]
+    return LoggedOutSummary(
+        counts=counts,
+        not_probed=skipped,
+        suggested=_suggest(entries),
+        client_refused=bool(probed) and all(entry.probe_class == "rejected" for entry in probed),
+        unjoined=unjoined,
+    )
+
+
+def _class_label(entry: LoggedOutEntry) -> str:
+    if entry.probe_class == "login_page":
+        return f"login_page ({entry.login_signal})"
+    if entry.probe_class == "empty_data":
+        shown = ", ".join(entry.emptied_paths)
+        hidden = entry.emptied_count - len(entry.emptied_paths)
+        if hidden > 0:
+            shown = f"{shown}, {hidden} more not shown" if shown else f"{hidden} not shown"
+        return f"empty_data ({shown})" if shown else "empty_data"
+    return str(entry.probe_class)
+
+
+def describe(entry: LoggedOutEntry) -> str:
+    """The one display line for *entry*."""
+    if entry.not_probed is not None:
+        return f"logged out: not probed ({entry.not_probed})"
+    answer = str(entry.first_status)
+    target = entry.offsite_host or (entry.location.path if entry.location else "")
+    if target:
+        answer = f"{answer} to {target}"
+    if entry.final_status != entry.first_status:
+        answer = f"{answer}, then {entry.final_status}"
+    if entry.media_type:
+        answer = f"{answer} {entry.media_type}"
+    return f"logged out: {answer}, {_class_label(entry)}"
+
+
+def _count_line(summary: LoggedOutSummary) -> str:
+    line = f"probed logged out: {sum(summary.counts.values())}"
+    if summary.counts:
+        line += " (" + ", ".join(f"{name} {n}" for name, n in summary.counts.items()) + ")"
+    if summary.not_probed:
+        skipped = sum(summary.not_probed.values())
+        reasons = ", ".join(f"{name} {n}" for name, n in summary.not_probed.items())
+        line += f"; not probed: {skipped} ({reasons})"
+    return line
+
+
+def _suggestion_line(entry: LoggedOutEntry | None) -> str:
+    prefix = "suggested session check: "
+    if entry is None:
+        return (
+            f"{prefix}none: no probed endpoint answers a dead session in a way "
+            "request_json or a GraphQL data check reads"
+        )
+    if entry.probe_class == "empty_data":
+        action = (
+            f"check that {entry.emptied_paths[0]} is not empty"
+            if entry.emptied_paths
+            else "check the field it empties"
+        )
+        return f"{prefix}{entry.endpoint_key}, empty_data: {action}"
+    action = "request_json raises SessionRejectedError on a dead session there"
+    return f"{prefix}{entry.endpoint_key}, {_class_label(entry)}: {action}"
+
+
+def describe_summary(summary: LoggedOutSummary) -> list[str]:
+    """The display lines for a run: counts, the suggested check, then warnings."""
+    lines = [_count_line(summary), _suggestion_line(summary.suggested)]
+    if summary.client_refused:
+        lines.append(
+            "warning: every probed endpoint answered 401 or 403, so the site may be "
+            "refusing this client rather than the missing session (bot defence); "
+            "a plugin's requests may be answered differently"
+        )
+    if summary.unjoined:
+        n = summary.unjoined
+        noun = "entry matches" if n == 1 else "entries match"
+        lines.append(
+            f"warning: {n} logged-out {noun} no endpoint of this digest; run gp observe probe again"
+        )
+    return lines

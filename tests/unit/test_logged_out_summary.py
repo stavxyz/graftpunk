@@ -1,0 +1,221 @@
+"""har/logged_out.py: the ranking and every display line."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from graftpunk.har.logged_out import (
+    Location,
+    LoggedOut,
+    LoggedOutEntry,
+    describe,
+    describe_summary,
+    summarize,
+)
+
+
+def _e(probe_class: Any = None, **kw: Any) -> LoggedOutEntry:
+    values: dict[str, Any] = {
+        "endpoint_key": "GET /api/me",
+        "entry_index": 0,
+        "method": "GET",
+        "graphql": False,
+        "recorded_size": 100,
+    }
+    values.update(kw)
+    return LoggedOutEntry(probe_class=probe_class, **values)
+
+
+def _out(*entries: LoggedOutEntry) -> LoggedOut:
+    return LoggedOut(1, "2026-11-27T00:00:00Z", (), False, tuple(entries))
+
+
+def test_counts_per_class_and_reason() -> None:
+    s = summarize(
+        _out(
+            _e("rejected"),
+            _e("rejected", entry_index=1),
+            _e("empty_data", entry_index=2),
+            _e(not_probed="not_a_query", entry_index=3),
+        )
+    )
+    assert s.counts == {"rejected": 2, "empty_data": 1}
+    assert s.not_probed == {"not_a_query": 1}
+
+
+def test_the_suggested_check_is_the_smallest_caught_get() -> None:
+    small = _e(
+        "login_page",
+        login_signal="login_form",
+        endpoint_key="GET /account",
+        entry_index=5,
+        recorded_size=300,
+    )
+    s = summarize(
+        _out(
+            _e("rejected", recorded_size=900),
+            small,
+            _e("rejected", method="POST", entry_index=6, recorded_size=10),
+            _e("empty_data", graphql=True, entry_index=7),
+        )
+    )
+    assert s.suggested == small
+
+
+def test_a_size_tie_goes_to_the_earlier_entry() -> None:
+    first = _e("rejected", entry_index=1)
+    assert summarize(_out(_e("rejected", entry_index=4), first)).suggested == first
+
+
+def test_without_a_caught_get_the_graphql_empty_data_with_fewest_paths_wins() -> None:
+    fewest = _e("empty_data", method="POST", graphql=True, entry_index=9, emptied_count=1)
+    s = summarize(
+        _out(
+            _e("empty_data", method="POST", graphql=True, entry_index=2, emptied_count=3),
+            fewest,
+            _e("login_page", login_signal="auth_path", entry_index=1),
+        )
+    )
+    assert s.suggested == fewest
+
+
+def test_no_candidate_means_no_suggestion() -> None:
+    s = summarize(
+        _out(_e("same_as_logged_in"), _e("login_page", login_signal="auth_path", entry_index=1))
+    )
+    assert s.suggested is None
+    assert describe_summary(s)[1] == (
+        "suggested session check: none: no probed endpoint answers a dead session "
+        "in a way request_json or a GraphQL data check reads"
+    )
+
+
+def test_every_probed_endpoint_rejected_warns_of_bot_defence() -> None:
+    assert summarize(_out(_e("rejected"), _e(not_probed="method", entry_index=1))).client_refused
+    assert not summarize(_out(_e("rejected"), _e("other", entry_index=1))).client_refused
+    assert not summarize(_out(_e(not_probed="method"))).client_refused
+
+
+@pytest.mark.parametrize(
+    ("entry", "line"),
+    [
+        (
+            _e("rejected", first_status=401, final_status=401, media_type="application/json"),
+            "logged out: 401 application/json, rejected",
+        ),
+        (
+            _e(
+                "login_page",
+                login_signal="login_form",
+                first_status=302,
+                location=Location("https", "myshop.example", "/login"),
+                final_status=200,
+                media_type="text/html",
+            ),
+            "logged out: 302 to /login, then 200 text/html, login_page (login_form)",
+        ),
+        (
+            _e(
+                "redirect_offsite",
+                first_status=302,
+                final_status=302,
+                offsite_host="elsewhere.example",
+                location=Location("https", "elsewhere.example", "/landing"),
+            ),
+            "logged out: 302 to elsewhere.example, redirect_offsite",
+        ),
+        (
+            _e(
+                "empty_data",
+                first_status=200,
+                final_status=200,
+                media_type="application/json",
+                emptied_paths=("data.viewer", "data.orders"),
+                emptied_count=2,
+            ),
+            "logged out: 200 application/json, empty_data (data.viewer, data.orders)",
+        ),
+        (
+            _e(
+                "empty_data",
+                first_status=200,
+                final_status=200,
+                media_type="application/json",
+                emptied_paths=("data",),
+                emptied_count=2,
+            ),
+            "logged out: 200 application/json, empty_data (data, 1 more not shown)",
+        ),
+        (_e(not_probed="secret_value"), "logged out: not probed (secret_value)"),
+    ],
+)
+def test_describe(entry: LoggedOutEntry, line: str) -> None:
+    assert describe(entry) == line
+
+
+def test_describe_summary_lines() -> None:
+    me = _e("rejected", first_status=401, final_status=401)
+    s = summarize(
+        _out(
+            me,
+            _e("rejected", entry_index=1, recorded_size=500),
+            _e("empty_data", entry_index=2),
+            _e(not_probed="not_a_query", entry_index=3),
+            _e(not_probed="not_a_query", entry_index=4),
+        )
+    )
+    assert describe_summary(s) == [
+        "probed logged out: 3 (rejected 2, empty_data 1); not probed: 2 (not_a_query 2)",
+        "suggested session check: GET /api/me, rejected: request_json raises "
+        "SessionRejectedError on a dead session there",
+    ]
+
+
+def test_an_empty_data_suggestion_names_its_first_path() -> None:
+    s = summarize(
+        _out(
+            _e(
+                "empty_data",
+                endpoint_key="POST /graphql (Viewer)",
+                method="POST",
+                graphql=True,
+                emptied_paths=("data.viewer",),
+                emptied_count=1,
+            )
+        )
+    )
+    assert describe_summary(s)[1] == (
+        "suggested session check: POST /graphql (Viewer), empty_data: "
+        "check that data.viewer is not empty"
+    )
+
+
+def test_an_empty_data_suggestion_with_held_back_paths() -> None:
+    s = summarize(_out(_e("empty_data", method="POST", graphql=True, emptied_count=2)))
+    assert describe_summary(s)[1].endswith("empty_data: check the field it empties")
+
+
+def test_a_login_form_suggestion_and_the_empty_run() -> None:
+    s = summarize(_out(_e("login_page", login_signal="login_form")))
+    assert describe_summary(s)[1] == (
+        "suggested session check: GET /api/me, login_page (login_form): "
+        "request_json raises SessionRejectedError on a dead session there"
+    )
+    assert describe_summary(summarize(_out()))[0] == "probed logged out: 0"
+
+
+def test_the_warning_lines() -> None:
+    lines = describe_summary(summarize(_out(_e("rejected")), unjoined=2))
+    assert (
+        "warning: every probed endpoint answered 401 or 403, so the site may be refusing this "
+        "client rather than the missing session (bot defence); a plugin's requests may be "
+        "answered differently"
+    ) in lines
+    assert lines[-1] == (
+        "warning: 2 logged-out entries match no endpoint of this digest; run gp observe probe again"
+    )
+    assert describe_summary(summarize(_out(_e("other")), unjoined=1))[-1] == (
+        "warning: 1 logged-out entry matches no endpoint of this digest; run gp observe probe again"
+    )
