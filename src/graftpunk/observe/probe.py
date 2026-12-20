@@ -13,16 +13,20 @@ from __future__ import annotations
 
 import codecs
 import http.cookiejar
+import json
 import os
 import time
 from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
 from email.message import Message
+from pathlib import Path
 from typing import Final
 from urllib.parse import urljoin, urlsplit
 
 import requests
 
 from graftpunk.har.logged_out import (
+    LOGGED_OUT_FILE,
     LoggedOutEntry,
     NotProbed,
     NotProbedReason,
@@ -31,10 +35,12 @@ from graftpunk.har.logged_out import (
     RunFacts,
     entries_from,
     run_facts,
+    to_json,
 )
 from graftpunk.har.naming import normalize_media_type
 from graftpunk.har.paths import authority_problem, normal_host, sent_host
 from graftpunk.har.probe_select import ProbeItem, ProbePlan
+from graftpunk.observe.storage import write_private_file
 
 __all__ = [
     "ACCEPT_ENCODING",
@@ -45,6 +51,7 @@ __all__ = [
     "default_session",
     "finish",
     "send",
+    "write_logged_out",
 ]
 
 ACCEPT_ENCODING: Final = "gzip, deflate, br"
@@ -279,3 +286,17 @@ def finish(
         list(zip((item.recording for item in plan.items), outcomes, strict=True)),
     )
     return entries, run_facts(outcomes)
+
+
+def write_logged_out(
+    run_dir: Path,
+    entries: Sequence[LoggedOutEntry],
+    facts: RunFacts,
+    *,
+    now: datetime | None = None,
+) -> Path:
+    """Write the run's ``logged-out.json`` (0600) and return its path."""
+    path = run_dir / LOGGED_OUT_FILE
+    document = to_json(entries, facts, probed_at=now or datetime.now(UTC))
+    write_private_file(path, json.dumps(document, indent=2, sort_keys=True) + "\n")
+    return path

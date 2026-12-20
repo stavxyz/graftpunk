@@ -16,6 +16,7 @@ from graftpunk.contracts import (
     CLI_SURFACES,
     ENDPOINTS_SCHEMA,
     INFO_SCHEMA,
+    LOGGED_OUT_SCHEMA,
     SIDECAR_SCHEMA,
     Surface,
     UnknownSchemaError,
@@ -140,3 +141,13 @@ def test_contracts_is_the_only_module_that_declares_a_schema_number() -> None:
         if _LITERAL_SCHEMA_RE.search(line)
     ]
     assert offenders == []
+
+
+def test_the_logged_out_file_is_versioned_and_not_read_through_the_cli() -> None:
+    assert current_schema("logged_out") == LOGGED_OUT_SCHEMA == 1
+    assert "logged_out" not in cli_contracts()
+    assert written_schemas("logged_out") == (1,)
+    assert contract_mismatch("logged_out", 1) == (
+        "logged_out: graftpunk versions it, but it is not read through the gp CLI, "
+        "so there is no contract to check."
+    )

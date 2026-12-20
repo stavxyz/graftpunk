@@ -12,18 +12,23 @@ so it names runtime exceptions by their class names (logged-out probe spec,
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from typing import Literal, get_args
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Final, Literal, get_args
 from urllib.parse import urlsplit
 
+from graftpunk.contracts import UnknownSchemaError, current_schema, refuse_unknown_schema
 from graftpunk.har.documents import is_json_media_type, is_login_document, rejected_status
-from graftpunk.har.model import shape_of
+from graftpunk.har.model import RowRef, shape_of
 from graftpunk.har.paths import is_auth_path, normal_host, printable_name, template_path
 
 __all__ = [
+    "LOGGED_OUT_FILE",
     "NOT_PROBED_REASONS",
     "PROBE_CLASSES",
+    "Ignored",
     "Location",
     "LoggedInRecording",
     "LoggedOut",
@@ -42,10 +47,13 @@ __all__ = [
     "describe",
     "describe_summary",
     "entries_from",
+    "join",
+    "read_logged_out",
     "run_facts",
     "runtime_catches",
     "runtime_raises",
     "summarize",
+    "to_json",
 ]
 
 ProbeClass = Literal[
@@ -565,3 +573,189 @@ def describe_summary(summary: LoggedOutSummary) -> list[str]:
             f"warning: {n} logged-out {noun} no endpoint of this digest; run gp observe probe again"
         )
     return lines
+
+
+LOGGED_OUT_FILE: Final = "logged-out.json"
+
+_IGNORED_SCHEMA: Final = (
+    f"{LOGGED_OUT_FILE} is ignored: its schema is missing or not one this graftpunk reads "
+    "(a newer graftpunk wrote it, or it was edited); run gp observe probe again to replace it."
+)
+
+
+@dataclass(frozen=True)
+class Ignored:
+    """A ``logged-out.json`` that is present and unreadable, as the one display
+    line saying so. The line names the exception class, never file content."""
+
+    line: str
+
+
+def _entry_json(entry: LoggedOutEntry) -> dict[str, Any]:
+    location = entry.location
+    return {
+        "endpoint_key": entry.endpoint_key,
+        "entry_index": entry.entry_index,
+        "method": entry.method,
+        "graphql": entry.graphql,
+        "recorded_size": entry.recorded_size,
+        "class": entry.probe_class,
+        "login_signal": entry.login_signal,
+        "not_probed": entry.not_probed,
+        "first_status": entry.first_status,
+        "location": (
+            None
+            if location is None
+            else {"scheme": location.scheme, "host": location.host, "path": location.path}
+        ),
+        "final_status": entry.final_status,
+        "media_type": entry.media_type,
+        "body_length": entry.body_length,
+        "offsite_host": entry.offsite_host,
+        "emptied_paths": list(entry.emptied_paths),
+        "emptied_count": entry.emptied_count,
+    }
+
+
+def to_json(
+    entries: Sequence[LoggedOutEntry], facts: RunFacts, *, probed_at: datetime
+) -> dict[str, Any]:
+    """The whole ``logged-out.json`` document. *facts* is written as
+    :func:`run_facts` reduced it."""
+    return {
+        "schema": current_schema("logged_out"),
+        "probed_at": probed_at.isoformat(timespec="seconds"),
+        "headers_sent": list(facts.headers_sent),
+        "proxy_used": facts.proxy_used,
+        "entries": [_entry_json(entry) for entry in entries],
+    }
+
+
+def _text(value: object) -> str:
+    if not isinstance(value, str):
+        raise TypeError("expected text")
+    return value
+
+
+def _number(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError("expected an integer")
+    return value
+
+
+def _maybe_number(value: object) -> int | None:
+    return None if value is None else _number(value)
+
+
+def _flag(value: object) -> bool:
+    if not isinstance(value, bool):
+        raise TypeError("expected a boolean")
+    return value
+
+
+def _texts(value: object) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        raise TypeError("expected a list")
+    return tuple(_text(item) for item in value)
+
+
+def _maybe_member(value: object, allowed: tuple[Any, ...]) -> Any:
+    if value is None:
+        return None
+    if not isinstance(value, str) or value not in allowed:
+        raise ValueError("not a known name")
+    return value
+
+
+def _parse_location(value: object) -> Location | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise TypeError("expected an object")
+    return Location(_text(value["scheme"]), _text(value["host"]), _text(value["path"]))
+
+
+def _parse_entry(value: object) -> LoggedOutEntry:
+    if not isinstance(value, dict):
+        raise TypeError("expected an object")
+    return LoggedOutEntry(
+        _text(value["endpoint_key"]),
+        _maybe_number(value["entry_index"]),
+        _text(value["method"]),
+        _flag(value["graphql"]),
+        _number(value["recorded_size"]),
+        probe_class=_maybe_member(value["class"], PROBE_CLASSES),
+        login_signal=_maybe_member(value["login_signal"], get_args(LoginSignal)),
+        not_probed=_maybe_member(value["not_probed"], NOT_PROBED_REASONS),
+        first_status=_maybe_number(value["first_status"]),
+        location=_parse_location(value["location"]),
+        final_status=_maybe_number(value["final_status"]),
+        media_type=_text(value["media_type"]),
+        body_length=_maybe_number(value["body_length"]),
+        offsite_host=_text(value["offsite_host"]),
+        emptied_paths=_texts(value["emptied_paths"]),
+        emptied_count=_number(value["emptied_count"]),
+    )
+
+
+def _parse(doc: object) -> LoggedOut:
+    if not isinstance(doc, dict):
+        raise TypeError("expected an object")
+    schema = refuse_unknown_schema("logged_out", doc.get("schema"))
+    entries = doc["entries"]
+    if not isinstance(entries, list):
+        raise TypeError("expected a list")
+    return LoggedOut(
+        schema,
+        _text(doc["probed_at"]),
+        _texts(doc["headers_sent"]),
+        _flag(doc["proxy_used"]),
+        tuple(_parse_entry(entry) for entry in entries),
+    )
+
+
+def _unreadable(exc: BaseException) -> str:
+    return (
+        f"{LOGGED_OUT_FILE} is ignored: it cannot be read as a logged-out probe "
+        f"({type(exc).__name__}); run gp observe probe again to replace it."
+    )
+
+
+def read_logged_out(run_dir: Path) -> LoggedOut | Ignored | None:
+    """The run's ``logged-out.json``, None when it has none, and :class:`Ignored`
+    when it cannot be read. The only reader; it never raises on file content and
+    never repeats any of it."""
+    try:
+        text = (run_dir / LOGGED_OUT_FILE).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        return Ignored(_unreadable(exc))
+    try:
+        return _parse(json.loads(text))
+    except UnknownSchemaError:
+        return Ignored(_IGNORED_SCHEMA)
+    except (OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
+        return Ignored(_unreadable(exc))
+
+
+def join(
+    entries: Iterable[LoggedOutEntry], rows: Iterable[RowRef]
+) -> tuple[dict[int, LoggedOutEntry], int]:
+    """Each entry onto the digest rows it describes, keyed by ``RowRef.position``:
+    every row whose fixture entry index is the entry's, else every row whose key
+    is the entry's. Returns the mapping and how many entries matched no row."""
+    rows = list(rows)
+    joined: dict[int, LoggedOutEntry] = {}
+    unjoined = 0
+    for entry in entries:
+        hits = [
+            row.position
+            for row in rows
+            if entry.entry_index is not None and row.fixture_entry_index == entry.entry_index
+        ] or [row.position for row in rows if row.key == entry.endpoint_key]
+        if not hits:
+            unjoined += 1
+        for position in hits:
+            joined[position] = entry
+    return joined, unjoined
