@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Final
 
 import requests
@@ -819,8 +819,9 @@ class GraftpunkSession(BrowserCookiesMixin, requests.Session):
         if "application/json" in caller_accept:
             return "xhr"
 
-        # POST with json= → xhr
-        if method == "POST" and request.json is not None:
+        # POST with json= and no data= → xhr. With data= as well, requests sends
+        # data= and ignores json=, so the body is a form.
+        if method == "POST" and request.json is not None and not request.data:
             return "xhr"
 
         # POST with data= (string or dict) → form
@@ -1029,7 +1030,9 @@ class GraftpunkSession(BrowserCookiesMixin, requests.Session):
         only captured, on another origin), the hop gets the role auto-detection
         would give a fresh request to its URL, and a session default the hop
         lost and nothing replaced (``Accept``) comes back. A ``Content-Type`` the
-        role holds is not added back to a hop requests made bodiless.
+        role holds is not added back to a hop requests made bodiless, nor to a hop
+        that keeps a body requests typed itself (``_HopMarks.body_typed``, which
+        every later hop's marks carry on).
         """
         super().rebuild_auth(prepared_request, response)
         marks = getattr(getattr(response, "request", None), _HOP_MARKS_ATTR, None)
@@ -1068,7 +1071,14 @@ class GraftpunkSession(BrowserCookiesMixin, requests.Session):
         setattr(
             prepared_request,
             _HOP_MARKS_ATTR,
-            _HopMarks(role, marks.caller, frozenset(added), csrf, detected, method.upper()),
+            replace(
+                marks,
+                role=role,
+                role_headers=frozenset(added),
+                csrf=csrf,
+                detected=detected,
+                method=method.upper(),
+            ),
         )
 
     def _detect_hop_role(self, hop: requests.PreparedRequest, marks: _HopMarks) -> str:

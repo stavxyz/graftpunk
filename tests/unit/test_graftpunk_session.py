@@ -2,6 +2,7 @@
 
 import contextlib
 import re
+import types
 from typing import Any
 from unittest.mock import patch
 from urllib.parse import urlsplit
@@ -1867,3 +1868,124 @@ class TestBodyTypeBeatsTheRole:
         session.mount("https://", wire)
         session.post("https://myshop.example/login", data={"user": "ada"})
         assert wire.sent[-1].headers["Content-Type"] == "application/x-www-form-urlencoded"
+
+
+class _Chain(_Wire):
+    """A transport that answers each URL in *chain* with *status* and a
+    ``Location`` of the URL it maps to, and every other request 200."""
+
+    def __init__(self, chain: dict[str, str], status: int) -> None:
+        super().__init__()
+        self._chain = chain
+        self._status = status
+
+    def send(self, request, **kwargs):  # noqa: ANN001, ANN003, ANN201
+        response = super().send(request, **kwargs)
+        if request.url in self._chain:
+            response.status_code = self._status
+            response.headers["Location"] = self._chain[request.url]
+        return response
+
+
+_TWO_HOPS = {
+    "https://myshop.example/a": "https://myshop.example/b",
+    "https://myshop.example/b": "https://myshop.example/c",
+}
+_UPLOAD = {"f": ("rows.csv", b"sku\na1\n", "text/csv")}
+
+
+def _chained(chain: dict[str, str], status: int) -> tuple[GraftpunkSession, _Chain]:
+    session = GraftpunkSession(header_roles=_FORM_WITH_TYPE, base_url="https://myshop.example")
+    wire = _Chain(chain, status)
+    session.mount("https://", wire)
+    session.mount("http://", wire)
+    return session, wire
+
+
+class TestBodyTypeAcrossHopsAndPaths:
+    """The body's own type holds on every hop of a chain and on every path a role
+    reaches a request by (PR 409 review)."""
+
+    @pytest.mark.parametrize("status", [307, 308])
+    def test_every_hop_of_a_chain_keeps_multipart(self, status: int) -> None:
+        session, wire = _chained(_TWO_HOPS, status)
+        session.post("https://myshop.example/a", data={"x": "1"}, files=_UPLOAD)
+        assert [r.url for r in wire.sent][-1] == "https://myshop.example/c"
+        types = [r.headers["Content-Type"] for r in wire.sent]
+        assert len(types) == 3
+        assert all(t.startswith("multipart/form-data; boundary=") for t in types)
+
+    @pytest.mark.parametrize("status", [307, 308])
+    def test_every_hop_of_a_chain_keeps_json_under_an_explicit_form_role(self, status: int) -> None:
+        session, wire = _chained(_TWO_HOPS, status)
+        session.request_with_role("form", "POST", "https://myshop.example/a", json={"k": 1})
+        assert [r.headers["Content-Type"] for r in wire.sent] == ["application/json"] * 3
+
+    def test_a_303_hop_has_no_body_and_no_content_type(self) -> None:
+        session, wire = _chained({"https://myshop.example/a": "https://myshop.example/b"}, 303)
+        session.post("https://myshop.example/a", data={"x": "1"}, files=_UPLOAD)
+        hop = wire.sent[-1]
+        assert hop.method == "GET" and hop.body is None
+        assert "Content-Type" not in hop.headers
+
+    def test_a_cross_origin_307_keeps_multipart(self) -> None:
+        session, wire = _chained({"https://myshop.example/a": "https://elsewhere.example/b"}, 307)
+        session.post("https://myshop.example/a", data={"x": "1"}, files=_UPLOAD)
+        assert wire.sent[-1].url == "https://elsewhere.example/b"
+        assert wire.sent[-1].headers["Content-Type"].startswith("multipart/form-data; boundary=")
+
+    @pytest.mark.parametrize("role", ["form", "xhr"])
+    def test_a_default_role_does_not_relabel_an_upload_or_json(self, role: str) -> None:
+        session, wire = _typed_wire()
+        session.gp_default_role = role
+        session.post("https://myshop.example/u", files=_UPLOAD)
+        session.post("https://myshop.example/j", json={"k": 1})
+        upload, body = wire.sent
+        assert upload.headers["Content-Type"].startswith("multipart/form-data; boundary=")
+        assert body.headers["Content-Type"] == "application/json"
+
+    @pytest.mark.parametrize("override", [True, False])
+    def test_a_declared_role_does_not_relabel_an_upload(self, override: bool) -> None:
+        session, wire = _typed_wire()
+        from graftpunk.graftpunk_session import apply_plugin_context
+
+        plugin = types.SimpleNamespace(
+            site_name="myshop",
+            base_url="https://myshop.example",
+            header_roles={"api": {"Accept": "application/json", "Content-Type": "text/plain"}},
+        )
+        apply_plugin_context(session, plugin, declared_roles_override_captured=override)
+        session.request_with_role("api", "POST", "https://myshop.example/u", files=_UPLOAD)
+        session.request_with_role("api", "POST", "https://myshop.example/f", data="raw")
+        upload, raw = wire.sent
+        assert upload.headers["Content-Type"].startswith("multipart/form-data; boundary=")
+        assert raw.headers["Content-Type"] == "text/plain"
+
+    def test_the_helpers_do_not_relabel_an_upload_or_json(self) -> None:
+        session, wire = _typed_wire()
+        session.form_submit("POST", "https://myshop.example/f", data={"x": "1"}, files=_UPLOAD)
+        session.xhr("POST", "https://myshop.example/x", json={"k": 1})
+        session.navigate("POST", "https://myshop.example/n", files=_UPLOAD)
+        form, xhr, nav = wire.sent
+        assert form.headers["Content-Type"].startswith("multipart/form-data; boundary=")
+        assert xhr.headers["Content-Type"] == "application/json"
+        assert nav.headers["Content-Type"].startswith("multipart/form-data; boundary=")
+
+    def test_json_beside_form_data_is_a_form_and_keeps_the_roles_type(self) -> None:
+        session, wire = _typed_wire()
+        session.post("https://myshop.example/f", data={"a": "1"}, json={"ignored": True})
+        assert wire.sent[-1].headers["Content-Type"] == "application/x-www-form-urlencoded"
+
+    def test_an_empty_json_body_is_still_json(self) -> None:
+        session, wire = _typed_wire()
+        session.request_with_role("form", "POST", "https://myshop.example/j", json={})
+        assert wire.sent[-1].headers["Content-Type"] == "application/json"
+
+    def test_a_lower_case_content_type_in_a_role_is_left_out_too(self) -> None:
+        roles = {"form": {**_IDENTITY_HEADERS, "content-type": "application/x-www-form-urlencoded"}}
+        session = GraftpunkSession(header_roles=roles, base_url="https://myshop.example")
+        wire = _Wire()
+        session.mount("https://", wire)
+        session.post("https://myshop.example/u", data={"x": "1"}, files=_UPLOAD)
+        sent = wire.sent[-1]
+        assert sent.headers["Content-Type"].startswith("multipart/form-data; boundary=")
