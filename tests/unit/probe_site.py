@@ -1,0 +1,226 @@
+"""A local site answering the probe recording (``probe_har``) as a logged-out
+client would be answered, and the session that reaches it.
+
+:meth:`ProbeSite.session` mounts an adapter that serves ``https://myshop.example``
+from a local ``ThreadingHTTPServer`` and an adapter that refuses every other
+``http://`` and ``https://`` URL, so no test that sends leaves the machine.
+
+Routes (logged-out answers):
+    GET  /api/me           401 JSON, ``Set-Cookie: sid=fresh; Path=/``
+    POST /graphql          a body naming ``Viewer``: data emptied; ``Cart``: an error
+    GET  /print/1          200 HTML
+    GET  /download/1       403 HTML
+    GET  /account          302 to /login
+    GET  /login            200 HTML with a password form
+    GET  /orders           302 to /sso/start
+    GET  /sso/start        200 HTML with no form
+    GET  /api/catalog      200 JSON shaped as the recording
+    GET  /promo            302 to https://elsewhere.example/landing?ref=promo
+    GET  /api/hangup       closes the connection without answering
+    GET  /api/big          200 JSON of 300 KiB
+    GET  /api/export       200 HTML
+    GET  /api/slow-down    429, ``Retry-After: 30``
+    GET  /api/after        200 JSON
+    GET  /loop             302 to /loop
+"""
+
+from __future__ import annotations
+
+import contextlib
+import threading
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+import requests
+from requests.adapters import HTTPAdapter
+
+from graftpunk.devtools.probe_secrets import plan_for
+from graftpunk.har.logged_out import LoggedOutEntry, ProbeOutcome
+from graftpunk.har.probe_select import ProbePlan
+from graftpunk.observe.probe import finish, send
+from tests.unit.probe_har import probe_digest
+
+SITE = "https://myshop.example"
+PROXY_VARIABLES = (
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+)
+BIG_BODY_BYTES = 300 * 1024
+
+_JSON = "application/json"
+_HTML = "text/html; charset=utf-8"
+_LOGIN_PAGE = (
+    b'<html><body><form method="post"><input type="text" name="user">'
+    b'<input type="password" name="pw"></form></body></html>'
+)
+
+
+@dataclass(frozen=True)
+class Received:
+    """One request as the local server read it."""
+
+    method: str
+    path: str
+    headers: list[tuple[str, str]]
+    body: bytes
+
+
+def _big_body() -> bytes:
+    # Valid JSON as sent; cut at the probe's cap it no longer parses.
+    head, tail = b'{"rows": [', b"0]}"
+    return head + b"0, " * ((BIG_BODY_BYTES - len(head) - len(tail)) // 3) + tail
+
+
+_GET_ROUTES: dict[str, tuple[int, bytes, str, dict[str, str]]] = {
+    "/api/me": (401, b'{"error": "login required"}', _JSON, {"Set-Cookie": "sid=fresh; Path=/"}),
+    "/print/1": (200, b"<html><body>Print preview</body></html>", _HTML, {}),
+    "/download/1": (403, b"<html><body>Forbidden</body></html>", _HTML, {}),
+    "/account": (302, b"", _HTML, {"Location": "/login"}),
+    "/login": (200, _LOGIN_PAGE, _HTML, {}),
+    "/orders": (302, b"", _HTML, {"Location": "/sso/start"}),
+    "/sso/start": (200, b"<html><body>Signing you in</body></html>", _HTML, {}),
+    "/api/catalog": (200, b'{"items": [{"sku": "b2"}]}', _JSON, {}),
+    "/promo": (
+        302,
+        b"",
+        _HTML,
+        {"Location": "https://elsewhere.example/landing?ref=promo"},
+    ),
+    "/api/export": (200, b"<html><body>Session ended</body></html>", _HTML, {}),
+    "/api/slow-down": (429, b'{"error": "slow down"}', _JSON, {"Retry-After": "30"}),
+    "/api/after": (200, b'{"ok": true}', _JSON, {}),
+    "/loop": (302, b"", _HTML, {"Location": "/loop"}),
+}
+
+
+def _handler(received: list[Received]) -> type[BaseHTTPRequestHandler]:
+    class _Site(BaseHTTPRequestHandler):
+        def log_message(self, *_args: Any) -> None:
+            pass
+
+        def _record(self) -> bytes:
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            received.append(Received(self.command, self.path, list(self.headers.items()), body))
+            return body
+
+        def _send(self, status: int, body: bytes, content_type: str, **headers: str) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            for name, value in headers.items():
+                self.send_header(name, value)
+            self.end_headers()
+            # The client stops reading at the body cap and closes.
+            with contextlib.suppress(OSError):
+                self.wfile.write(body)
+
+        def do_GET(self) -> None:
+            self._record()
+            path = self.path.split("?")[0]
+            if path == "/api/hangup":
+                self.close_connection = True
+                return
+            if path == "/api/big":
+                self._send(200, _big_body(), _JSON)
+                return
+            status, body, content_type, headers = _GET_ROUTES.get(
+                path, (404, b'{"error": "not found"}', _JSON, {})
+            )
+            self._send(status, body, content_type, **headers)
+
+        def do_POST(self) -> None:
+            body = self._record()
+            if self.path == "/graphql" and b"Viewer" in body:
+                self._send(200, b'{"data": {"viewer": null, "orders": []}}', _JSON)
+            elif self.path == "/graphql" and b"Cart" in body:
+                answer = b'{"errors": [{"message": "login required"}], "data": null}'
+                self._send(200, answer, _JSON)
+            else:
+                self._send(404, b'{"error": "not found"}', _JSON)
+
+    return _Site
+
+
+class _Refuse(HTTPAdapter):
+    def send(self, request: requests.PreparedRequest, *args: Any, **kwargs: Any) -> Any:
+        raise AssertionError(f"left the machine: {request.url}")
+
+
+class _ToLocal(HTTPAdapter):
+    def __init__(self, site: ProbeSite) -> None:
+        super().__init__()
+        self._site = site
+
+    def send(
+        self, request: requests.PreparedRequest, *args: Any, **kwargs: Any
+    ) -> requests.Response:
+        self._site.proxies_seen.append(dict(kwargs.get("proxies") or {}))
+        local = request.copy()
+        local.url = (request.url or "").replace(SITE, self._site.base_url, 1)
+        kwargs["proxies"] = {}
+        response = super().send(local, *args, **kwargs)
+        response.url = request.url or ""
+        response.request = request
+        return response
+
+
+@dataclass
+class ProbeSite:
+    """The local site's base URL, every request it read, and the proxies each
+    request was handed."""
+
+    base_url: str
+    received: list[Received] = field(default_factory=list)
+    proxies_seen: list[dict[str, str]] = field(default_factory=list)
+
+    def session(self) -> requests.Session:
+        session = requests.Session()
+        session.mount("http://", _Refuse())
+        session.mount("https://", _Refuse())
+        session.mount(SITE, _ToLocal(self))
+        return session
+
+
+@pytest.fixture
+def probe_site(monkeypatch: pytest.MonkeyPatch) -> Iterator[ProbeSite]:
+    """The site, served for the test, with no proxy variable set."""
+    for name in PROXY_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    received: list[Received] = []
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(received))
+    thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
+    thread.start()
+    try:
+        yield ProbeSite(f"http://127.0.0.1:{server.server_address[1]}", received)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+@dataclass(frozen=True)
+class ProbeRun:
+    """A probe of a recorded run: its plan, each item's outcome, and the entries."""
+
+    plan: ProbePlan
+    outcomes: list[ProbeOutcome]
+    entries: tuple[LoggedOutEntry, ...]
+
+
+def run_probe(run_dir: Path, site: ProbeSite, *, delay: float = 0.0) -> ProbeRun:
+    """Probe the run at *run_dir* against *site*, as the command does without the prompt."""
+    digest, har = probe_digest(run_dir)
+    plan = plan_for(digest, har, limit=50)
+    outcomes = send(plan, session_factory=site.session, delay=delay)
+    entries, _ = finish(plan, outcomes)
+    return ProbeRun(plan, outcomes, entries)
