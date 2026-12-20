@@ -40,6 +40,15 @@ from graftpunk.har.graphql import (
     operations_in,
 )
 from graftpunk.har.inline_state import inline_json
+from graftpunk.har.logged_out import (
+    LOGGED_OUT_FILE,
+    Ignored,
+    LoggedOutEntry,
+    LoggedOutSummary,
+    join,
+    read_logged_out,
+    summarize,
+)
 from graftpunk.har.login_signals import (
     account_needles,
     asks_for_a_code,
@@ -49,8 +58,9 @@ from graftpunk.har.login_signals import (
     success_candidates,
 )
 
-# Moved to graftpunk.har.model; re-exported here for the code that imports them from the digest.
-from graftpunk.har.model import INTERNAL, OMIT_EMPTY, ShapeNode, endpoint_key, shape_of
+# INTERNAL, OMIT_EMPTY, ShapeNode and endpoint_key moved to graftpunk.har.model; they are
+# re-exported here for the code that imports them from the digest.
+from graftpunk.har.model import INTERNAL, OMIT_EMPTY, RowRef, ShapeNode, endpoint_key, shape_of
 from graftpunk.har.naming import capture_text, fixture_rank, normalize_media_type
 from graftpunk.har.parser import (
     FAILURE_TEXT_LENGTH,
@@ -269,6 +279,17 @@ _MAX_FIELD_NAME_LEN = 64  # a form field name past this is not a field name
 _FORM_FIELD_NAME_RE = re.compile(r"[A-Za-z_$][A-Za-z0-9_.\-\[\]$:]*")
 
 
+def _sidecar(run_dir: Path, name: str, event: str, run_id: str) -> Path | None:
+    """``run_dir / name`` when it is a file resolving inside *run_dir*, else None."""
+    path = run_dir / name
+    # A sidecar that resolves outside the run (a symlink) is not read, as the HAR
+    # parser reads no body file outside the HAR's directory.
+    inside = path.resolve().is_relative_to(run_dir.resolve())
+    if not inside:
+        LOG.warning(event, run_id=run_id)
+    return path if inside and path.is_file() else None
+
+
 @dataclass(frozen=True)
 class DigestSource:
     """Where the digest reads a HAR from, and what else a run adds to it."""
@@ -278,22 +299,24 @@ class DigestSource:
     page_source: Path | None = None
     session: str | None = None
     run_id: str | None = None
+    # The run's logged-out.json (graftpunk.har.logged_out); None when the run has
+    # none, and then left out of render_json, so an unprobed run renders as before.
+    logged_out: Path | None = field(default=None, metadata={OMIT_EMPTY: True})
 
     @classmethod
     def from_run_dir(cls, run_dir: Path, *, session: str, run_id: str) -> DigestSource:
         bodies_dir = run_dir / "bodies"
-        page_source = run_dir / "page-source.html"
-        # A page source that resolves outside the run (a symlink) is not read, as
-        # the HAR parser reads no body file outside the HAR's directory.
-        inside = page_source.resolve().is_relative_to(run_dir.resolve())
-        if not inside:
-            LOG.warning("digest_page_source_outside_run_dir", run_id=run_id)
         return cls(
             har_path=run_dir / "network.har",
             bodies_dir=bodies_dir if bodies_dir.is_dir() else None,
-            page_source=page_source if inside and page_source.is_file() else None,
+            page_source=_sidecar(
+                run_dir, "page-source.html", "digest_page_source_outside_run_dir", run_id
+            ),
             session=session,
             run_id=run_id,
+            logged_out=_sidecar(
+                run_dir, LOGGED_OUT_FILE, "digest_logged_out_outside_run_dir", run_id
+            ),
         )
 
     @classmethod
@@ -472,6 +495,10 @@ class Endpoint:
     # when every recording was a redirect; either then takes ``base_url``'s. A
     # lookup for the generator, so render_json leaves it out.
     scheme: str = field(default="", metadata={INTERNAL: True})
+    # What this row answered logged out (graftpunk.har.logged_out), joined from
+    # the run's logged-out.json by _with_logged_out. None on a family row and on
+    # a run that was not probed, and then left out of render_json.
+    logged_out: LoggedOutEntry | None = field(default=None, metadata={OMIT_EMPTY: True})
 
     @property
     def key(self) -> str:
@@ -696,6 +723,13 @@ class RunDigest:
     token_mismatches: tuple[tuple[str, TokenKind, str], ...] = field(
         default=(), repr=False, metadata={INTERNAL: True}
     )
+    # The run's logged-out.json in counts and the suggested session check;
+    # None for a run that was not probed or whose file is ignored, and then left
+    # out of render_json.
+    logged_out_summary: LoggedOutSummary | None = field(default=None, metadata={OMIT_EMPTY: True})
+    # A logged-out.json that is present and unreadable, as the one line saying
+    # so. The markdown prints it; render_json leaves it out.
+    logged_out_ignored: Ignored | None = field(default=None, repr=False, metadata={INTERNAL: True})
 
 
 def _scope_root(primary_host: str) -> str:
@@ -4401,11 +4435,15 @@ def digest(source: DigestSource, *, all_hosts: bool = False) -> RunDigest:
     )
 
     literal_endpoints = _with_login_flow(endpoints, tuple(login))
+    all_endpoints = literal_endpoints + _family_endpoints(literal_endpoints, merged)
+    all_endpoints, logged_out_summary, logged_out_ignored = _with_logged_out(source, all_endpoints)
     run = RunDigest(
         source=source,
         primary_host=primary_host,
         hosts=hosts,
-        endpoints=literal_endpoints + _family_endpoints(literal_endpoints, merged),
+        endpoints=all_endpoints,
+        logged_out_summary=logged_out_summary,
+        logged_out_ignored=logged_out_ignored,
         login=tuple(login),
         login_forms=tuple(ranked_forms),
         tokens=tokens,
@@ -4470,6 +4508,32 @@ def digest(source: DigestSource, *, all_hosts: bool = False) -> RunDigest:
         field_names_not_shown=field_names_not_shown(run),
         names_not_shown=names_not_shown(run),
     )
+
+
+def _with_logged_out(
+    source: DigestSource, endpoints: tuple[Endpoint, ...]
+) -> tuple[tuple[Endpoint, ...], LoggedOutSummary | None, Ignored | None]:
+    """*endpoints* with each literal row's logged-out entry joined on, the run's
+    summary, and the ignored file's line. A family row is a suggestion with no
+    recording of its own, so no entry joins it."""
+    if source.logged_out is None:
+        return endpoints, None, None
+    read = read_logged_out(source.logged_out.parent)
+    if read is None:
+        return endpoints, None, None
+    if isinstance(read, Ignored):
+        return endpoints, None, read
+    rows = [
+        RowRef(i, endpoint.fixture_entry_index, endpoint.key)
+        for i, endpoint in enumerate(endpoints)
+        if not endpoint.family_members
+    ]
+    joined, unjoined = join(read.entries, rows)
+    endpoints = tuple(
+        replace(endpoint, logged_out=joined[i]) if i in joined else endpoint
+        for i, endpoint in enumerate(endpoints)
+    )
+    return endpoints, summarize(read, unjoined=unjoined), None
 
 
 # A segment that names a fixed part of a site's routing rather than a value: when
