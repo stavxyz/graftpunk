@@ -103,3 +103,19 @@ def test_in_primary_scope_ignores_all_hosts(tmp_path: Path) -> None:
         assert in_primary_scope(d, "api.myshop.example:8443") is True
         assert in_primary_scope(d, "cdn.other.example") is False
     assert host_in_scope("api.myshop.example:8443", "myshop.example") is True
+
+
+def test_in_primary_scope_compares_an_ip_primary_host_by_name_not_port(tmp_path: Path) -> None:
+    """The scope root drops the primary host's port, so the bare IP is in scope and
+    the same IP on another port is not: the cookie rule strips the port first, which
+    is why ``same-ipv4-other-port`` treats that host as the site's own."""
+    har = tmp_path / "ip.har"
+    har.write_text(
+        json.dumps({"log": {"version": "1.2", "entries": [_entry("http://127.0.0.1:8000/a")]}}),
+        encoding="utf-8",
+    )
+    d = digest(DigestSource.from_har(har))
+    assert d.primary_host == "127.0.0.1:8000"
+    assert in_primary_scope(d, "127.0.0.1") is True
+    assert in_primary_scope(d, "127.0.0.1:9000") is False
+    assert in_primary_scope(d, "10.0.0.1") is False

@@ -99,8 +99,6 @@ ObservationKind = Literal["form_page", "credential_post", "redirect", "set_cooki
 DropReason = Literal["static", "third_party", "error", "other_scheme"]
 
 __all__ = [
-    "in_primary_scope",
-    "primary_scope_root",
     "BodyKind",
     "BodyLayout",
     "CookieFacts",
@@ -126,6 +124,7 @@ __all__ = [
     "body_params",
     "body_values",
     "digest",
+    "in_primary_scope",
     "is_credential_body",
     "is_credential_post",
     "login_form_targets",
@@ -133,6 +132,7 @@ __all__ = [
     "password_field_names",
     "post_account_values",
     "post_every_value",
+    "primary_scope_root",
     "header_names_not_shown",
     "header_spellings",
     "held_back_token_count",
@@ -4805,8 +4805,9 @@ def flagged_reasons_of(
       cookie and the digest's own list does not name it;
     - ``out_of_scope_only``: alongside another reason, every entry of *entries*
       whose request sent the cookie or whose response set it was addressed to a
-      host outside the run's scope (:func:`graftpunk.har.paths.host_in_scope` of the scope root of
-      ``d.primary_host``), at least one such entry exists, and the digest's own
+      host outside the run's scope (:func:`graftpunk.har.paths.host_in_scope` against
+      :func:`primary_scope_root`, the scope root of ``d.primary_host``), at least one
+      such entry exists, and the digest's own
       list, which holds the in-scope hosts' cookies, does not name it. A cookie
       set by an out-of-scope response and sent to an in-scope host is in scope.
       Never written for a digest with no primary host, which has no scope.
@@ -4861,6 +4862,7 @@ def _out_of_scope_cookies(d: RunDigest, entries: Sequence[HAREntry]) -> set[str]
     ``localhost:8000``, is the site's own."""
     if not d.primary_host:
         return set()
+    root = primary_scope_root(d)
     outside: set[str] = set()
     inside: set[str] = set(d.cookies)
     for entry in entries:
@@ -4877,7 +4879,7 @@ def _out_of_scope_cookies(d: RunDigest, entries: Sequence[HAREntry]) -> set[str]
         host = ""
         if parsed.scheme.lower() in _HTTP_SCHEMES:
             host = normal_host(parsed.scheme, parsed.netloc)
-        (outside if host and not in_primary_scope(d, scope_host(host)) else inside).update(names)
+        (outside if host and not host_in_scope(scope_host(host), root) else inside).update(names)
     return outside - inside
 
 
