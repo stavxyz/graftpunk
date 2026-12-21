@@ -20,6 +20,9 @@ from structlog.testing import capture_logs
 from graftpunk.plugins.cli_plugin import SitePlugin
 
 UA = "Mozilla/5.0 (Macintosh) Chrome/150.0.0.0 Safari/537.36"
+# browser_session sends this once, before the login types, because Chrome
+# drops key events dispatched to a hidden page.
+FOCUS = "Emulation.setFocusEmulationEnabled"
 SITE = "https://myshop.example"
 # What Chrome reports for a page load: the renderer's headers on
 # requestWillBeSent hold no Accept and no Sec-Fetch-*, and only the headers sent,
@@ -116,19 +119,23 @@ def _page(url: str) -> Any:
     return SimpleNamespace(live=True, url=url)
 
 
-async def _run_nodriver(login_body: Any) -> tuple[_NodriverSession, MagicMock]:
-    tab = _Tab()
+async def _run_nodriver(
+    login_body: Any, observe_mode: str = "off", tab: _Tab | None = None
+) -> tuple[_NodriverSession, MagicMock]:
+    tab = tab if tab is not None else _Tab()
     session = _NodriverSession(tab)
 
     async def page_url(_tab: Any) -> Any:
         return _page(f"{SITE}/account")
 
+    plugin = _Shop()
+    plugin.observe_mode = observe_mode
     with (
         patch("graftpunk.BrowserSession", return_value=session),
         patch("graftpunk.plugins.login_settle.page_url_nodriver", page_url),
         patch("graftpunk.plugins.cli_plugin.cache_session") as cached,
     ):
-        async with _Shop().browser_session() as (yielded, yielded_tab):
+        async with plugin.browser_session() as (yielded, yielded_tab):
             await login_body(yielded, yielded_tab)
     return session, cached
 
@@ -273,7 +280,12 @@ class TestCdpDomainsOnTheLoginTab:
 
         session, _cached = await _run_nodriver(login)
 
-        assert session.tab.sent == ["Network.enable"]
+        # The focus command is browser_session's own and is sent before the
+        # capture starts; the CAPTURE still enables Network and not Runtime,
+        # which is what record_console=False buys. Asserted as an exact list so
+        # a third command cannot appear unnoticed.
+        assert session.tab.sent == [FOCUS, "Network.enable"]
+        assert "Runtime.enable" not in session.tab.sent
         assert session._gp_header_roles["navigation"]["User-Agent"] == UA
 
     @pytest.mark.asyncio
@@ -679,3 +691,130 @@ class TestACaptureWrittenToThe1460Protocol:
         assert "requests" not in warning
         assert "login_header_capture_unavailable" not in [e["event"] for e in logs]
         assert cached.call_args.args[0] is session
+
+
+class TestAHandWrittenLoginIsObserved:
+    """``gp --observe full <plugin> login`` records a run for a hand-written
+    ``login()``, and that login types into a page made focused first (#411).
+
+    Before this, ``browser_session()`` started a header-only capture and saved
+    nothing, so the option was silently ignored for every such plugin.
+    """
+
+    @pytest.mark.asyncio
+    async def test_focus_is_emulated_before_the_login_types(self) -> None:
+        # Chrome drops key events sent to a hidden page, which is why a
+        # generated login emulates focus; this login types into the same page.
+        tab = _Tab()
+
+        async def login(_session: Any, opened: Any) -> None:
+            assert FOCUS in opened.sent, "focus must be on BEFORE the login types"
+            await opened.get(f"{SITE}/login")
+
+        await _run_nodriver(login, tab=tab)
+
+        assert tab.sent.count(FOCUS) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_browser_that_refuses_focus_emulation_logs_in_as_before(self) -> None:
+        tab = _Tab()
+
+        async def refuse(command: Any) -> None:
+            method = next(command)["method"]
+            tab.sent.append(method)
+            if method == FOCUS:
+                raise RuntimeError(f"'{method}' wasn't found")
+
+        tab.send = refuse  # type: ignore[method-assign]
+
+        async def login(_session: Any, opened: Any) -> None:
+            await opened.get(f"{SITE}/login")
+
+        with capture_logs() as logs:
+            session, cached = await _run_nodriver(login, tab=tab)
+
+        assert "login_focus_emulation_unavailable" in [e["event"] for e in logs]
+        assert cached.call_args.args[0] is session
+
+    @pytest.mark.asyncio
+    async def test_observe_off_saves_no_run(self) -> None:
+        async def login(_session: Any, opened: Any) -> None:
+            await opened.get(f"{SITE}/login")
+
+        with patch("graftpunk.observe.run.save_observe_run", new_callable=AsyncMock) as saved:
+            await _run_nodriver(login, observe_mode="off")
+
+        saved.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_observe_full_saves_a_run_scrubbed_by_structure(self, tmp_path: Any) -> None:
+        # This path never receives the credentials -- they go to the plugin's
+        # own login() -- so equality scrubbing cannot reach the typed password
+        # and the structural scrub is the only thing that does.
+        async def login(_session: Any, opened: Any) -> None:
+            await opened.get(f"{SITE}/login")
+
+        with (
+            patch("graftpunk.observe.OBSERVE_BASE_DIR", tmp_path),
+            patch("graftpunk.observe.run.save_observe_run", new_callable=AsyncMock) as saved,
+        ):
+            await _run_nodriver(login, observe_mode="full")
+
+        saved.assert_awaited_once()
+        assert saved.await_args.kwargs["scrub_credential_posts"] is True
+        assert saved.await_args.args[2] == "login"
+
+    @pytest.mark.asyncio
+    async def test_a_login_that_raised_is_still_recorded(self, tmp_path: Any) -> None:
+        # The failing run is the one worth reading, so the save is in the
+        # finally, not on the success path.
+        async def login(_session: Any, opened: Any) -> None:
+            await opened.get(f"{SITE}/login")
+            raise RuntimeError("password field not found")
+
+        with (
+            patch("graftpunk.observe.OBSERVE_BASE_DIR", tmp_path),
+            patch("graftpunk.observe.run.save_observe_run", new_callable=AsyncMock) as saved,
+            pytest.raises(RuntimeError, match="password field not found"),
+        ):
+            await _run_nodriver(login, observe_mode="full")
+
+        saved.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_capture_that_never_started_is_not_saved(self, tmp_path: Any) -> None:
+        # save_observe_run would be handed a dead backend and the run dir would
+        # hold nothing; the header-capture failure is already reported.
+        async def login(_session: Any, opened: Any) -> None:
+            await opened.get(f"{SITE}/login")
+
+        broken = MagicMock()
+        broken.start_capture_async = AsyncMock(side_effect=RuntimeError("no DevTools"))
+        with (
+            patch("graftpunk.observe.OBSERVE_BASE_DIR", tmp_path),
+            patch("graftpunk.observe.capture.create_capture_backend", return_value=broken),
+            patch("graftpunk.observe.run.save_observe_run", new_callable=AsyncMock) as saved,
+        ):
+            await _run_nodriver(login, observe_mode="full")
+
+        saved.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_save_that_fails_does_not_break_the_login(self, tmp_path: Any) -> None:
+        async def login(_session: Any, opened: Any) -> None:
+            await opened.get(f"{SITE}/login")
+
+        with (
+            patch("graftpunk.observe.OBSERVE_BASE_DIR", tmp_path),
+            patch(
+                "graftpunk.observe.run.save_observe_run",
+                new_callable=AsyncMock,
+                side_effect=OSError("disk full"),
+            ),
+            capture_logs() as logs,
+        ):
+            session, cached = await _run_nodriver(login, observe_mode="full")
+
+        assert "browser_session_observe_save_failed" in [e["event"] for e in logs]
+        assert cached.call_args.args[0] is session
+        assert session.stopped

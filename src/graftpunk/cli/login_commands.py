@@ -318,10 +318,17 @@ def make_login_body(
             join_session_name(plugin.session_name, label) if label else plugin.session_name
         )
         migration = _migrate_legacy_slot(plugin, credentials, target_name, identifier)
+        observe_mode = _observe_mode_from_ctx(ctx)
+        # A hand-written ``login(credentials)`` does not declare observe_mode, so
+        # _accepted_login_kwargs rightly drops it -- and then nothing told
+        # ``browser_session()`` the option was set, and ``--observe full`` wrote
+        # no run at all for such a plugin (#411). The plugin instance carries it
+        # instead, which needs no change to any plugin's signature.
+        plugin.observe_mode = observe_mode
         login_kwargs = _accepted_login_kwargs(
             login_method,
             headless=headless_override,
-            observe_mode=_observe_mode_from_ctx(ctx),
+            observe_mode=observe_mode,
             session_name=target_name,
             account_identifier=identifier,
         )
@@ -364,9 +371,7 @@ def make_login_body(
 
             if result is False:
                 gp_console.error(
-                    _did_not_complete(
-                        plugin.site_name, verdict, observed=_observe_mode_from_ctx(ctx) != "off"
-                    )
+                    _did_not_complete(plugin.site_name, verdict, observed=observe_mode != "off")
                 )
                 raise SystemExit(1)
             if result is not True:
