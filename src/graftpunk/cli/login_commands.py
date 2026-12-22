@@ -25,6 +25,7 @@ from graftpunk.observe import OBSERVE_BASE_DIR
 from graftpunk.plugins.cli_plugin import (
     CLIPluginProtocol,
     LoginConfig,
+    SitePlugin,
     has_declarative_login,
 )
 from graftpunk.plugins.login_engine import generate_login_method
@@ -324,7 +325,15 @@ def make_login_body(
         # ``browser_session()`` the option was set, and ``--observe full`` wrote
         # no run at all for such a plugin (#411). The plugin instance carries it
         # instead, which needs no change to any plugin's signature.
-        plugin.observe_mode = observe_mode
+        #
+        # Narrowed to SitePlugin, which is where the attribute lives, rather
+        # than adding it to CLIPluginProtocol: that protocol is @runtime_checkable
+        # and discover_all_plugins() validates instances against it, so a data
+        # member there would make any plugin not derived from SitePlugin fail
+        # discovery. Nothing is lost -- browser_session() is a SitePlugin method,
+        # so only a SitePlugin can ever read this.
+        if isinstance(plugin, SitePlugin):
+            plugin.observe_mode = observe_mode
         login_kwargs = _accepted_login_kwargs(
             login_method,
             headless=headless_override,

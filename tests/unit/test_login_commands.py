@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from graftpunk.cli.login_commands import resolve_login_callable, resolve_login_fields
 from graftpunk.plugins.cli_plugin import LoginConfig, LoginStep, SitePlugin
@@ -197,3 +200,52 @@ class TestResolveLoginFields:
         result = resolve_login_fields(plugin)
         # Later step wins
         assert result == {"password": "#pass-step2"}
+
+
+class TestObserveModeReachesThePlugin:
+    """``--observe`` must reach ``SitePlugin.browser_session()`` (#411).
+
+    The CLI cannot pass ``observe_mode`` to a hand-written ``login(credentials)``
+    (``_accepted_login_kwargs`` drops what the signature does not declare), so it
+    sets it on the plugin INSTANCE instead. Nothing else asserts that wiring:
+    with the assignment removed or its guard inverted, every other test in this
+    repository still passes and ``--observe full`` silently writes no run.
+    """
+
+    @staticmethod
+    def _ctx(mode: str) -> MagicMock:
+        ctx = MagicMock()
+        ctx.find_root.return_value.obj = {"observe_mode": mode}
+        return ctx
+
+    def _mode_seen_by_login(self, mode: str, monkeypatch: pytest.MonkeyPatch) -> str:
+        from graftpunk.cli import login_commands
+
+        plugin = PluginWithLoginMethod()
+        seen: dict[str, str] = {}
+
+        def login(credentials: dict[str, str], **_kwargs: object) -> bool:
+            # Read at call time: the assignment must already have happened.
+            seen["mode"] = plugin.observe_mode
+            return True
+
+        monkeypatch.setenv("METHLOGIN_USERNAME", "u")
+        monkeypatch.setenv("METHLOGIN_PASSWORD", "p")
+
+        body = login_commands.make_login_body(plugin, login, resolve_login_fields(plugin))
+        with (
+            patch.object(login_commands, "get_session_metadata", return_value=None),
+            # The login call is what this asserts on; whatever the body does
+            # afterwards (session caching, metadata) is not under test here.
+            contextlib.suppress(Exception),
+        ):
+            body(self._ctx(mode))
+        return seen.get("mode", "<login never ran>")
+
+    def test_observe_full_is_on_the_plugin_before_the_login_runs(self, monkeypatch: object) -> None:
+        assert self._mode_seen_by_login("full", monkeypatch) == "full"
+
+    def test_observe_off_is_carried_too_rather_than_left_unset(self, monkeypatch: object) -> None:
+        # Not merely "not full": a stale mode from a previous run on a reused
+        # plugin instance would make a later login record when it must not.
+        assert self._mode_seen_by_login("off", monkeypatch) == "off"
