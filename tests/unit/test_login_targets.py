@@ -57,6 +57,9 @@ class _FakeElement:
         self.value = ""
 
     async def send_keys(self, value: str) -> None:
+        # Chrome drops key events sent to a hidden page unless focus is emulated.
+        if self._page.hidden and not self._page.focus_emulated:
+            return
         self.value += value
 
 
@@ -82,7 +85,18 @@ class _FakePage:
         self.ready_reads = 0
         self._hydrate_after = hydrate_after
         self._never_quiet = never_quiet
-        self.send = AsyncMock()
+        self.hidden = False
+        self.focus_emulated = False
+        self.refuse_focus_emulation = False
+
+    async def send(self, command: Any) -> None:
+        """Take a CDP command as a real tab does; only focus emulation changes the page."""
+        request = next(command)
+        if request["method"] != "Emulation.setFocusEmulationEnabled":
+            return
+        if self.refuse_focus_emulation:
+            raise RuntimeError("'Emulation.setFocusEmulationEnabled' wasn't found")
+        self.focus_emulated = request["params"]["enabled"]
 
     def __getattr__(self, name: str) -> MagicMock:
         return MagicMock()
@@ -355,6 +369,48 @@ class TestAmbiguousSelector:
         with pytest.raises(PluginError, match=r"disabled"):
             await _login(_plugin(LoginStep(submit="#go")), page)
         assert page.clicks == []
+
+
+class TestHiddenWindow:
+    """A page whose window is hidden still takes what the login types."""
+
+    @pytest.mark.asyncio
+    async def test_a_hidden_page_takes_the_typed_value(self) -> None:
+        page = _FakePage()
+        page.hidden = True
+        field = page.add("input.user", "user")
+
+        ok = await _login(
+            _plugin(LoginStep(fields={"username": "input.user"})), page, {"username": "bob"}
+        )
+
+        assert ok is True
+        assert field.value == "bob"
+
+    @pytest.mark.asyncio
+    async def test_a_browser_that_refuses_focus_emulation_logs_in_as_before(self) -> None:
+        page = _FakePage()
+        page.refuse_focus_emulation = True
+        field = page.add("input.user", "user")
+
+        ok = await _login(
+            _plugin(LoginStep(fields={"username": "input.user"})), page, {"username": "bob"}
+        )
+
+        assert ok is True
+        assert field.value == "bob"
+
+    @pytest.mark.asyncio
+    async def test_a_hidden_page_without_focus_emulation_still_fails_loudly(self) -> None:
+        page = _FakePage()
+        page.hidden = True
+        page.refuse_focus_emulation = True
+        page.add("input.user", "user")
+
+        with pytest.raises(PluginError, match="did not accept input"):
+            await _login(
+                _plugin(LoginStep(fields={"username": "input.user"})), page, {"username": "bob"}
+            )
 
 
 class TestReadinessBeforeActing:

@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- A generated nodriver login types into a page whose window is hidden. Chrome drops key events sent to a hidden page, so every field stayed empty and the step failed with `did not accept input after 3 attempts`. The login now turns on CDP focus emulation (`Emulation.setFocusEmulationEnabled`) after the login page loads. Measured on Chrome 159.0.8154.112 on macOS. During such a login the page reads `document.visibilityState` as `visible` and `document.hasFocus()` as true even when its window is not in front. New debug log event: `login_focus_emulation_unavailable`.
+
 ## [1.46.1] - 2026-11-27
 
 This is a patch release of six fixes. A login's header roles are now read from the request headers Chrome sent, which `Network.requestWillBeSentExtraInfo` reports, instead of the renderer's partial set on `Network.requestWillBeSent`, which on a page load has no `Accept`, `Accept-Language` or `Sec-Fetch-*` header. In 1.46.0 a page load therefore gave no `navigation` role, a hand-written `login()` that only navigated cached no roles at all (its commands sent `User-Agent: python-requests/<version>`), and a `form` role held only the `User-Agent`, the client hints and `Upgrade-Insecure-Requests`. A login whose capture found no roles now logs `login_header_roles_empty`. When a command's fallback browser cannot read a token and its page was answered with an HTTP error, the error names the status, and for a headless read answered 401, 403 or 429 `TokenConfig(headless=False)`, where 1.46.0 said the page may have redirected to login. A hand-written nodriver login, a command's token read, and `gp observe` now wait for Chrome to exit before their event loop closes, so `Exception ignored in: <function BaseSubprocessTransport.__del__ ...> ... RuntimeError: Event loop is closed` is no longer printed after them. A role's headers now replace the session's defaults whatever their case, so a role captured over HTTP/2 (all names lower case) sends its `Accept` on a plain `session.get()` instead of `*/*`. A Selenium login asks webdriver-manager for the ChromeDriver of the installed Chrome's full version: with only the major version, webdriver-manager 4.1.2 picked ChromeDriver 160.0.8158.0 for Chrome 158, which refuses it, so every Selenium login failed on such a machine.

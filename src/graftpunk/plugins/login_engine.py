@@ -387,6 +387,33 @@ async def _clear_field(element: Any, tab: Any, selector: str, index: int = 0) ->
         await element.clear_input()
 
 
+async def _emulate_focus(tab: Any, site_name: str) -> None:
+    """Make the login page act visible and focused, whatever its window is doing.
+
+    Chrome drops the key events ``send_keys`` dispatches when the page is hidden
+    (``document.visibilityState`` is ``"hidden"``): the window is covered, on
+    another desktop, or was never shown. The field takes focus, every character
+    goes nowhere, and the read-back is empty on each attempt. Measured on Chrome
+    159.0.8154.112 on macOS: a visible-mode login window whose page reported
+    hidden refused all three fields of a form, and took them once
+    ``Emulation.setFocusEmulationEnabled`` was on. ``Page.bringToFront`` and
+    ``--disable-backgrounding-occluded-windows`` did not change it.
+
+    Best-effort: a browser that refuses the command logs in as it did before.
+    """
+    try:
+        import nodriver.cdp.emulation as emulation
+
+        await tab.send(emulation.set_focus_emulation_enabled(True))
+    except Exception as exc:  # broad by design: the login goes on without it
+        LOG.debug(
+            "login_focus_emulation_unavailable",
+            plugin=site_name,
+            error=str(exc),
+            exc_type=type(exc).__name__,
+        )
+
+
 async def _mismatch_hint(tab: Any, selector: str, index: int) -> str:
     """Why the read-back may have missed the typed value, for the mismatch warning.
 
@@ -791,6 +818,8 @@ def _generate_nodriver_login(plugin: SitePlugin) -> Any:
                     f"The site may be unreachable or blocked by a WAF. "
                     f"URL: {login_target}"
                 ) from None
+
+            await _emulate_focus(tab, plugin.site_name)
 
             # Header capture for role extraction; a full observe run when requested.
             _header_capture, observe_storage = _start_login_capture(
