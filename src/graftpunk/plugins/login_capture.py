@@ -20,6 +20,37 @@ if TYPE_CHECKING:
 LOG = get_logger(__name__)
 
 
+async def emulate_focus(tab: Any, site_name: str) -> None:
+    """Make a login page act visible and focused, whatever its window is doing.
+
+    Chrome drops the key events ``send_keys`` dispatches when the page is hidden
+    (``document.visibilityState`` is ``"hidden"``): the window is covered, on
+    another desktop, or was never shown. The field takes focus, every character
+    goes nowhere, and the read-back is empty on each attempt. Measured on Chrome
+    159.0.8154.112 on macOS: a visible-mode login window whose page reported
+    hidden refused all three fields of a form, and took them once
+    ``Emulation.setFocusEmulationEnabled`` was on. ``Page.bringToFront`` and
+    ``--disable-backgrounding-occluded-windows`` did not change it.
+
+    Lives here rather than in ``login_engine`` because a hand-written ``login()``
+    through :meth:`SitePlugin.browser_session` types into the same hidden page
+    and needs the same call; ``cli_plugin`` cannot import ``login_engine``.
+
+    Best-effort: a browser that refuses the command logs in as it did before.
+    """
+    try:
+        import nodriver.cdp.emulation as emulation
+
+        await tab.send(emulation.set_focus_emulation_enabled(True))
+    except Exception as exc:  # broad by design: the login goes on without it
+        LOG.debug(
+            "login_focus_emulation_unavailable",
+            plugin=site_name,
+            error=str(exc),
+            exc_type=type(exc).__name__,
+        )
+
+
 def header_only_capture(
     backend_type: str,
     driver: Any,
@@ -53,6 +84,7 @@ def start_login_capture(
     get_tab: Any = None,
     session_name: str | None = None,
     headless: bool = False,
+    record_console: bool = True,
 ) -> tuple[Any, Any]:
     """Create the capture backend for a login run.
 
@@ -70,7 +102,12 @@ def start_login_capture(
     from graftpunk.observe.capture import create_capture_backend
 
     if observe_mode == "off":
-        return header_only_capture(backend_type, driver, get_tab, headless=headless), None
+        return (
+            header_only_capture(
+                backend_type, driver, get_tab, headless=headless, record_console=record_console
+            ),
+            None,
+        )
 
     # Why the login engine owns this for nodriver instead of handing
     # observe_mode to BrowserSession like the selenium path: the nodriver
@@ -95,7 +132,12 @@ def start_login_capture(
             exc_type=type(exc).__name__,
         )
         gp_console.warn(f"Observability capture unavailable for this login: {exc}")
-        return header_only_capture(backend_type, driver, get_tab, headless=headless), None
+        return (
+            header_only_capture(
+                backend_type, driver, get_tab, headless=headless, record_console=record_console
+            ),
+            None,
+        )
     capture = create_capture_backend(
         backend_type,
         driver,
