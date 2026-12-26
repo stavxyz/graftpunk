@@ -90,6 +90,21 @@ def test_y_at_the_prompt_probes(probe_env, probe_site) -> None:
     assert probe_site.received
 
 
+def test_each_request_is_announced_as_it_is_sent(probe_env, probe_site) -> None:
+    result = _invoke("--yes", "--delay", "0", "--limit", "2")
+    assert result.exit_code == 0, result.output
+    lines = result.output.splitlines()
+    at = lines.index("[1/2] GET /api/me")
+    assert lines[at + 1] == "[2/2] POST /graphql (Viewer)"
+    assert lines[at + 2].startswith("Written: ")
+
+
+def test_the_limit_option_says_it_counts_endpoints() -> None:
+    group = typer.main.get_command(_build_app())
+    probe = group.commands["observe"].commands["probe"]  # ty: ignore[unresolved-attribute]
+    assert {p.name: p.help for p in probe.params}["limit"] == "Max endpoints to probe"
+
+
 def test_limit_caps_the_requests(probe_env, probe_site) -> None:
     assert _invoke("--yes", "--delay", "0", "--limit", "2").exit_code == 0
     assert [r.path for r in probe_site.received] == ["/api/me", "/graphql"]

@@ -60,7 +60,12 @@ from graftpunk.har.naming import (
     parse_endpoint_key,
 )
 from graftpunk.har.parser import HAREntry, HARParseError, parse_har_file
-from graftpunk.har.probe_select import MissingUserAgentError, describe_plan
+from graftpunk.har.probe_select import (
+    MissingUserAgentError,
+    ProbeItem,
+    describe_plan,
+    describe_request,
+)
 from graftpunk.har.report import (
     DEFAULT_ENDPOINT_LIMIT,
     render_endpoints_json,
@@ -793,7 +798,7 @@ def observe_probe(
         typer.Argument(help="Specific run ID (default: latest)", metavar="RUN_ID"),
     ] = None,
     yes: Annotated[bool, typer.Option("--yes", help="Send without asking first")] = False,
-    limit: Annotated[int, typer.Option("--limit", min=1, help="Max requests to send")] = 50,
+    limit: Annotated[int, typer.Option("--limit", min=1, help="Max endpoints to probe")] = 50,
     delay: Annotated[
         float,
         typer.Option(
@@ -836,8 +841,12 @@ def observe_probe(
     if plan.items and not yes:
         typer.confirm("Send these requests?", default=False, abort=True)
 
+    def announce(number: int, item: ProbeItem) -> None:
+        line = describe_request(plan, number, item)
+        console.print(escape(line), soft_wrap=True, highlight=False)
+
     try:
-        outcomes = probe_module.send(plan, delay=delay)
+        outcomes = probe_module.send(plan, delay=delay, on_request=announce)
     except KeyboardInterrupt:
         console.print("Interrupted: nothing was written.")
         raise typer.Exit(130) from None

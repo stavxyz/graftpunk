@@ -185,3 +185,4 @@ Writing the plan (`docs/superpowers/plans/2026-11-27-logged-out-probe.md`, Rulin
 16. `describe_plan` lists every host requests go to and puts the host in front of the path on each line whose host is not the plan's.
 17. Any requests, urllib3, `ValueError`, or `OSError` failure of one request, its redirects included, is `request_failed` for that endpoint, and the run goes on. So is a redirect to the site's own host with port 0 or a port over 65535.
 18. A response body gets 10 seconds in total as well as 256 KiB, checked between short reads. What arrived is kept, and `ProbeResponse.cut` says the body was ended early.
+19. The command prints one line before each endpoint's request, `[2/4] GET /account`, worded by `describe_request` and printed through a callback `send` takes. `--limit` counts endpoints, not requests on the wire: a redirect chain is one endpoint.

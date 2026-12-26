@@ -46,6 +46,7 @@ __all__ = [
     "ProbePlan",
     "Skip",
     "describe_plan",
+    "describe_request",
     "looks_like_jwt",
     "select",
 ]
@@ -416,6 +417,12 @@ def _label(plan: ProbePlan, recording: LoggedInRecording, host: str) -> str:
         return recording.endpoint_key
     method, _, rest = recording.endpoint_key.partition(" ")
     return f"{method} {host}{rest}"
+
+
+def describe_request(plan: ProbePlan, number: int, item: ProbeItem) -> str:
+    """The line printed before *item*, the plan's *number*-th from 1, is sent:
+    ``[2/4] GET /account``."""
+    return f"[{number}/{len(plan.items)}] {_label(plan, item.recording, item.host)}"
 
 
 def describe_plan(plan: ProbePlan) -> list[str]:
