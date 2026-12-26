@@ -1976,6 +1976,24 @@ class TestBodyTypeAcrossHopsAndPaths:
         session.post("https://myshop.example/f", data={"a": "1"}, json={"ignored": True})
         assert wire.sent[-1].headers["Content-Type"] == "application/x-www-form-urlencoded"
 
+    def test_a_raw_body_beside_json_keeps_the_roles_type(self) -> None:
+        # requests gives a raw string no type, so only the role's can label it.
+        # The named role's type differs from the detected form role's, so each path is seen.
+        session, wire = _typed_wire()
+        session.merge_header_roles({"api": {"Content-Type": "text/plain"}})
+        url = "https://myshop.example/f"
+        session.post(url, data="a=1", json={"ignored": True})
+        session.request_with_role("api", "POST", url, data="a=1", json={"ignored": True})
+        types = [r.headers["Content-Type"] for r in wire.sent]
+        assert types == ["application/x-www-form-urlencoded", "text/plain"]
+
+    def test_a_303_after_a_form_post_carries_no_content_type(self) -> None:
+        session, wire = _chained({"https://myshop.example/a": "https://myshop.example/b"}, 303)
+        session.request_with_role("form", "POST", "https://myshop.example/a", data={"x": "1"})
+        hop = wire.sent[-1]
+        assert hop.method == "GET" and hop.body is None
+        assert "Content-Type" not in hop.headers
+
     def test_an_empty_json_body_is_still_json(self) -> None:
         session, wire = _typed_wire()
         session.request_with_role("form", "POST", "https://myshop.example/j", json={})

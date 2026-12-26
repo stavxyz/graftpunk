@@ -1161,7 +1161,7 @@ login:
     def test_parse_multi_step(self, tmp_path: Path) -> None:
         """Parse login block with multiple steps (identifier-first)."""
         yaml_content = """
-site_name: unfi
+site_name: myshop
 commands:
   orders:
     url: /orders
@@ -1176,7 +1176,7 @@ login:
         password: "input#password"
       submit: "button#next"
 """
-        yaml_file = tmp_path / "unfi.yaml"
+        yaml_file = tmp_path / "myshop.yaml"
         yaml_file.write_text(yaml_content)
         plugin = parse_yaml_plugin(yaml_file)
         assert plugin.login_config is not None

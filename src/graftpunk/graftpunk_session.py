@@ -245,8 +245,9 @@ class _HopMarks:
     token names injected. *detected* is the role ``_detect_role`` gave the
     first request (None when the session has no roles), which a hop falls
     back to when *role* gives it nothing, and *method* that request's method.
-    *body_typed* is whether that request's body is one requests gives its own
-    ``Content-Type`` (``_body_is_typed``), so a hop that keeps the body keeps it.
+    *body_typed* is whether that request sent ``files=`` or ``json=``, whose
+    ``Content-Type`` is requests' (``_body_is_typed``), so a hop that keeps the
+    body keeps it.
     """
 
     role: str | None
@@ -264,10 +265,11 @@ _LOWER_IDENTITY_HEADERS: Final[frozenset[str]] = frozenset(
 
 
 def _body_is_typed(request: requests.Request) -> bool:
-    """Whether requests gives *request*'s body a ``Content-Type`` of its own.
+    """Whether *request*'s ``Content-Type`` is requests' to set, not a role's.
 
-    It does for ``files=`` (multipart with a boundary only it knows) and for
-    ``json=`` without ``data=``. Role headers are applied as session headers,
+    It is for ``files=`` (multipart with a boundary only requests knows) and for
+    ``json=`` without ``data=``. A form dict is typed by requests too, but a
+    role's type still applies to it, as it always has. Role headers are applied as session headers,
     and requests sets the body's type only when no ``Content-Type`` is present
     yet, so a role's would otherwise label a multipart upload as a urlencoded
     form (a server then finds no file part) or a JSON body as a form.
@@ -1031,7 +1033,7 @@ class GraftpunkSession(BrowserCookiesMixin, requests.Session):
         would give a fresh request to its URL, and a session default the hop
         lost and nothing replaced (``Accept``) comes back. A ``Content-Type`` the
         role holds is not added back to a hop requests made bodiless, nor to a hop
-        that keeps a body requests typed itself (``_HopMarks.body_typed``, which
+        that keeps a ``files=`` or ``json=`` body (``_HopMarks.body_typed``, which
         every later hop's marks carry on).
         """
         super().rebuild_auth(prepared_request, response)
