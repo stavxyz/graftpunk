@@ -2207,8 +2207,9 @@ parameter as a flag with a negative:
 `flag` key replaces the option's declared name. `--archived` passes `True`,
 `--no-archived` passes `False`, and with neither the handler receives `None`.
 `ctx.request_json` sends those as `archived=true`, `archived=false`, and no
-`archived` at all (a call on `ctx.session` itself does not: `requests` sends
-`archived=True`); the digest types a parameter as `bool` only when the site
+`archived` at all. Only `ctx.request_json` and `ctx.request_text` do this: a call
+on `ctx.session`, from a request helper of your own too, sends `archived=True`
+and nothing warns you, so convert the value there. The digest types a parameter as `bool` only when the site
 sent that lowercase spelling, so the request matches the recording. In a JSON
 body the stub sends a JSON boolean, and leaves the field out when neither flag
 is given. When `--no-archived` is already another option of the same command
