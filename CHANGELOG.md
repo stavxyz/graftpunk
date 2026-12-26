@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.48.1] - 2026-12-26
+
+This is a patch release of one fix: a failed login no longer replaces a good saved session.
+
+### Upgrading
+
+1. **A login that fails leaves the saved session as it was.** This changes a plugin with a hand-written `login()` that saves a session and then returns `False` or raises. A plugin that counted on the session of a failed login being saved must return `True`.
+2. **A login reads the slot once before it writes it.** On a remote store that is one more read per login.
+3. **A CLI install does not upgrade itself.** Run `uv tool upgrade graftpunk`, `pipx upgrade graftpunk`, or `pip install -U graftpunk`. On graftpunk-lite, use the same commands with `graftpunk-lite`. The `/graftpunk:graft` skill is 0.1.46, for the guide's change.
+
+### Fixed
+
+- **`gp <plugin> login` puts the saved session back when the login fails.** `browser_session()` saves as its block ends, before `login()` has returned, so a hand-written login that then returned `False` had already replaced the good session with the failed sign-in's.
+
 ## [1.48.0] - 2026-12-26
 
 This is a minor release for plugins with a hand-written `login()`: `fill_field` and `wait_for_element` fill a form field the way gp's own logins do, and wait for an element through page changes.
