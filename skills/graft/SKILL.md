@@ -137,8 +137,11 @@ in their own browser.
    whatever the user's settings allow: "send the requests in this plan to the
    live site from this machine, without cookies or credential headers, to learn
    what a dead session gets?" Say that the plan covers every recorded endpoint
-   the probe's rules allow, including rows the user dropped, and that URLs and
-   GraphQL bodies go out as recorded and may hold account ids. On yes, run its
+   the probe's rules allow, including rows the user dropped, that URLs and
+   GraphQL bodies go out as recorded and may hold account ids, that a GraphQL
+   POST whose body holds a recorded secret of 12 or more characters is skipped,
+   and that a redirect within the site is followed (up to five for each
+   endpoint) and is not checked against the skip rules. On yes, run its
    `--yes` line, then the `--endpoints-json` line again, and show each kept row
    with what it answered. On no, go on without the probe; the later steps work
    without it.

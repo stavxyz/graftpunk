@@ -1066,11 +1066,11 @@ Send these requests? [y/N]: y
 [4/4] GET api.myshop.example/stock
 ```
 
-The first line names every host a request goes to, and a line whose endpoint is
-on another host than the primary one starts its path with that host. The command
-prints a numbered line before it sends each endpoint's request. It then prints
-the path of the file it wrote and the summary described under [Reading the
-result](#reading-the-result).
+The first line names every host the planned requests go to, and a line whose
+endpoint is on another host than the primary one starts its path with that host.
+The command prints a numbered line before it sends each endpoint's request. It
+then prints the path of the file it wrote and the summary described under
+[Reading the result](#reading-the-result).
 
 The command takes the recording's name and, optionally, a run id; without one it
 reads the newest run. `--yes` sends without asking. `--limit N` caps how many
@@ -1162,11 +1162,11 @@ of percent-decoding. The word and credential rules also read the parameters of a
 URL given as a value.
 
 The rules cannot catch everything. An action under another word (`/purge`,
-`/disable`) or run together in lower case (`/deleteitem`) is sent. Under a
-parameter name that does not read as a credential's, so is a secret shorter than
-6 characters (except a password sent as Basic authorization), one whose letter
-case differs from the recorded value's, and one that no flagged cookie, token, or
-header holds. A GraphQL variable is sent, whatever it is called, unless it holds
+`/disable`) or run together in lower case (`/deleteitem`) is sent. A secret is
+also sent, under a parameter name that does not read as a credential's, when it
+is shorter than 6 characters (except a password sent as Basic authorization),
+differs in letter case from the recorded value, or is held by no flagged cookie,
+token, or header. A GraphQL variable is sent, whatever it is called, unless it holds
 a recorded secret of 12 characters or more. When the plan lists a request you do
 not want sent, answer no.
 
@@ -1195,8 +1195,8 @@ digest found no login in the run, everything before the first logout counts.
 An endpoint with no such recording is still probed, with the recording the
 digest would write a fixture from. There is then nothing to compare with: the
 answer is never classed `empty_data`, `html_for_non_html`, or
-`same_as_logged_in`, and is never the suggested check. A note in its stub says
-that a live session may be answered the same way.
+`same_as_logged_in`, and is never the suggested check. A stub note, when there is
+one, also says that a live session may be answered the same way.
 
 #### What is recorded
 
@@ -1218,7 +1218,7 @@ whether a proxy was used. For each endpoint it keeps:
 - `emptied_paths`, the fields that came back empty; `emptied_lists`, the lists
   that came back as `[]`; `emptied_count`, which also counts the fields whose
   name does not read as a name; and `emptied_check`, how to check the first of
-  `emptied_paths` (`empty`, `null`, or null when no simple check works).
+  `emptied_paths` (`"empty"`, `"null"`, or no value when no simple check works).
 
 The probe reads at most 256 KiB of a body, for at most 10 seconds. An answer it
 did not read to the end has `cut` set and is judged on what arrived, so a long
