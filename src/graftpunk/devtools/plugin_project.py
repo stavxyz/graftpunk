@@ -1074,12 +1074,34 @@ def _last_name(node: ast.expr) -> str | None:
 _SKIPPED_TEST_DIR_NAMES = frozenset({"__pycache__", "venv", ".venv", "node_modules"})
 
 
+def _markers_looked_for(text: str) -> set[int]:
+    """The 1-based lines of *text* whose one ``GP-FILL`` is the string an ``in`` or
+    ``not in`` looks for: a test that no marker is left, and no marker itself."""
+    if GP_FILL_MARKER not in text:
+        return set()
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return set()
+    looked_for = {
+        node.left.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Compare)
+        and isinstance(node.ops[0], ast.In | ast.NotIn)
+        and isinstance(node.left, ast.Constant)
+        and node.left.value == GP_FILL_MARKER
+    }
+    lines = source_lines(text)
+    return {number for number in looked_for if lines[number - 1].count(GP_FILL_MARKER) == 1}
+
+
 def _test_markers(root: Path) -> tuple[tuple[str, int], ...]:
     """Every ``GP-FILL`` marker line in a ``*.py`` file under ``policy.TESTS_DIR``,
     as (project-relative path, 1-based line), file order then line order. A file
     that cannot be decoded as UTF-8, or cannot be read at all (permissions), is
     skipped, not raised: it is not this function's business to refuse an
-    unreadable test module, only to report the markers it can read. A path with
+    unreadable test module, only to report the markers it can read. A line that
+    only looks for the marker (:func:`_markers_looked_for`) is not one. A path with
     a component that starts with ``.`` (a
     dotfile or a dotdir, which covers ``.venv``) or that is ``__pycache__``,
     ``venv``, or ``node_modules`` is never a test module and is skipped."""
@@ -1102,10 +1124,11 @@ def _test_markers(root: Path) -> tuple[tuple[str, int], ...]:
         except (UnicodeDecodeError, OSError):
             continue
         relative = path.relative_to(root).as_posix()
+        looked_for = _markers_looked_for(text)
         found.extend(
             (relative, number)
             for number, line in enumerate(source_lines(text), start=1)
-            if GP_FILL_MARKER in line
+            if GP_FILL_MARKER in line and number not in looked_for
         )
     return tuple(found)
 

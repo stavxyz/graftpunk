@@ -372,6 +372,11 @@ def _add(project: Path, plugin: str, command: str) -> Result:
     )
 
 
+def _add_all(project: Path, *commands: str) -> Result:
+    argv = ["plugin", "add-command", "myshop", "--from-run", "myshop", "--dir", str(project)]
+    return runner.invoke(app, [*argv, *(a for command in commands for a in ("--command", command))])
+
+
 def _snapshot(root: Path, *, skip: Path) -> dict[str, bytes]:
     return {
         str(p.relative_to(root)): p.read_bytes()
@@ -1413,6 +1418,44 @@ def _add_from(project: Path, session: str, command: str) -> Result:
             str(project),
         ],
     )
+
+
+@pytest.mark.usefixtures("gp_logging")
+class TestAddSeveralCommands:
+    """Through 1.47.0 the last --command won and the others were dropped unsaid."""
+
+    BOTH = ("order=GET /api/orders/{order_id}", "again=GET /api/orders")
+
+    def test_each_is_added_in_order_as_one_call_each_would(self, recorded: Path) -> None:
+        _new(recorded, "myshop", "orders=GET /api/orders")
+        module = recorded / "src" / "graftpunk_myshop" / "plugin.py"
+        before = module.read_text()
+        for command in self.BOTH:
+            assert _add(recorded, "myshop", command).exit_code == 0
+        one_by_one = module.read_text()
+        module.write_text(before)
+        result = _add_all(recorded, *self.BOTH)
+        assert result.exit_code == 0, result.output
+        assert module.read_text() == one_by_one
+        added = [line for line in _plain(result.output).splitlines() if line.startswith("Added")]
+        assert [line.split()[1] for line in added] == ["order", "again"]
+        _ruff_clean(recorded)
+
+    @pytest.mark.parametrize(
+        ("second", "reason"),
+        [
+            ("orders=GET /api/orders", "already has a command named 'orders'"),
+            ("order=GET /api/orders", "'order' is given twice"),
+            ("gone=GET /api/gone", "is not an endpoint in this run's digest"),
+        ],
+    )
+    def test_a_refusal_of_one_adds_none(self, recorded: Path, second: str, reason: str) -> None:
+        _new(recorded, "myshop", "orders=GET /api/orders")
+        before = _snapshot(recorded, skip=recorded / "none")
+        result = _add_all(recorded, self.BOTH[0], second)
+        assert result.exit_code == 1
+        assert reason in " ".join(_plain(result.output).split())
+        assert _snapshot(recorded, skip=recorded / "none") == before
 
 
 @pytest.mark.usefixtures("gp_logging")

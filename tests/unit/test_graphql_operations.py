@@ -1128,7 +1128,39 @@ class TestTheGeneratedPlugin:
         output = " ".join(strip_ansi(added.output).split())
         assert "small would write its GraphQL document to graphql_orders.graphql" in output
         assert "which big reads" in output
-        assert "def small(" not in (target / "src" / "graftpunk_myshop" / "plugin.py").read_text()
+        module = target / "src" / "graftpunk_myshop" / "plugin.py"
+        assert "def small(" not in module.read_text()
+
+    @pytest.mark.parametrize("twin", [False, True])
+    def test_add_command_adds_several_operations_with_one_helper(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, twin: bool
+    ) -> None:
+        names = ("Orders", "orders" if twin else "Items")
+        entries = [graphql_har.entries()[0]]
+        for name in names:
+            body = {"operationName": name, "query": f"query {name} {{ orders {{ id }} }}"}
+            entries.append(_graphql_entry(graphql_har.GRAPHQL_URL, body))
+        _app(tmp_path, monkeypatch, entries)
+        target = tmp_path / "out"
+        new = ["plugin", "new", "myshop", "--from-run", "myshop", "--dir", str(target)]
+        page = next(e for e in _digest(tmp_path, entries).endpoints if not e.operation)
+        first = f"page={page.methods[0]} {page.template}"
+        assert CliRunner().invoke(main_app, [*new, "--command", first]).exit_code == 0
+        module = target / "src" / "graftpunk_myshop" / "plugin.py"
+        before = module.read_text()
+        add = ["plugin", "add-command", "myshop", "--from-run", "myshop", "--dir", str(target)]
+        for index, name in enumerate(names):
+            add += ["--command", f"op{index}=POST /graphql ({name})"]
+        added = CliRunner().invoke(main_app, add)
+        documents = sorted(p.name for p in target.rglob("*.graphql"))
+        if twin:
+            assert added.exit_code == 1
+            assert "differs in case alone" in " ".join(strip_ansi(added.output).split())
+            assert (module.read_text(), documents) == (before, [])
+        else:
+            assert added.exit_code == 0, added.output
+            assert module.read_text().count("def _graphql(") == 1
+            assert documents == ["graphql_Items.graphql", "graphql_Orders.graphql"]
 
 
 _ADVERSARIAL_VALUES = (
