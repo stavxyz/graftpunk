@@ -244,7 +244,8 @@ class PluginParamSpec:
     ``flag`` replaces the option's declared name, e.g. ``"--archived/--no-archived"``
     for a bool flag with a negative, which passes ``True``, ``False``, or ``None``
     when neither is given. ``multiple`` makes the option repeatable (``--id 1 --id 2``)
-    and passes a list of ``type``, or ``None`` when it is not given; a flag cannot
+    and passes a list of ``type``, or ``None`` when it is not given (an empty list
+    with ``default=[]``; the handler's own default is never used); a flag cannot
     be multiple. ``secret`` marks a ``str`` option whose value is a secret (an API
     key, a PIN): an observe run is scrubbed of it, ``--help`` never shows its
     default, graftpunk's error messages and log lines do not print it, and a

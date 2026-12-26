@@ -213,6 +213,20 @@ class TestSynthesizeCommandFn:
         with pytest.raises(PluginError, match="multiple"):
             map_param_spec("p", "c", spec)
 
+    @pytest.mark.parametrize("default", [None, [], ["a"]])
+    def test_an_omitted_multiple_option_passes_its_default(self, default: list[str] | None) -> None:
+        captured: dict = {}
+        fn = synthesize_command_fn(
+            name="search",
+            param_specs=[
+                PluginParamSpec.option("ids", default=default, click_kwargs={"multiple": True})
+            ],
+            body=_capture_body(captured),
+        )
+        result = CliRunner().invoke(_app_with(fn, "search"), [])
+        assert result.exit_code == 0, result.output
+        assert captured["kwargs"]["ids"] == default
+
     def test_explicit_value_wins_and_format_detection(self) -> None:
         captured: dict = {}
         fn = synthesize_command_fn(
