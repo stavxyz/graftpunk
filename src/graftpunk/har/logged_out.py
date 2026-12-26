@@ -706,7 +706,7 @@ def _suggestion_line(entry: LoggedOutEntry | None) -> str:
         return f"{prefix}none chosen; see the note on each endpoint"
     if entry.probe_class == "empty_data":
         # The condition a live session meets, or the one a dead session does.
-        state = "is missing or null" if entry.emptied_check == "null" else "is not empty"
+        state = "is not missing or null" if entry.emptied_check == "null" else "is not empty"
         action = f"check that {entry.emptied_paths[0]} {state}"
         return f"{prefix}{entry.endpoint_key}, empty_data: {action}"
     if entry.probe_class == "graphql_error":

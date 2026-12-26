@@ -339,7 +339,7 @@ def test_every_check_passes_the_live_answer_and_raises_on_the_dead_one(
     elif "errors" in written:
         assert said.suggested.endswith(f"if {written}: raise SessionRejectedError(...)")
     else:
-        assert said.suggested.endswith(" is missing or null")
+        assert said.suggested.endswith(" is not missing or null")
 
 
 class _Fixed(requests.Session):
