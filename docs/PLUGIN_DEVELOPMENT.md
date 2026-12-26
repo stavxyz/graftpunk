@@ -224,7 +224,8 @@ override, puts both distributions there.
 
 The extras a plugin asks of `graftpunk` are left out with it. Name the ones a command
 needs on `graftpunk-lite` instead: `graftpunk-lite[s3]` or `graftpunk-lite[supabase]`
-for sessions stored there, and `graftpunk-lite[jmespath]` for `--view` filters.
+for sessions stored there, and `graftpunk-lite[jmespath]` when a view's path or a YAML
+command's `jmespath:` needs a full JMESPath query.
 
 ## The six steps at a glance
 
