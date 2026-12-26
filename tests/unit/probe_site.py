@@ -43,8 +43,15 @@ Routes for single-request tests (GET, and POST where a method is kept or changed
     /unicode-host          302 to https://b\u00fccher.myshop.example/x, as raw UTF-8
     GET  /at-the-cap       200 text of exactly 256 KiB
     GET  /gzip, /gzip-big  200 text, gzipped: ``hello``, and 300 KiB in a small body
-    GET  /brotli           200 text ``hello``, brotli
+    GET  /x-gzip, /deflate, /raw-deflate, /identity
+                           200 text ``hello``, under that encoding (raw-deflate has no
+                           zlib header)
+    GET  /brotli           200 text ``hello``, brotli, which the probe does not ask for
+    GET  /stacked, /stacked-six
+                           200 text ``hello``, gzipped twice and six times
+    GET  /brotli-denied    401, brotli; /brotli-moved 302 to /login, brotli
     GET  /not-gzip         200 text, plain bytes declared as gzip
+    GET  /corrupt-gzip     200 text, gzip broken after ``hello``
     GET  /gzip-bomb        200 text, 64 MiB of zeros gzipped
     GET  /gzip-events      200 gzip whose blocks are all empty, one each 50 ms for up
                            to 5 seconds, after ``hello``; /gzip-empty has no ``hello``
@@ -94,12 +101,29 @@ BOMB_BODY_BYTES = 64 * 1024 * 1024
 _STREAM_SECONDS = 5.0
 # A deflate stored block of no bytes: valid, and it decodes to nothing.
 _EMPTY_BLOCK = b"\x00\x00\x00\xff\xff"
+# The start of a block of the type deflate reserves, which no decoder accepts.
+_BAD_BLOCK = b"\x07"
 
 
 def _gzip_start(text: bytes) -> bytes:
     """A gzip stream holding *text* and not ended, at a byte boundary."""
     packer = zlib.compressobj(wbits=31)
     return packer.compress(text) + packer.flush(zlib.Z_SYNC_FLUSH)
+
+
+def _gzipped(text: bytes, times: int) -> bytes:
+    for _ in range(times):
+        text = gzip.compress(text)
+    return text
+
+
+def _raw_deflate(text: bytes) -> bytes:
+    packer = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+    return packer.compress(text) + packer.flush()
+
+
+def _encoded(body: bytes, encoding: str) -> tuple[int, bytes, str, dict[str, str]]:
+    return 200, body, "text/plain", {"Content-Encoding": encoding}
 
 
 _STREAMS: dict[str, tuple[dict[str, str], bytes, bytes, float]] = {
@@ -155,15 +179,24 @@ _GET_ROUTES: dict[str, tuple[int, bytes, str, dict[str, str]]] = {
     "/loop": (302, b"", _HTML, {"Location": "/loop"}),
     "/ok-bad-location": (200, b"ok", "text/plain", {"Location": "http://[::1/x"}),
     "/base64": (200, "<html><body>café</body></html>".encode(), "text/html; charset=base64", {}),
-    "/gzip": (200, gzip.compress(b"hello"), "text/plain", {"Content-Encoding": "gzip"}),
-    "/not-gzip": (200, b"plain text", "text/plain", {"Content-Encoding": "gzip"}),
-    "/brotli": (200, brotli.compress(b"hello"), "text/plain", {"Content-Encoding": "br"}),
-    "/gzip-big": (
-        200,
-        gzip.compress(b"x" * BIG_BODY_BYTES),
-        "text/plain",
-        {"Content-Encoding": "gzip"},
+    "/gzip": _encoded(gzip.compress(b"hello"), "gzip"),
+    "/x-gzip": _encoded(gzip.compress(b"hello"), "X-GZIP"),
+    "/deflate": _encoded(zlib.compress(b"hello"), "deflate"),
+    "/raw-deflate": _encoded(_raw_deflate(b"hello"), "deflate"),
+    "/identity": _encoded(b"hello", "identity"),
+    "/not-gzip": _encoded(b"plain text", "gzip"),
+    "/corrupt-gzip": _encoded(_gzip_start(b"hello") + _BAD_BLOCK, "gzip"),
+    "/brotli": _encoded(brotli.compress(b"hello"), "br"),
+    "/stacked": _encoded(_gzipped(b"hello", 2), "gzip, gzip"),
+    "/stacked-six": _encoded(_gzipped(b"hello", 6), ", ".join(["gzip"] * 6)),
+    "/brotli-denied": (401, brotli.compress(b"no"), "text/plain", {"Content-Encoding": "br"}),
+    "/brotli-moved": (
+        302,
+        brotli.compress(b"moved"),
+        _HTML,
+        {"Content-Encoding": "br", "Location": "/login"},
     ),
+    "/gzip-big": _encoded(gzip.compress(b"x" * BIG_BODY_BYTES), "gzip"),
     "/at-the-cap": (200, b"x" * CAP_BODY_BYTES, "text/plain", {}),
     "/busy": (503, b'{"error": "busy"}', _JSON, {"Retry-After": "5"}),
     "/down": (503, b'{"error": "down"}', _JSON, {}),

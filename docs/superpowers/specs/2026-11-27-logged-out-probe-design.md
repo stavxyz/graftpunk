@@ -151,6 +151,10 @@ Assertions: each class is as listed; the server log never shows the skipped requ
 - Replaying anything that is not a GET or a GraphQL query.
 - A browser-based logged-out probe for pages that need JavaScript.
 
+## Known limits
+
+- The time limits bound each socket read and the reads of a body, not a whole request. A server that keeps sending a byte within each socket timeout can hold the probe in the response headers, in repeated `100 Continue` answers, or in a chunk-size line. Ctrl+C ends such a run.
+
 ## Decisions (repository owner, 2026-11-27, recorded on #376)
 
 1. A separate `gp observe probe` command, not `gp observe go --logged-out-probe`.
@@ -204,3 +208,5 @@ Writing the plan (`docs/superpowers/plans/2026-11-27-logged-out-probe.md`, Rulin
 35. The URL's GraphQL parameters are split on `;` as well as `&` and named in any case. A `batch`, `queries`, or `operations` parameter that holds GraphQL is `not_a_query`, whatever its documents are.
 36. `secret_values` also holds the value of every request header whose name reads as a credential, each treated as an `Authorization` value is, and each quoted or `key=value` part of such a value except a Digest's `uri`, which is the path the request was sent to. A Basic user name now has the 6-character minimum; only the password is exempt.
 37. `pass`, `passkey`, `pin`, `ticket`, `appkey`, and `authcode` are credential names, and `code` counts as a whole bracketed part (`user[code]`) as well as a whole name.
+38. The probe sends `Accept-Encoding: gzip, deflate` and decodes one layer of either itself, with the standard library's zlib and a length limit, so no installed urllib3 or brotli version decides how far a small body expands. A body under any other encoding, or under more than one, is not read: its text is empty and `cut` is true, and its status and redirects count.
+39. A compressed body whose stream has no end is `cut` even when the server ended the answer; one that is not what its encoding says is still `request_failed`.

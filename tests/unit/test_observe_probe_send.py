@@ -12,10 +12,10 @@ import gzip
 import json
 import time
 import tracemalloc
+import zlib
 from collections.abc import Callable
 from pathlib import Path
 
-import brotli
 import pytest
 import requests
 import urllib3
@@ -145,7 +145,7 @@ def test_the_headers_on_the_wire(tmp_path, probe_site) -> None:
     result = run_probe(write_probe_run(tmp_path), probe_site)
     for r in probe_site.received:
         headers = {n.lower(): v for n, v in r.headers}
-        assert headers["accept-encoding"] == "gzip, deflate, br"
+        assert headers["accept-encoding"] == "gzip, deflate"
         assert "connection" not in headers
         assert headers["user-agent"] == "Mozilla/5.0 (probe test)"
     on_wire = {n.lower() for r in probe_site.received for n, _ in r.headers}
@@ -605,39 +605,100 @@ def test_a_compressed_answer_that_decodes_to_nothing_more_is_cut_at_the_deadline
     assert (outcome.text, outcome.cut) == (text, True)
 
 
-def test_a_decompression_bomb_is_decoded_only_up_to_the_cap(tmp_path, probe_site) -> None:
-    raw = gzip.compress(bytes(BOMB_BODY_BYTES), 9)
+def _raw_deflate(text: bytes) -> bytes:
+    packer = zlib.compressobj(9, wbits=-zlib.MAX_WBITS)
+    return packer.compress(text) + packer.flush()
+
+
+_COMPRESS: dict[str, tuple[str, Callable[[bytes], bytes]]] = {
+    "gzip": ("gzip", lambda text: gzip.compress(text, 9)),
+    "zlib deflate": ("deflate", lambda text: zlib.compress(text, 9)),
+    "raw deflate": ("deflate", _raw_deflate),
+}
+
+
+@pytest.mark.parametrize("kind", _COMPRESS)
+def test_a_decompression_bomb_is_decoded_only_up_to_the_cap(kind: str) -> None:
+    encoding, compress = _COMPRESS[kind]
+    raw = compress(bytes(BOMB_BODY_BYTES))
     assert len(raw) < MAX_BODY_BYTES  # all of it is read off the wire
     tracemalloc.start()
     try:
-        body, more = _decompressed(raw, "gzip", cut=False)
+        body, more = _decompressed(raw, encoding, cut=False)
         _, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
     assert (len(body), more) == (MAX_BODY_BYTES, True)
-    assert peak < 8 * 1024 * 1024
+    assert peak < 2 * 1024 * 1024
+
+
+def test_a_bomb_from_the_site_is_cut_at_the_cap(tmp_path, probe_site) -> None:
     _, (outcome,) = _send_paths(tmp_path, probe_site, "/gzip-bomb")
     assert isinstance(outcome, ProbeResponse)
     assert (outcome.body_length, outcome.cut) == (MAX_BODY_BYTES, True)
 
 
-@pytest.mark.parametrize("encoding", ["gzip", "br"])
-def test_a_body_cut_in_the_middle_of_its_compression_keeps_what_decodes(encoding: str) -> None:
+@pytest.mark.parametrize("kind", _COMPRESS)
+def test_a_body_cut_in_the_middle_of_its_compression_keeps_what_decodes(kind: str) -> None:
+    encoding, compress = _COMPRESS[kind]
     text = json.dumps([{"n": n} for n in range(5000)]).encode()
-    whole = gzip.compress(text) if encoding == "gzip" else brotli.compress(text)
+    whole = compress(text)
     body, cut = _decompressed(whole[: len(whole) // 2], encoding, cut=True)
-    assert cut and text.startswith(body)
+    assert cut and body and text.startswith(body)
     assert _decompressed(whole, encoding, cut=False) == (text, False)
 
 
-def test_a_body_that_is_not_what_its_encoding_says_is_a_failed_request(
-    tmp_path, probe_site
+def test_a_body_that_decodes_to_exactly_the_cap_is_not_cut() -> None:
+    text = b"x" * MAX_BODY_BYTES
+    assert _decompressed(gzip.compress(text), "gzip", cut=False) == (text, False)
+    assert _decompressed(gzip.compress(text + b"x"), "gzip", cut=False) == (text, True)
+
+
+def test_every_member_of_a_gzip_is_decoded_and_nothing_after_a_stream_is() -> None:
+    members = gzip.compress(b"one ") + gzip.compress(b"") + gzip.compress(b"two")
+    assert _decompressed(members + bytes(8), "gzip", cut=False) == (b"one two", False)
+    deflated = zlib.compress(b"one") + zlib.compress(b"two")
+    assert _decompressed(deflated, "deflate", cut=False) == (b"one", False)
+    assert _decompressed(b"", "gzip", cut=False) == (b"", False)
+
+
+def test_a_compressed_body_with_no_end_keeps_what_decodes_and_is_cut() -> None:
+    whole = gzip.compress(json.dumps(list(range(5000))).encode())
+    body, cut = _decompressed(whole[: len(whole) // 2], "gzip", cut=False)
+    assert body.startswith(b"[0, 1, 2") and cut
+
+
+def test_a_cut_body_that_is_not_what_its_encoding_says_is_empty() -> None:
+    assert _decompressed(b"plain text", "gzip", cut=True) == (b"", True)
+
+
+@pytest.mark.parametrize("path", ["/brotli", "/stacked", "/stacked-six"])
+def test_a_body_under_an_encoding_the_probe_does_not_read_is_empty_and_cut(
+    tmp_path, probe_site, path
 ) -> None:
-    _, outcomes = _send_paths(tmp_path, probe_site, "/not-gzip", _NEXT)
+    _, outcomes = _send_paths(tmp_path, probe_site, path, _NEXT)
+    assert isinstance(outcomes[0], ProbeResponse) and isinstance(outcomes[1], ProbeResponse)
+    assert (outcomes[0].final_status, outcomes[0].text, outcomes[0].cut) == (200, "", True)
+    assert outcomes[1].text == '{"ok": true}'
+
+
+def test_the_status_and_redirects_of_an_unreadable_body_still_count(tmp_path, probe_site) -> None:
+    plan, (denied, moved) = _send_paths(tmp_path, probe_site, "/brotli-denied", "/brotli-moved")
+    assert isinstance(denied, ProbeResponse) and isinstance(moved, ProbeResponse)
+    assert classify(denied, plan.items[0].recording).probe_class == "rejected"
+    assert (moved.first_status, moved.final_status) == (302, 200)
+    assert classify(moved, plan.items[1].recording).probe_class == "login_page"
+
+
+@pytest.mark.parametrize("path", ["/not-gzip", "/corrupt-gzip"])
+def test_a_body_that_is_not_what_its_encoding_says_is_a_failed_request(
+    tmp_path, probe_site, path
+) -> None:
+    _, outcomes = _send_paths(tmp_path, probe_site, path, _NEXT)
     assert _failed_and_went_on(outcomes)
 
 
-@pytest.mark.parametrize("path", ["/gzip", "/brotli"])
+@pytest.mark.parametrize("path", ["/gzip", "/x-gzip", "/deflate", "/raw-deflate", "/identity"])
 def test_a_compressed_body_is_decoded(tmp_path, probe_site, path) -> None:
     _, (outcome,) = _send_paths(tmp_path, probe_site, path)
     assert isinstance(outcome, ProbeResponse)

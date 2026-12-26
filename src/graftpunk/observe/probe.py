@@ -13,10 +13,10 @@ from __future__ import annotations
 
 import codecs
 import http.cookiejar
-import io
 import json
 import os
 import time
+import zlib
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from email.message import Message
@@ -25,7 +25,6 @@ from typing import Any, Final
 from urllib.parse import urljoin, urlsplit
 
 import requests
-from urllib3 import HTTPResponse
 from urllib3.exceptions import HTTPError, ReadTimeoutError
 
 from graftpunk.har.logged_out import (
@@ -65,7 +64,7 @@ __all__ = [
     "write_logged_out",
 ]
 
-ACCEPT_ENCODING: Final = "gzip, deflate, br"
+ACCEPT_ENCODING: Final = "gzip, deflate"
 MAX_REDIRECTS: Final = 5
 TIMEOUT_SECONDS: Final = 10
 BODY_SECONDS: Final = 10
@@ -74,17 +73,24 @@ MAX_BODY_BYTES: Final = 256 * 1024
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _HTTP_SCHEMES = frozenset({"http", "https"})
 _CHUNK_BYTES = 16 * 1024
-# Small, because urllib3 before 2.6 decodes all it reads at once, and gzip can
-# expand a thousandfold.
-_DECODE_BYTES = 1024
+# The zlib window arguments to try for each Content-Encoding the probe reads: servers
+# send deflate both zlib-wrapped, as the RFC has it, and raw.
+_GZIP = (16 + zlib.MAX_WBITS,)
+_WINDOWS: dict[str, tuple[int, ...]] = {
+    "gzip": _GZIP,
+    "x-gzip": _GZIP,
+    "deflate": (zlib.MAX_WBITS, -zlib.MAX_WBITS),
+}
 # What one request can fail with. requests lets some urllib3 errors through (a
 # redirect to a host whose label is empty or too long) and the ValueError of a
-# header that latin-1 cannot hold; its own RequestException is an OSError.
+# header that latin-1 cannot hold; its own RequestException is an OSError. zlib.error
+# is a body that is not what its Content-Encoding says.
 _REQUEST_ERRORS = (
     requests.RequestException,
     HTTPError,
     ValueError,
     OSError,
+    zlib.error,
 )
 
 
@@ -135,12 +141,12 @@ def _decode(raw: bytes, content_type: str) -> str:
         return raw.decode("utf-8", errors="replace")
 
 
-def _read_some(raw: Any, amount: int, *, decode: bool) -> bytes:
-    """At most *amount* bytes, returning as soon as some have arrived."""
+def _read_some(raw: Any, amount: int) -> bytes:
+    """At most *amount* bytes as sent, returning as soon as some have arrived."""
     if hasattr(raw, "read1"):
-        return raw.read1(amount, decode_content=decode)
+        return raw.read1(amount, decode_content=False)
     # urllib3 before 2.2 has no read1, and a larger read waits until it is full.
-    return raw.read(1, decode_content=decode)
+    return raw.read(1, decode_content=False)
 
 
 def _read_wire(raw: Any, seconds: float) -> tuple[bytes, bool]:
@@ -152,8 +158,7 @@ def _read_wire(raw: Any, seconds: float) -> tuple[bytes, bool]:
         if time.monotonic() >= deadline:
             return bytes(wire), True
         try:
-            amount = min(_CHUNK_BYTES, MAX_BODY_BYTES - len(wire))
-            chunk = _read_some(raw, amount, decode=False)
+            chunk = _read_some(raw, min(_CHUNK_BYTES, MAX_BODY_BYTES - len(wire)))
         except ReadTimeoutError:
             # A stream that went quiet: what arrived is the answer.
             return bytes(wire), True
@@ -163,40 +168,70 @@ def _read_wire(raw: Any, seconds: float) -> tuple[bytes, bool]:
     return bytes(wire), raw.length_remaining != 0
 
 
-def _decompressed(wire: bytes, encoding: str, *, cut: bool) -> tuple[bytes, bool]:
-    """*wire* decoded by its ``Content-Encoding``, up to ``MAX_BODY_BYTES``, and
-    whether the body was cut: *cut* already, or decoding to more than that. It is
-    decoded a little at a time, so a small body cannot expand without bound.
+def _inflate(wire: bytes, window: int) -> tuple[bytes, bool]:
+    """*wire* decompressed, every member of a gzip, to at most ``MAX_BODY_BYTES``, and
+    whether that is less than all of it: there was more, or the stream has no end. zlib
+    stops at the length it is given, so a small body cannot expand past the cap.
 
     Raises:
-        HTTPError: *wire* is whole and is not what *encoding* says.
+        zlib.error: *wire* is not a stream of *window*'s kind, or is broken.
     """
-    # urllib3's own decoders, over bytes already read: nothing here waits.
-    source = HTTPResponse(
-        io.BytesIO(wire), headers={"Content-Encoding": encoding}, preload_content=False
-    )
-    body = bytearray()
-    try:
-        while len(body) <= MAX_BODY_BYTES:
-            chunk = _read_some(source, _DECODE_BYTES, decode=True)
-            if not chunk:
-                return bytes(body), cut
-            body += chunk
-    except HTTPError:
-        if not cut:
-            raise
-    return bytes(body[:MAX_BODY_BYTES]), True
+    body = b""
+    ended = False
+    while wire and len(body) <= MAX_BODY_BYTES:
+        stream = zlib.decompressobj(window)
+        try:
+            body += stream.decompress(wire, MAX_BODY_BYTES + 1 - len(body))
+        except zlib.error:
+            if not ended:
+                raise
+            break  # bytes after the last member that start no other one
+        ended = stream.eof
+        # Only gzip may hold several streams, one after the other.
+        wire = stream.unused_data if window in _GZIP else b""
+    return body[:MAX_BODY_BYTES], not ended or len(body) > MAX_BODY_BYTES
+
+
+def _decompressed(wire: bytes, encoding: str, *, cut: bool) -> tuple[bytes, bool]:
+    """*wire* decoded by *encoding*, a key of ``_WINDOWS``, up to ``MAX_BODY_BYTES``,
+    and whether the body was cut: *cut* already, or less than all of it was decoded.
+
+    Raises:
+        zlib.error: *wire* is whole and is not what *encoding* says.
+    """
+    if not wire:
+        return b"", cut
+    error: zlib.error | None = None
+    for window in _WINDOWS[encoding]:
+        try:
+            body, partial = _inflate(wire, window)
+        except zlib.error as exc:
+            error = exc
+            continue
+        return body, cut or partial
+    if error is not None and not cut:
+        raise error
+    return b"", True
 
 
 def _read_capped(response: requests.Response, seconds: float) -> tuple[bytes, bool]:
     """The decoded body, and whether the probe ended it early: at
-    ``MAX_BODY_BYTES`` (as sent, or decoded) or after *seconds* of reading. The
-    deadline is checked between reads of the wire, before any decoding, so a
-    compressed stream that decodes to nothing meets it too. The last read can
-    overrun it by one socket timeout (``TIMEOUT_SECONDS``)."""
+    ``MAX_BODY_BYTES`` (as sent, or decoded) or after *seconds* of reading. A body
+    under an encoding the probe did not ask for, or under more than one, is not read:
+    it is empty and cut.
+
+    The deadline is checked between reads of the body's bytes as sent, so the last
+    read can overrun it by one socket timeout (``TIMEOUT_SECONDS``). It bounds nothing
+    else: a server that keeps sending a byte within each socket timeout can hold the
+    probe for as long as it likes in the response headers, in repeated
+    ``100 Continue`` answers, or in a chunk-size line. Ctrl+C ends such a run."""
+    header = response.headers.get("Content-Encoding", "")
+    layers = [name for part in header.split(",") if (name := part.strip().lower())]
+    layers = [name for name in layers if name != "identity"]
+    if len(layers) > 1 or any(name not in _WINDOWS for name in layers):
+        return b"", True
     wire, cut = _read_wire(response.raw, seconds)
-    encoding = response.headers.get("Content-Encoding", "")
-    return _decompressed(wire, encoding, cut=cut) if encoding else (wire, cut)
+    return _decompressed(wire, layers[0], cut=cut) if layers else (wire, cut)
 
 
 def _location(response: requests.Response) -> str:
@@ -267,7 +302,7 @@ def _fetch(
     *first* waits *delay* seconds, redirect hops included.
 
     Raises:
-        ValueError, OSError, HTTPError: The request, or a
+        ValueError, OSError, HTTPError, zlib.error: The request, or a
             redirect of it, could not be made or read (``_REQUEST_ERRORS``).
     """
     url, _, refused = _sendable(item.url, plan)
@@ -363,7 +398,8 @@ def send(
     ``NotProbed("request_failed")`` and the run goes on; after a 429, or a 503
     with ``Retry-After``, every later item is ``NotProbed("rate_limited")``
     and is not sent. A body still arriving after *body_seconds* is cut there
-    (``ProbeResponse.cut``). *on_request* is called with each item and its number,
+    (``ProbeResponse.cut``); a server that drips its response headers is not
+    (:func:`_read_capped`). *on_request* is called with each item and its number,
     from 1, before it is sent.
     """
     session = _harden((session_factory or default_session)())
