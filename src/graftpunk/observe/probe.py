@@ -4,7 +4,8 @@ touches the network.
 :func:`send` replays a :class:`~graftpunk.har.probe_select.ProbePlan` one request
 at a time with a session that carries no cookie, credential, or environment
 default, follows redirects by hand only while they stay in the plan's scope and
-name no action, and stops sending once the site says it is rate limiting.
+name no action, and stops sending once the site says it is rate limiting, or may
+have said so in an answer whose headers cannot be read.
 :func:`finish` turns the plan and its outcomes into the run's entries and file-level
 facts (logged-out probe spec, 2026-11-27).
 """
@@ -12,6 +13,7 @@ facts (logged-out probe spec, 2026-11-27).
 from __future__ import annotations
 
 import codecs
+import http.client
 import http.cookiejar
 import json
 import os
@@ -27,7 +29,7 @@ from urllib.parse import urljoin, urlsplit
 import requests
 from requests.cookies import RequestsCookieJar
 from requests.hooks import default_hooks
-from urllib3.exceptions import HTTPError, ReadTimeoutError
+from urllib3.exceptions import HTTPError, InvalidHeader, ReadTimeoutError
 
 from graftpunk.har.logged_out import (
     LOGGED_OUT_FILE,
@@ -409,6 +411,21 @@ def _fetch(
     )
 
 
+def _lost_the_status(error: BaseException) -> bool:
+    """True when *error* is a refusal of the site's own response headers: a
+    ``Content-Length`` of two lengths, more headers than http.client takes, or one too
+    long. The status that came with them is lost, and may have been a 429."""
+    cause: BaseException | None = error
+    while cause is not None:
+        # http.client has no class of its own for too many headers.
+        if isinstance(cause, InvalidHeader | http.client.LineTooLong) or (
+            type(cause) is http.client.HTTPException
+        ):
+            return True
+        cause = cause.__cause__ or cause.__context__
+    return False
+
+
 def _rate_limited(outcome: ProbeOutcome) -> bool:
     if not isinstance(outcome, ProbeResponse):
         return False
@@ -430,18 +447,20 @@ def send(
     answered is ``NotProbed("request_failed")`` with its error's type, and the run
     goes on; after a 429, or a 503
     with ``Retry-After``, every later item is ``NotProbed("rate_limited")``
-    and is not sent. A body still arriving after *body_seconds* is cut there
+    and is not sent. After an answer whose headers cannot be read, which may have been
+    one of those, every later item is ``NotProbed("unreadable_answer")`` and is not
+    sent. A body still arriving after *body_seconds* is cut there
     (``ProbeResponse.cut``); a server that drips its response headers is not
     (:func:`_read_capped`). *on_request* is called with each item and its number,
     from 1, before it is sent.
     """
     session = _harden((session_factory or default_session)())
     outcomes: list[ProbeOutcome] = []
-    stopped = False
+    stopped: NotProbedReason | None = None
     try:
         for number, item in enumerate(plan.items, start=1):
-            if stopped:
-                outcomes.append(NotProbed("rate_limited"))
+            if stopped is not None:
+                outcomes.append(NotProbed(stopped))
                 continue
             if on_request is not None:
                 on_request(number, item)
@@ -459,8 +478,11 @@ def send(
                 error = type(exc).__name__
                 LOG.info("probe_request_failed", endpoint=item.recording.endpoint_key, error=error)
                 outcome = NotProbed("request_failed", error)
+                if _lost_the_status(exc):
+                    stopped = "unreadable_answer"
             outcomes.append(outcome)
-            stopped = _rate_limited(outcome)
+            if _rate_limited(outcome):
+                stopped = "rate_limited"
     finally:
         session.close()
     return outcomes

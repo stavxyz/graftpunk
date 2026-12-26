@@ -102,6 +102,7 @@ NotProbedReason = Literal[
     "jwt",
     "over_limit",
     "rate_limited",
+    "unreadable_answer",
     "request_failed",
 ]
 NOT_PROBED_REASONS: tuple[NotProbedReason, ...] = get_args(NotProbedReason)
@@ -145,8 +146,8 @@ class LoggedInRecording:
     with it is given. *media_type* is as
     ``har.naming.declared_media_type`` spells it, empty when the answer named none, and
     *body* is the recorded response text, None when the recording has none. *host* is
-    the one the request goes to, and *withheld_headers* names the custom headers the
-    recording sent, which the probe does not send."""
+    the one the request goes to, and *withheld_headers* names the custom headers, and
+    ``X-Requested-With``, that the recording sent and the probe does not send."""
 
     endpoint_key: str
     entry_index: int | None

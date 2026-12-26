@@ -710,6 +710,35 @@ def test_a_rate_limit_whose_body_cannot_be_read_stops_the_run(tmp_path, probe_si
     assert [r.path for r in probe_site.received] == [path]
 
 
+@pytest.mark.parametrize(
+    ("path", "error"),
+    [
+        ("/two-lengths", "InvalidHeader"),
+        ("/many-headers", "ConnectionError"),
+        ("/long-header", "ConnectionError"),
+    ],
+)
+def test_an_answer_whose_headers_cannot_be_read_stops_the_run(
+    tmp_path, probe_site, path, error
+) -> None:
+    """Its status is lost, and it may have been a 429."""
+    plan, outcomes = _send_paths(tmp_path, probe_site, path, _NEXT, _NEXT)
+    assert outcomes == [
+        NotProbed("request_failed", error),
+        NotProbed("unreadable_answer"),
+        NotProbed("unreadable_answer"),
+    ]
+    assert [r.path for r in probe_site.received] == [path]
+    entry = classify(outcomes[1], plan.items[1].recording)
+    assert describe(entry) == "logged out: not probed (unreadable_answer)"
+
+
+def test_a_header_the_probe_itself_cannot_send_does_not_stop_the_run(tmp_path, probe_site) -> None:
+    headers = (("User-Agent", "Mozilla/5.0\n probe"),)
+    _, outcomes = _send_paths(tmp_path, probe_site, "/echo", "/echo", headers=headers)
+    assert outcomes == [NotProbed("request_failed", "InvalidHeader")] * 2
+
+
 def test_a_content_type_the_parser_fails_on_reads_as_utf8(tmp_path, probe_site) -> None:
     _, outcomes = _send_paths(tmp_path, probe_site, "/bad-charset", _NEXT)
     assert isinstance(outcomes[0], ProbeResponse) and isinstance(outcomes[1], ProbeResponse)

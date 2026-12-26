@@ -70,6 +70,9 @@ Routes for single-request tests (GET, and POST where a method is kept or changed
     GET  /api/errors       200 JSON, a list of errors and null data
     /members               302 to /signin, which is 302 to itself
     /to-offsite-later      301 to /promo
+    GET  /two-lengths, /many-headers, /long-header
+                           429 whose headers no HTTP client accepts: Content-Length
+                           ``3, 5``, 150 headers, and one of 70,000 bytes
     /to-action             302 to /newsletter/unsubscribe?u=1
     /to-action-later       302 to /to-action
     /to-logout             302 to /logout
@@ -238,6 +241,12 @@ _GET_ROUTES: dict[str, tuple[int, bytes, str, dict[str, str]]] = {
     ),
 }
 
+# The headers of a 429 that the HTTP client refuses, losing its status.
+_REFUSED_HEADERS: dict[str, list[tuple[str, str]]] = {
+    "/two-lengths": [("Content-Length", "3, 5")],
+    "/many-headers": [(f"X-Header-{n}", "1") for n in range(150)],
+    "/long-header": [("X-Long", "a" * 70_000)],
+}
 # Answers that promise more bytes than they send, and then close.
 _SHORT = frozenset({"/short", "/limited-short"})
 
@@ -328,6 +337,14 @@ def _handler(received: list[Received]) -> type[BaseHTTPRequestHandler]:
                 return
             if path == "/api/hangup":
                 self.close_connection = True
+                return
+            if path in _REFUSED_HEADERS:
+                self.send_response(429)
+                for name, value in _REFUSED_HEADERS[path]:
+                    self.send_header(name, value)
+                # The client may close once it has read enough to refuse.
+                with contextlib.suppress(OSError):
+                    self.end_headers()
                 return
             if path in _STREAMS:
                 self._stream(path)
