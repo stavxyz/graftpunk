@@ -4,8 +4,8 @@
 # The lite-install contract, checked against built wheels: each wheel goes into
 # its own clean venv under VENV_ROOT (a temporary directory, removed afterwards,
 # when VENV_ROOT is not given; VENV_ROOT/lite, VENV_ROOT/full,
-# VENV_ROOT/lite-config, VENV_ROOT/store-config, VENV_ROOT/ambient-cwd and
-# VENV_ROOT/echo-port are deleted and recreated on every run); graftpunk-lite
+# VENV_ROOT/lite-config, VENV_ROOT/store-config, VENV_ROOT/ambient-cwd,
+# VENV_ROOT/beside and VENV_ROOT/echo-port are deleted and recreated on every run); graftpunk-lite
 # (no extras) must import, keep a working gp CLI (gp version, gp session list and
 # gp plugins), load a cached session browser-free and name its own extra in a
 # missing-browser error, all without the browser stack, and graftpunk must have
@@ -13,7 +13,9 @@
 # are then used from lite against a local server that echoes the Cookie
 # header: plugin commands, gp http, a cookie write-back, copy_session and
 # login; a pickle of an API session or a plain requests.Session is written back
-# and copied on lite. Run from the repository root (it reads tests/fixtures).
+# and copied on lite. A plugin package that requires graftpunk[browser] is
+# installed beside lite with graftpunk overridden away, and its command runs.
+# Run from the repository root (it reads tests/fixtures).
 # Used by the "Lite install" job in python-quality.yml and by the release build
 # before anything is published, so both check the same things.
 set -euo pipefail
@@ -362,5 +364,50 @@ status=0
 out="$(LOGINHINT_USERNAME=u gp_lite loginhint login)" || status=$?
 [ "$status" = 1 ] || { printf 'login exited %s, expected 1:\n%s\n' "$status" "$out" >&2; exit 1; }
 expect_in "login prints the install hint" "graftpunk-lite[browser]" "$out"
+
+echo "== a plugin package runs beside lite, without graftpunk"
+beside="$root/beside"
+rm -rf "$beside"
+mkdir -p "$beside/plugin/graftpunk_beside"
+cat > "$beside/plugin/pyproject.toml" <<'TOML'
+[project]
+name = "graftpunk-beside"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["graftpunk[browser]>=1.40.0"]
+
+[project.entry-points."graftpunk.plugins"]
+beside = "graftpunk_beside:Beside"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+TOML
+cat > "$beside/plugin/graftpunk_beside/__init__.py" <<PYPLUGIN
+from graftpunk.plugins.cli_plugin import SitePlugin, command
+
+
+class Beside(SitePlugin):
+    site_name = "beside"
+    base_url = "$base"
+    session_name = "shoprec"
+    requires_session = True
+
+    @command(help="Show the Cookie header the server saw")
+    def show(self, ctx):
+        return ctx.session.get(ctx.base_url + "/").json()
+PYPLUGIN
+echo "graftpunk ; sys_platform == 'never'" > "$beside/no-graftpunk.txt"
+uv venv -q --python "$python" "$beside/venv"
+uv pip install -q --python "$beside/venv/bin/python" \
+  --override "$beside/no-graftpunk.txt" "$lite_wheel" "$beside/plugin"
+"$beside/venv/bin/python" -c "$check" absent
+"$beside/venv/bin/python" - <<'PY'
+from importlib.metadata import distributions
+names = {d.metadata["Name"].lower() for d in distributions()}
+assert "graftpunk-lite" in names and "graftpunk" not in names, sorted(names)
+PY
+out="$(in_store "$beside/venv/bin/gp" beside show 2>&1)" || { printf 'gp beside show failed:\n%s\n' "$out" >&2; exit 1; }
+expect_in "a packaged plugin's command beside lite" "sid=stored-sid" "$out"
 
 echo "smoke_install: graftpunk-lite and graftpunk OK"

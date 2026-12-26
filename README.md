@@ -124,7 +124,9 @@ uninstall the one you have first (`pip uninstall graftpunk`, then
 
 Plugins declare `graftpunk[browser]`, so install them where `graftpunk` is
 installed. Installing one where `graftpunk-lite` is installed, with or without
-`[browser]`, pulls `graftpunk` in beside it, the both-installed state to avoid.
+`[browser]`, pulls `graftpunk` in beside it, the both-installed state to avoid,
+unless the installer is told to leave `graftpunk` out: see [Run a plugin on
+graftpunk-lite](https://github.com/stavxyz/graftpunk/blob/main/docs/PLUGIN_DEVELOPMENT.md#run-a-plugin-on-graftpunk-lite).
 graftpunk-lite is for using a saved session without a browser: with
 `load_session_for_api_from_bytes` under Pyodide or Cloudflare Python Workers, and
 through the `gp` commands above.

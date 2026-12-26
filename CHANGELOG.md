@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.47.1] - 2026-12-26
+
+This is a patch release of two fixes to the plugin tools. `gp plugin add-command` adds every `--command` it is given, where it added the last one and dropped the others without a word, and `gp plugin check` no longer counts a test that looks for `GP-FILL` as a marker left to fill in. The guide also says how to run a plugin beside graftpunk-lite, without the browser packages.
+
+### Upgrading
+
+1. **`gp plugin add-command` with several `--command` options adds them all.** A script that passed several and relied on the last one winning now gets every one. When one is refused, none is added. One `--command` works, and prints, as before.
+2. **`gp plugin check` may report fewer findings, never more.** A line in a file under `tests/` whose only `GP-FILL` is the string an `in` or `not in` looks for is no longer a finding.
+3. **A CLI install does not upgrade itself.** Run `uv tool upgrade graftpunk`, `pipx upgrade graftpunk`, or `pip install -U graftpunk`. On graftpunk-lite, use the same commands with `graftpunk-lite`. The `/graftpunk:graft` skill is unchanged (0.1.42).
+
+### Added
+
+- `graftpunk.devtools.scaffold.insert.add_commands` adds several stubs in one write. `add_command` calls it with one.
+- **The guide says how to run a plugin beside graftpunk-lite** (#245), under Run a plugin on graftpunk-lite: a uv override that leaves `graftpunk` out, or `pip install --no-deps`. `scripts/smoke_install.sh` installs a plugin package that way and runs its command, on every pull request that builds the wheels and before each release.
+- The guide says that a site can count `gp observe probe`'s requests against its rate limit or bot protection, and that the effect on a signed-in session was not measured.
+
+### Fixed
+
+- **`gp plugin add-command` dropped every `--command` but the last**, and reported success for that one. The stubs now go in together, in the order given, with one `_graphql` helper and one set of imports.
+- `gp plugin check` reported a test such as `assert "GP-FILL" not in source` as a marker left to fill in.
+
 ## [1.47.0] - 2026-12-26
 
 This is a minor release of one addition. `gp observe probe` takes a recorded run, sends its safe requests to the live site from this machine without the session, and records what each endpoint answers logged out: a 401, a login page, a 200 whose data is empty, or the same answer as before. The digest shows those answers and suggests one endpoint to check, and `gp plugin new` and `gp plugin add-command` write what a dead session gets as a note in a probed endpoint's stub when the answer gives something to act on. The command prints its plan and asks before it sends, and nothing else in graftpunk runs it.
