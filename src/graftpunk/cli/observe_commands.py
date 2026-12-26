@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import fnmatch
+import math
 import shutil
 from pathlib import Path
 from typing import Annotated, NoReturn
@@ -48,7 +49,7 @@ from graftpunk.har.digest import (
     flagged_values_of,
     redacted_names_of,
 )
-from graftpunk.har.logged_out import describe_summary
+from graftpunk.har.logged_out import LOGGED_OUT_FILE, describe_summary
 from graftpunk.har.naming import (
     UNNAMED_CONTENT_TYPE,
     EndpointSpecError,
@@ -769,6 +770,17 @@ def observe_show(
     console.print(Panel(info.strip(), border_style="cyan"))
 
 
+_MAX_PROBE_DELAY = 3600
+
+
+def _check_delay(value: float) -> float:
+    """Refuse a ``--delay`` that ``time.sleep`` would raise on after the first request had
+    already gone out. A callback because ``min`` and ``max`` let ``nan`` through."""
+    if not (math.isfinite(value) and 0 <= value <= _MAX_PROBE_DELAY):
+        raise typer.BadParameter(f"must be between 0 and {_MAX_PROBE_DELAY} seconds")
+    return value
+
+
 @observe_app.command("probe")
 def observe_probe(
     ctx: typer.Context,
@@ -783,7 +795,12 @@ def observe_probe(
     yes: Annotated[bool, typer.Option("--yes", help="Send without asking first")] = False,
     limit: Annotated[int, typer.Option("--limit", min=1, help="Max requests to send")] = 50,
     delay: Annotated[
-        float, typer.Option("--delay", min=0.0, help="Seconds to wait between requests")
+        float,
+        typer.Option(
+            "--delay",
+            callback=_check_delay,
+            help=f"Seconds to wait between requests (0 to {_MAX_PROBE_DELAY})",
+        ),
     ] = 1.0,
     dry_run: Annotated[
         bool, typer.Option("--dry-run", help="Print the plan and send nothing")
@@ -819,9 +836,23 @@ def observe_probe(
     if plan.items and not yes:
         typer.confirm("Send these requests?", default=False, abort=True)
 
-    outcomes = probe_module.send(plan, delay=delay)
+    try:
+        outcomes = probe_module.send(plan, delay=delay)
+    except KeyboardInterrupt:
+        console.print("Interrupted: nothing was written.")
+        raise typer.Exit(130) from None
     entries, facts = probe_module.finish(plan, outcomes)
-    path = probe_module.write_logged_out(run_dir, entries, facts)
+    try:
+        path = probe_module.write_logged_out(run_dir, entries, facts)
+    except OSError as exc:
+        # Named here: the error's own filename may be the writer's temporary file.
+        target = run_dir / LOGGED_OUT_FILE
+        console.print(
+            f"[red]Could not write {escape(str(target))}: {escape(exc.strerror or str(exc))}[/red]",
+            soft_wrap=True,
+            highlight=False,
+        )
+        raise typer.Exit(1) from None
     console.print(f"Written: {escape(str(path))}", soft_wrap=True, highlight=False)
 
     written = digest(DigestSource.from_run_dir(run_dir, session=session_name, run_id=run_dir.name))
@@ -830,7 +861,12 @@ def observe_probe(
     elif written.logged_out_summary is not None:
         lines = describe_summary(written.logged_out_summary)
     else:
-        lines = []
+        console.print(
+            f"[red]The file just written could not be read back: {escape(str(path))}[/red]",
+            soft_wrap=True,
+            highlight=False,
+        )
+        raise typer.Exit(1)
     for line in lines:
         console.print(escape(line), soft_wrap=True, highlight=False)
 

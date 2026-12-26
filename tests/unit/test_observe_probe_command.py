@@ -12,6 +12,8 @@ import typer
 from typer.testing import CliRunner
 
 from graftpunk.cli.observe_commands import observe_app
+from graftpunk.devtools.probe_secrets import plan_for
+from graftpunk.har.probe_select import describe_plan
 from tests.unit.probe_har import (
     DELETE_ITEM,
     JWT,
@@ -19,6 +21,7 @@ from tests.unit.probe_har import (
     ME,
     ORDERS,
     SESSION_VALUE,
+    probe_digest,
     write_probe_run,
 )
 from tests.unit.probe_site import ProbeSite
@@ -58,9 +61,9 @@ def _edit_har(run_dir: Path, edit: Callable[[list[dict]], list[dict]]) -> None:
 def test_dry_run_prints_the_plan_and_sends_nothing(probe_env, probe_site) -> None:
     result = _invoke("--dry-run")
     assert result.exit_code == 0, result.output
-    assert "host: myshop.example" in result.output
     assert "requests: 14, one at a time" in result.output
-    assert "No cookies or credentials are sent." in result.output
+    run_digest, entries = probe_digest(probe_env)
+    assert result.output.splitlines() == describe_plan(plan_for(run_digest, entries))
     assert probe_site.received == []
     assert not (probe_env / "logged-out.json").exists()
 
@@ -180,3 +183,78 @@ def test_a_written_file_the_digest_ignores_prints_why_in_place_of_the_summary(
     assert result.exit_code == 0, result.output
     assert "logged-out.json is ignored" in result.output
     assert "suggested session check" not in result.output
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "1e300", "3601", "-1"])
+def test_a_delay_outside_the_range_is_refused_before_anything_is_sent(
+    probe_env, probe_site, value
+) -> None:
+    # --limit 1: with no refusal there is no second request to sleep before, so
+    # the test fails at once instead of waiting an hour.
+    result = _invoke("--yes", "--limit", "1", "--delay", value)
+    assert result.exit_code == 2, result.output
+    assert "between 0 and 3600" in result.output
+    assert probe_site.received == []
+    assert not (probe_env / "logged-out.json").exists()
+
+
+@pytest.mark.parametrize("value", ["0", "-3"])
+def test_a_limit_below_one_is_refused(probe_env, probe_site, value) -> None:
+    result = _invoke("--yes", "--limit", value)
+    assert result.exit_code == 2, result.output
+    assert probe_site.received == []
+
+
+def test_no_answer_at_the_prompt_sends_nothing(probe_env, probe_site) -> None:
+    result = _invoke("--delay", "0", input="")
+    assert result.exit_code == 1
+    assert probe_site.received == []
+    assert not (probe_env / "logged-out.json").exists()
+
+
+def test_a_recorded_path_holding_markup_is_printed_as_recorded(probe_env, probe_site) -> None:
+    def edit(entries: list[dict]) -> list[dict]:
+        url = entries[ME]["request"]["url"]
+        entries[ME]["request"]["url"] = url.replace("/api/me", "/api/[red]")
+        return entries
+
+    _edit_har(probe_env, edit)
+    result = _invoke("--dry-run")
+    assert result.exit_code == 0, result.output
+    assert "GET /api/[red]" in result.output
+
+
+def test_a_file_that_cannot_be_written_is_a_one_line_refusal(probe_env, probe_site) -> None:
+    path = probe_env / "logged-out.json"
+    path.mkdir()
+    result = _invoke("--yes", "--delay", "0")
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit)
+    assert f"Could not write {path}: " in result.output
+    assert "Written: " not in result.output
+
+
+def test_ctrl_c_while_sending_leaves_the_previous_file(probe_env, probe_site, monkeypatch) -> None:
+    path = probe_env / "logged-out.json"
+    path.write_text("previous")
+
+    def interrupted() -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("graftpunk.observe.probe.default_session", interrupted)
+    result = _invoke("--yes", "--delay", "0")
+    assert result.exit_code == 130, result.output
+    assert "Interrupted: nothing was written." in result.output
+    assert path.read_text() == "previous"
+
+
+def test_a_written_file_that_cannot_be_read_back_is_a_refusal(
+    probe_env, probe_site, monkeypatch
+) -> None:
+    def write_nothing(run_dir: Path, entries: object, facts: object) -> Path:
+        return run_dir / "logged-out.json"
+
+    monkeypatch.setattr("graftpunk.observe.probe.write_logged_out", write_nothing)
+    result = _invoke("--yes", "--delay", "0")
+    assert result.exit_code == 1, result.output
+    assert "could not be read back" in result.output
