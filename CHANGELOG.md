@@ -27,6 +27,7 @@ This is a patch release of three fixes, two to the plugin tools and one to the h
 - **`gp plugin add-command` dropped every `--command` but the last**, and reported success for that one. The stubs now go in together, in the order given, with one `_graphql` helper and one set of imports.
 - **A stub asked for the value of a W3C or Sentry trace header, and a header role replayed it.** A page's monitoring script gives each request its own trace id, so the recorded one names a request that is over. Other vendors' trace headers are still treated as the site's own. `TRACE_HEADERS` in `graftpunk.client_headers` holds the names, for header roles, the digest, and the probe.
 - `gp plugin check` reported a test such as `assert "GP-FILL" not in source` as a marker left to fill in.
+- graftpunk-lite's PyPI page said that `load_session_for_api`, `gp http` with a stored session, and a plugin command that uses one need the browser packages. They have not since 1.45.0. A test now holds the page to the README's sentences.
 
 ## [1.47.0] - 2026-12-26
 
