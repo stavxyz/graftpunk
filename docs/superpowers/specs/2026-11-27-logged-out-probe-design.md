@@ -237,3 +237,4 @@ Writing the plan (`docs/superpowers/plans/2026-11-27-logged-out-probe.md`, Rulin
 63. The prompt says: `No cookies or credential headers are sent.`, `URLs and GraphQL bodies are sent as recorded and may hold account ids.`, and `A redirect within the site is followed.`
 64. With amendments 20, 21, and 49: a row holds one template of every host of the site and is named by one of them, so only the recordings of that host are replayed or compared with. When the fixture recording is another host's, a row without a baseline is replayed from its own host's first recording.
 65. The recordings of a row are judged in order only until one passes with a `User-Agent`.
+66. With amendment 57: in a GraphQL body, a variable or argument named exactly `key` or `code` is not a credential name (`metafield(key: "color")`, `country(code: "US")`). Every other rule still applies to the request, and a URL is judged as before, the GraphQL in it and a URL inside a body's string included.

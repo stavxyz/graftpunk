@@ -501,6 +501,39 @@ def test_a_safe_recording_without_a_user_agent_gives_way_to_one_that_has_it(
         plan_for(*_own_run(tmp_path / "none", bare("?v=1"), bare("?v=2")))
 
 
+@pytest.mark.parametrize(
+    ("query", "variables", "reason"),
+    [
+        ('{ shop { metafield(namespace: "x", key: "color") { value } } }', {}, None),
+        ('query Q { country(code: "US") { name } }', {}, None),
+        (
+            "query Q($key: String, $code: Int) { a(key: $key, code: $code) }",
+            {"key": "x", "code": 1},
+            None,
+        ),
+        ("query Q($f: F) { a(f: $f) }", {"f": {"filters": [{"key": "size"}]}}, None),
+        ("query Q($k: String) { a(apiKey: $k) }", {"k": "x"}, "secret_value"),
+        ('query Q { a(key: "x") }', {"token": "x"}, "secret_value"),
+        ("query Q($key: String) { a(key: $key) }", {"key": SESSION_VALUE}, "secret_value"),
+        (f'{{ a(code: "{JWT}") }}', {}, "jwt"),
+        # A URL in a string is judged as a URL.
+        ("query Q($u: String) { a(url: $u) }", {"u": "/cb?code=abc"}, "secret_value"),
+    ],
+)
+def test_a_graphql_key_or_code_is_no_credential_name(
+    tmp_path: Path, query: str, variables: dict, reason: str | None
+) -> None:
+    body = {"query": query, "variables": variables}
+    d, har = _own_run(tmp_path, _get(f"{_SITE}/graphql", body=body, method="POST"))
+    plan = select(d, har, {SESSION_VALUE})
+    assert [s.reason for s in plan.skipped] == ([reason] if reason else [])
+
+
+def test_a_key_in_graphql_in_a_url_is_still_a_credential_name(run: Run) -> None:
+    document = quote('{ a(key: "x") }')
+    assert _reason_for(run, f"/graphql?query={document}") == "secret_value"
+
+
 def test_an_unreadable_run_raises_before_any_plan(tmp_path: Path) -> None:
     run_dir = write_probe_run(tmp_path)
 
