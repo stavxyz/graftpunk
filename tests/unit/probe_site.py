@@ -36,13 +36,24 @@ Routes for single-request tests (GET, and POST where a method is kept or changed
     GET  /base64           200 HTML declaring ``charset=base64``
     GET  /busy             503, ``Retry-After: 5``
     GET  /down             503, no ``Retry-After``
+    /empty-label           302 to https://a..myshop.example/x (no host can be looked up)
+    /long-label            302 to a host whose first label is 64 characters
+    /port-zero, /port-high 302 to https://myshop.example:0/x and :99999/x
+    /port-zero-offsite     302 to https://elsewhere.example:0/x
+    /unicode-host          302 to https://b\u00fccher.myshop.example/x, as raw UTF-8
+    GET  /at-the-cap       200 text of exactly 256 KiB
+    GET  /gzip, /gzip-big  200 text, gzipped: ``hello``, and 300 KiB in a small body
+    GET  /events           200 event stream, an event each 50 ms for up to 5 seconds
+    GET  /stall            200 event stream, one event and then nothing for up to 5 seconds
     GET  /big-offsite      302 to https://elsewhere.example/landing, a 3 MiB body
 """
 
 from __future__ import annotations
 
 import contextlib
+import gzip
 import threading
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -71,6 +82,8 @@ PROXY_VARIABLES = (
 )
 BIG_BODY_BYTES = 300 * 1024
 OFFSITE_BODY_BYTES = 3 * 1024 * 1024
+CAP_BODY_BYTES = 256 * 1024
+_STREAM_SECONDS = 5.0
 
 _JSON = "application/json"
 _HTML = "text/html; charset=utf-8"
@@ -117,6 +130,14 @@ _GET_ROUTES: dict[str, tuple[int, bytes, str, dict[str, str]]] = {
     "/loop": (302, b"", _HTML, {"Location": "/loop"}),
     "/ok-bad-location": (200, b"ok", "text/plain", {"Location": "http://[::1/x"}),
     "/base64": (200, "<html><body>café</body></html>".encode(), "text/html; charset=base64", {}),
+    "/gzip": (200, gzip.compress(b"hello"), "text/plain", {"Content-Encoding": "gzip"}),
+    "/gzip-big": (
+        200,
+        gzip.compress(b"x" * BIG_BODY_BYTES),
+        "text/plain",
+        {"Content-Encoding": "gzip"},
+    ),
+    "/at-the-cap": (200, b"x" * CAP_BODY_BYTES, "text/plain", {}),
     "/busy": (503, b'{"error": "busy"}', _JSON, {"Retry-After": "5"}),
     "/down": (503, b'{"error": "down"}', _JSON, {}),
     "/big-offsite": (
@@ -136,6 +157,13 @@ _REDIRECTS: dict[str, tuple[int, str]] = {
     "/permanent": (308, "/echo"),
     "/backslash": (302, "https://elsewhere.example\\@myshop.example/x"),
     "/bad-ipv6": (302, "http://[::1/x"),
+    "/empty-label": (302, "https://a..myshop.example/x"),
+    "/long-label": (302, f"https://{'a' * 64}.myshop.example/x"),
+    "/port-zero": (302, "https://myshop.example:0/x"),
+    "/port-high": (302, "https://myshop.example:99999/x"),
+    "/port-zero-offsite": (302, "https://elsewhere.example:0/x"),
+    # send_header writes latin-1, so this puts the UTF-8 bytes on the wire.
+    "/unicode-host": (302, "https://b\u00fccher.myshop.example/x".encode().decode("latin-1")),
     "/mailto": (302, "mailto:help@myshop.example"),
     "/userinfo-redirect": (302, "https://user:pw@myshop.example/x"),
     **{f"/hop{n}": (302, f"/hop{n + 1}") for n in range(1, 6)},
@@ -164,6 +192,18 @@ def _handler(received: list[Received]) -> type[BaseHTTPRequestHandler]:
             with contextlib.suppress(OSError):
                 self.wfile.write(body)
 
+        def _stream(self, *, pause: float) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            until = time.monotonic() + _STREAM_SECONDS
+            # The write fails once the client has closed.
+            with contextlib.suppress(OSError):
+                while time.monotonic() < until:
+                    self.wfile.write(b"data: tick\n\n")
+                    self.wfile.flush()
+                    time.sleep(pause)
+
         def _shared(self, path: str) -> bool:
             """Answer a route that GET and POST share; False when *path* is none."""
             if path in _REDIRECTS:
@@ -182,6 +222,9 @@ def _handler(received: list[Received]) -> type[BaseHTTPRequestHandler]:
                 return
             if path == "/api/hangup":
                 self.close_connection = True
+                return
+            if path in ("/events", "/stall"):
+                self._stream(pause=0.05 if path == "/events" else _STREAM_SECONDS)
                 return
             if path == "/api/big":
                 self._send(200, _big_body(), _JSON)

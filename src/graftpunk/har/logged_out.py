@@ -130,7 +130,9 @@ class ProbeResponse:
     *media_type* is normalised (``normalize_media_type``). *offsite_host* is set
     when the chain's next hop was refused and not requested: it is off scope, a
     host the two URL parsers read differently, or a URL carrying userinfo (in
-    which case it names the in-scope host)."""
+    which case it names the in-scope host). *cut* is True when the probe stopped
+    reading the body before its end, at its size cap or its deadline, so *text*
+    and *body_length* are what arrived."""
 
     first_status: int
     first_location: str
@@ -143,6 +145,7 @@ class ProbeResponse:
     retry_after: bool = False
     headers_sent: tuple[str, ...] = ()
     proxy_used: bool = False
+    cut: bool = False
 
 
 @dataclass(frozen=True)

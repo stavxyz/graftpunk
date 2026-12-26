@@ -20,10 +20,11 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from email.message import Message
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 from urllib.parse import urljoin, urlsplit
 
 import requests
+from urllib3.exceptions import HTTPError, ReadTimeoutError
 
 from graftpunk.har.logged_out import (
     LOGGED_OUT_FILE,
@@ -38,12 +39,20 @@ from graftpunk.har.logged_out import (
     to_json,
 )
 from graftpunk.har.naming import normalize_media_type
-from graftpunk.har.paths import authority_problem, normal_host, sent_host
+from graftpunk.har.paths import (
+    authority_problem,
+    host_in_scope,
+    idna_host,
+    normal_host,
+    scope_host,
+    sent_host,
+)
 from graftpunk.har.probe_select import ProbeItem, ProbePlan
 from graftpunk.observe.storage import write_private_file
 
 __all__ = [
     "ACCEPT_ENCODING",
+    "BODY_SECONDS",
     "MAX_BODY_BYTES",
     "MAX_REDIRECTS",
     "TIMEOUT_SECONDS",
@@ -57,11 +66,21 @@ __all__ = [
 ACCEPT_ENCODING: Final = "gzip, deflate, br"
 MAX_REDIRECTS: Final = 5
 TIMEOUT_SECONDS: Final = 10
+BODY_SECONDS: Final = 10
 MAX_BODY_BYTES: Final = 256 * 1024
 
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _HTTP_SCHEMES = frozenset({"http", "https"})
 _CHUNK_BYTES = 16 * 1024
+# What one request can fail with. requests lets some urllib3 errors through (a
+# redirect to a host whose label is empty or too long) and the ValueError of a
+# header that latin-1 cannot hold; its own RequestException is an OSError.
+_REQUEST_ERRORS = (
+    requests.RequestException,
+    HTTPError,
+    ValueError,
+    OSError,
+)
 
 
 def default_session() -> requests.Session:
@@ -111,13 +130,52 @@ def _decode(raw: bytes, content_type: str) -> str:
         return raw.decode("utf-8", errors="replace")
 
 
-def _read_capped(response: requests.Response) -> bytes:
+def _read_some(raw: Any, amount: int) -> bytes:
+    """At most *amount* decoded bytes, returning as soon as some have arrived."""
+    if hasattr(raw, "read1"):
+        return raw.read1(amount, decode_content=True)
+    # urllib3 before 2.2 has no read1, and a larger read waits until it is full.
+    return raw.read(1, decode_content=True)
+
+
+def _read_capped(response: requests.Response, seconds: float) -> tuple[bytes, bool]:
+    """The body up to ``MAX_BODY_BYTES`` or *seconds* of reading, and whether it
+    was cut there. The deadline is checked between reads, so the last read can
+    run past it by the socket timeout."""
+    raw: Any = response.raw  # a urllib3 HTTPResponse, which requests leaves untyped
+    deadline = time.monotonic() + seconds
     body = bytearray()
-    for chunk in response.iter_content(_CHUNK_BYTES):
+    while len(body) < MAX_BODY_BYTES:
+        if time.monotonic() >= deadline:
+            return bytes(body), True
+        try:
+            chunk = _read_some(raw, min(_CHUNK_BYTES, MAX_BODY_BYTES - len(body)))
+        except ReadTimeoutError:
+            # A stream that went quiet: what arrived is the answer.
+            return bytes(body), True
+        if not chunk:
+            return bytes(body), False
         body += chunk
-        if len(body) >= MAX_BODY_BYTES:
-            break
-    return bytes(body[:MAX_BODY_BYTES])
+    # At the cap: a body whose declared length has all been read may still have
+    # decoded bytes waiting, and reading those does not wait on the network.
+    return bytes(body), raw.length_remaining != 0 or bool(_read_some(raw, 1))
+
+
+def _location(response: requests.Response) -> str:
+    """The ``Location`` header, with raw UTF-8 bytes read as UTF-8, as requests
+    reads them (http.client decodes every header as latin-1)."""
+    location = response.headers.get("Location", "")
+    try:
+        return location.encode("latin-1").decode("utf-8")
+    except UnicodeError:
+        return location
+
+
+def _port_is_usable(url: str) -> bool:
+    try:
+        return urlsplit(url).port != 0
+    except ValueError:
+        return False
 
 
 def _sendable(target: str, plan: ProbePlan) -> tuple[str, str, NotProbedReason | None]:
@@ -132,7 +190,8 @@ def _sendable(target: str, plan: ProbePlan) -> tuple[str, str, NotProbedReason |
     would send as ``Authorization``.
 
     Raises:
-        ValueError: *target* cannot be read as a URL.
+        ValueError: *target* cannot be read as a URL, or it names the site's own
+            host with a port nothing can listen on (0, or over 65535).
         requests.RequestException: requests cannot prepare it.
     """
     parts = urlsplit(target)
@@ -140,11 +199,15 @@ def _sendable(target: str, plan: ProbePlan) -> tuple[str, str, NotProbedReason |
     split_host = normal_host(scheme, parts.netloc)
     if scheme not in _HTTP_SCHEMES:
         return target, split_host or scheme or target, "off_scope_host"
+    if not _port_is_usable(target) and host_in_scope(
+        scope_host(split_host), scope_host(plan.scope_root)
+    ):
+        raise ValueError("unusable port")
     problem = authority_problem(target)
     prepared = requests.Request("GET", target).prepare().url or ""
     # Judged again on the prepared URL, the one that is sent.
     host = sent_host(prepared)
-    if problem == "host_mismatch" or host != split_host or not plan.in_scope(host):
+    if problem == "host_mismatch" or host != idna_host(split_host) or not plan.in_scope(host):
         return prepared, host or split_host or scheme, "off_scope_host"
     if problem == "userinfo":
         return prepared, host, "secret_value"
@@ -159,14 +222,17 @@ def _fetch(
     delay: float,
     sleep: Callable[[float], None],
     first: bool,
+    body_seconds: float,
 ) -> ProbeOutcome:
     """One item: the request and its in-scope redirects, the capped body, and
     the header names and proxy use of every hop. Every request but the run's
-    *first* waits *delay* seconds, redirect hops included."""
-    try:
-        url, _, refused = _sendable(item.url, plan)
-    except (ValueError, requests.RequestException):
-        return NotProbed("request_failed")
+    *first* waits *delay* seconds, redirect hops included.
+
+    Raises:
+        ValueError, OSError, HTTPError: The request, or a
+            redirect of it, could not be made or read (``_REQUEST_ERRORS``).
+    """
+    url, _, refused = _sendable(item.url, plan)
     if refused is not None:
         return NotProbed(refused)
     method = item.recording.method
@@ -177,52 +243,49 @@ def _fetch(
     # (status, absolute Location or "") of each hop received
     hops: list[tuple[int, str]] = []
     offsite_host = ""
-    try:
-        while True:
-            if hops or not first:
-                sleep(delay)
-            proxies = requests.utils.get_environ_proxies(url)
-            proxy_used = proxy_used or requests.utils.select_proxy(url, proxies) is not None
-            response = session.request(
-                method,
-                url,
-                headers=headers,
-                data=body,
-                proxies=proxies,
-                verify=_verify(),
-                timeout=TIMEOUT_SECONDS,
-                allow_redirects=False,
-                stream=True,
-            )
-            for name in list(response.request.headers):
-                names.setdefault(name.lower(), name)
-            status = response.status_code
-            location = response.headers.get("Location", "")
-            # hops counts the responses before this one, so at MAX_REDIRECTS this
-            # is request MAX_REDIRECTS + 1: the chain ends here, Location unread.
-            if status not in _REDIRECT_STATUSES or not location or len(hops) >= MAX_REDIRECTS:
-                hops.append((status, ""))
-                break
-            try:
-                target, refused_host, refused = _sendable(urljoin(url, location), plan)
-            except (ValueError, requests.RequestException):
-                response.close()
-                return NotProbed("request_failed")
-            hops.append((status, target))
-            if refused is not None:
-                offsite_host = refused_host
-                break
-            response.close()
-            if status == 303 or (status in (301, 302) and method == "POST"):
-                method, body = "GET", None
-                headers.pop("Content-Type", None)
-            url = target
+    while True:
+        if hops or not first:
+            sleep(delay)
+        proxies = requests.utils.get_environ_proxies(url)
+        proxy_used = proxy_used or requests.utils.select_proxy(url, proxies) is not None
+        response = session.request(
+            method,
+            url,
+            headers=headers,
+            data=body,
+            proxies=proxies,
+            verify=_verify(),
+            timeout=TIMEOUT_SECONDS,
+            allow_redirects=False,
+            stream=True,
+        )
+        for name in list(response.request.headers):
+            names.setdefault(name.lower(), name)
+        status = response.status_code
+        location = _location(response)
+        # hops counts the responses before this one, so at MAX_REDIRECTS this
+        # is request MAX_REDIRECTS + 1: the chain ends here, Location unread.
+        if status not in _REDIRECT_STATUSES or not location or len(hops) >= MAX_REDIRECTS:
+            hops.append((status, ""))
+            break
         try:
-            raw = _read_capped(response)
-        finally:
+            target, refused_host, refused = _sendable(urljoin(url, location), plan)
+        except _REQUEST_ERRORS:
             response.close()
-    except requests.RequestException:
-        return NotProbed("request_failed")
+            raise
+        hops.append((status, target))
+        if refused is not None:
+            offsite_host = refused_host
+            break
+        response.close()
+        if status == 303 or (status in (301, 302) and method == "POST"):
+            method, body = "GET", None
+            headers.pop("Content-Type", None)
+        url = target
+    try:
+        raw, cut = _read_capped(response, body_seconds)
+    finally:
+        response.close()
     content_type = response.headers.get("Content-Type", "")
     first_status, first_location = hops[0]
     return ProbeResponse(
@@ -237,6 +300,7 @@ def _fetch(
         retry_after="Retry-After" in response.headers,
         headers_sent=tuple(names.values()),
         proxy_used=proxy_used,
+        cut=cut,
     )
 
 
@@ -252,23 +316,40 @@ def send(
     session_factory: Callable[[], requests.Session] | None = None,
     delay: float = 1.0,
     sleep: Callable[[float], None] = time.sleep,
+    body_seconds: float = BODY_SECONDS,
+    on_request: Callable[[int, ProbeItem], None] | None = None,
 ) -> list[ProbeOutcome]:
     """Send *plan*'s items in order, one at a time, *delay* seconds apart.
 
     Returns one outcome per item, in order. A request that fails is
     ``NotProbed("request_failed")`` and the run goes on; after a 429, or a 503
     with ``Retry-After``, every later item is ``NotProbed("rate_limited")``
-    and is not sent.
+    and is not sent. A body still arriving after *body_seconds* is cut there
+    (``ProbeResponse.cut``). *on_request* is called with each item and its number,
+    from 1, before it is sent.
     """
     session = _harden((session_factory or default_session)())
     outcomes: list[ProbeOutcome] = []
     stopped = False
     try:
-        for item in plan.items:
+        for number, item in enumerate(plan.items, start=1):
             if stopped:
                 outcomes.append(NotProbed("rate_limited"))
                 continue
-            outcome = _fetch(session, plan, item, delay=delay, sleep=sleep, first=not outcomes)
+            if on_request is not None:
+                on_request(number, item)
+            try:
+                outcome = _fetch(
+                    session,
+                    plan,
+                    item,
+                    delay=delay,
+                    sleep=sleep,
+                    first=not outcomes,
+                    body_seconds=body_seconds,
+                )
+            except _REQUEST_ERRORS:
+                outcome = NotProbed("request_failed")
             outcomes.append(outcome)
             stopped = _rate_limited(outcome)
     finally:

@@ -50,6 +50,7 @@ __all__ = [
     "family_param_name",
     "holds_an_id",
     "host_in_scope",
+    "idna_host",
     "ip_literal",
     "is_auth_path",
     "is_logout_path",
@@ -96,7 +97,7 @@ def sent_host(url: str) -> str:
     return normal_host(parsed.scheme or "", netloc)
 
 
-def _idna_host(host: str) -> str:
+def idna_host(host: str) -> str:
     """*host* (a port allowed) in the ASCII form urllib3 connects to, by the call
     urllib3 makes, or *host* itself when it is ASCII already or has no such form."""
     if host.isascii():
@@ -124,7 +125,7 @@ def authority_problem(url: str) -> Literal["host_mismatch", "userinfo"] | None:
         parts = urlsplit(url)
     except ValueError:
         return "host_mismatch"
-    if _idna_host(normal_host(parts.scheme, parts.netloc)) != sent_host(url):
+    if idna_host(normal_host(parts.scheme, parts.netloc)) != sent_host(url):
         return "host_mismatch"
     if "@" in parts.netloc:
         return "userinfo"
@@ -1486,5 +1487,5 @@ def host_in_scope(host: str, scope_root: str) -> bool:
         return False
     if ip_literal(scope_root) or ip_literal(host):
         return host == scope_root
-    name, root_name = scope_host(_idna_host(host)), scope_host(_idna_host(scope_root))
+    name, root_name = scope_host(idna_host(host)), scope_host(idna_host(scope_root))
     return name == root_name or name.endswith(f".{root_name}")

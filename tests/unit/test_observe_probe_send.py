@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import time
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 import requests
+import urllib3
+from requests.adapters import HTTPAdapter
 
 import graftpunk.exceptions
 from graftpunk.devtools.probe_secrets import plan_for, secret_values
@@ -271,12 +274,17 @@ def _send_paths(
     delay: float = 0,
     sleep: Callable[[float], None] | None = None,
     session_factory: Callable[[], requests.Session] | None = None,
+    headers: tuple[tuple[str, str], ...] | None = None,
+    body_seconds: float = 10,
+    on_request: Callable[[int, ProbeItem], None] | None = None,
 ) -> tuple[ProbePlan, list[ProbeOutcome]]:
     """Send one item per path of the local site, each carrying ME's headers."""
     d, entries = probe_digest(write_probe_run(tmp_path))
     me = select(d, entries, set(), limit=1).items[0]
     recording = dataclasses.replace(me.recording, method=method)
-    headers = me.headers + ((("Content-Type", "application/json"),) if body is not None else ())
+    headers = (headers or me.headers) + (
+        (("Content-Type", "application/json"),) if body is not None else ()
+    )
     items = tuple(
         ProbeItem(recording=recording, url=_site_url(p), headers=headers, body=body) for p in paths
     )
@@ -288,6 +296,8 @@ def _send_paths(
         session_factory=session_factory or probe_site.session,
         delay=delay,
         sleep=sleep or (lambda _: None),
+        body_seconds=body_seconds,
+        on_request=on_request,
     )
     return plan, outcomes
 
@@ -461,3 +471,132 @@ def test_the_last_hop_ends_the_chain_without_reading_its_location(tmp_path, prob
     assert [r.path for r in probe_site.received] == [f"/hop{n}" for n in range(1, 7)]
     assert isinstance(outcome, ProbeResponse) and outcome.final_status == 302
     assert outcome.first_location == "https://myshop.example/hop2"
+
+
+_NEXT = "/echo"
+
+
+def _failed_and_went_on(outcomes: list[ProbeOutcome]) -> bool:
+    return (
+        outcomes[0] == NotProbed("request_failed")
+        and isinstance(outcomes[1], ProbeResponse)
+        and outcomes[1].final_status == 200
+    )
+
+
+@pytest.mark.parametrize("path", ["/empty-label", "/long-label"])
+def test_a_redirect_to_a_host_no_lookup_accepts_fails_that_request_only(
+    tmp_path, probe_site, path
+) -> None:
+    def session() -> requests.Session:
+        # A transport for these two hosts only: urllib3 refuses their labels
+        # before it looks a name up, so nothing leaves the machine.
+        session = probe_site.session()
+        session.mount("https://a", HTTPAdapter())
+        return session
+
+    _, outcomes = _send_paths(tmp_path, probe_site, path, _NEXT, session_factory=session)
+    assert _failed_and_went_on(outcomes)
+
+
+def test_a_header_that_cannot_be_encoded_fails_that_request_only(tmp_path, probe_site) -> None:
+    headers = (("User-Agent", "Mozilla/5.0 \u2013 probe"),)
+    _, outcomes = _send_paths(tmp_path, probe_site, "/echo", "/echo", headers=headers)
+    assert outcomes == [NotProbed("request_failed")] * 2
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        requests.ConnectionError("down"),
+        urllib3.exceptions.LocationParseError("a..b"),
+        urllib3.exceptions.ProtocolError("broken"),
+        ValueError("bad value"),
+        OSError("no route"),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+def test_an_error_from_the_transport_fails_that_request_only(tmp_path, probe_site, error) -> None:
+    class _Raise(HTTPAdapter):
+        def send(self, *args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+            raise error
+
+    def session() -> requests.Session:
+        session = probe_site.session()
+        session.mount("https://myshop.example/fails", _Raise())
+        return session
+
+    _, outcomes = _send_paths(tmp_path, probe_site, "/fails", _NEXT, session_factory=session)
+    assert _failed_and_went_on(outcomes)
+
+
+def test_the_refusing_adapters_error_is_not_swallowed(tmp_path, probe_site) -> None:
+    with pytest.raises(AssertionError, match="left the machine: https://api.myshop.example/x"):
+        _send_paths(tmp_path, probe_site, "https://api.myshop.example/x")
+
+
+@pytest.mark.parametrize("path", ["/port-zero", "/port-high"])
+def test_a_redirect_to_an_unusable_port_of_the_site_is_a_failed_request(
+    tmp_path, probe_site, path
+) -> None:
+    _, outcomes = _send_paths(tmp_path, probe_site, path, _NEXT)
+    assert _failed_and_went_on(outcomes)
+    assert [r.path for r in probe_site.received] == [path, _NEXT]
+
+
+def test_an_unusable_port_of_another_host_is_still_off_site(tmp_path, probe_site) -> None:
+    _, (outcome,) = _send_paths(tmp_path, probe_site, "/port-zero-offsite")
+    assert isinstance(outcome, ProbeResponse)
+    assert outcome.offsite_host.startswith("elsewhere.example")
+
+
+@pytest.mark.parametrize("path", ["/unicode-host", "https://b\u00fccher.myshop.example/x"])
+def test_a_unicode_host_of_the_site_is_requested_in_its_idna_form(
+    tmp_path, probe_site, path
+) -> None:
+    # The refusing adapter names the URL it was handed: the host was in scope.
+    with pytest.raises(AssertionError, match=r"https://xn--bcher-kva\.myshop\.example/x"):
+        _send_paths(tmp_path, probe_site, path)
+
+
+def test_an_endless_answer_is_cut_at_the_deadline(tmp_path, probe_site) -> None:
+    started = time.monotonic()
+    _, outcomes = _send_paths(tmp_path, probe_site, "/events", _NEXT, body_seconds=0.4)
+    assert time.monotonic() - started < 3
+    assert isinstance(outcomes[0], ProbeResponse) and isinstance(outcomes[1], ProbeResponse)
+    assert outcomes[0].cut and outcomes[0].text.startswith("data: tick\n\n")
+    assert outcomes[0].body_length == len(outcomes[0].text)
+    assert (outcomes[1].text, outcomes[1].cut) == ('{"ok": true}', False)
+
+
+def test_an_answer_that_goes_quiet_keeps_what_arrived(tmp_path, probe_site, monkeypatch) -> None:
+    monkeypatch.setattr("graftpunk.observe.probe.TIMEOUT_SECONDS", 0.3)
+    _, (outcome,) = _send_paths(tmp_path, probe_site, "/stall")
+    assert isinstance(outcome, ProbeResponse)
+    assert (outcome.text, outcome.cut) == ("data: tick\n\n", True)
+
+
+@pytest.mark.parametrize(
+    ("path", "cut"), [("/api/big", True), ("/gzip-big", True), ("/at-the-cap", False)]
+)
+def test_a_body_is_cut_only_when_there_was_more(tmp_path, probe_site, path, cut) -> None:
+    _, (outcome,) = _send_paths(tmp_path, probe_site, path)
+    assert isinstance(outcome, ProbeResponse)
+    assert (outcome.body_length, outcome.cut) == (MAX_BODY_BYTES, cut)
+
+
+def test_a_compressed_body_is_decoded_as_it_is_read(tmp_path, probe_site) -> None:
+    _, (outcome,) = _send_paths(tmp_path, probe_site, "/gzip")
+    assert isinstance(outcome, ProbeResponse)
+    assert (outcome.text, outcome.cut) == ("hello", False)
+
+
+def test_each_item_is_announced_before_it_is_sent(tmp_path, probe_site) -> None:
+    seen: list[tuple[int, str, int]] = []
+
+    def announce(number: int, item: ProbeItem) -> None:
+        seen.append((number, item.url, len(probe_site.received)))
+
+    _send_paths(tmp_path, probe_site, "/account", "/busy", "/echo", on_request=announce)
+    # /account takes two requests, and /busy stops the run before /echo.
+    assert seen == [(1, _site_url("/account"), 0), (2, _site_url("/busy"), 2)]
