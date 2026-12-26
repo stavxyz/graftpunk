@@ -111,14 +111,19 @@ class Location:
 
 @dataclass(frozen=True)
 class LoggedInRecording:
-    """What the logged-in recording of one endpoint holds. *media_type* is
-    normalised as ``har.naming.normalize_media_type`` spells it, and *body* is
-    the recorded response text, None when the recording has none."""
+    """What the logged-in recording of one endpoint, its baseline, holds.
+    *entry_index* identifies the endpoint (its row's fixture recording), and need
+    not be the baseline's own. *status* is the baseline's, a 2xx, and None when the
+    run holds no logged-in answer: the rest is then empty and no class that compares
+    with it is given. *media_type* is normalised as
+    ``har.naming.normalize_media_type`` spells it, and *body* is the recorded
+    response text, None when the recording has none."""
 
     endpoint_key: str
     entry_index: int | None
     method: str
     graphql: bool
+    status: int | None
     media_type: str
     body: str | None
     body_size: int
@@ -169,6 +174,8 @@ class LoggedOutEntry:
     method: str
     graphql: bool
     recorded_size: int
+    recorded_status: int | None = None
+    recorded_media_type: str = ""
     probe_class: ProbeClass | None = None
     login_signal: LoginSignal | None = None
     not_probed: NotProbedReason | None = None
@@ -327,7 +334,11 @@ def _classify_response(
     if is_json:
         probe_class, emptied = _json_class(response.text, recorded)
         return probe_class, None, emptied
-    if response.media_type in _HTML_MEDIA_TYPES and recorded.media_type not in _HTML_MEDIA_TYPES:
+    if (
+        response.media_type in _HTML_MEDIA_TYPES
+        and recorded.status is not None
+        and recorded.media_type not in _HTML_MEDIA_TYPES
+    ):
         return "html_for_non_html", None, []
     return "other", None, []
 
@@ -341,6 +352,8 @@ def classify(response: ProbeOutcome, recorded: LoggedInRecording) -> LoggedOutEn
             recorded.method,
             recorded.graphql,
             recorded.body_size,
+            recorded.status,
+            recorded.media_type,
             not_probed=response.reason,
         )
     probe_class, login_signal, emptied = _classify_response(response, recorded)
@@ -350,6 +363,8 @@ def classify(response: ProbeOutcome, recorded: LoggedInRecording) -> LoggedOutEn
         recorded.method,
         recorded.graphql,
         recorded.body_size,
+        recorded.status,
+        recorded.media_type,
         probe_class=probe_class,
         login_signal=login_signal,
         first_status=response.first_status,
@@ -612,6 +627,8 @@ def _entry_json(entry: LoggedOutEntry) -> dict[str, Any]:
         "method": entry.method,
         "graphql": entry.graphql,
         "recorded_size": entry.recorded_size,
+        "recorded_status": entry.recorded_status,
+        "recorded_media_type": entry.recorded_media_type,
         "class": entry.probe_class,
         "login_signal": entry.login_signal,
         "not_probed": entry.not_probed,
@@ -697,6 +714,8 @@ def _parse_entry(value: object) -> LoggedOutEntry:
         _text(value["method"]),
         _flag(value["graphql"]),
         _number(value["recorded_size"]),
+        _maybe_number(value["recorded_status"]),
+        _text(value["recorded_media_type"]),
         probe_class=_maybe_member(value["class"], PROBE_CLASSES),
         login_signal=_maybe_member(value["login_signal"], get_args(LoginSignal)),
         not_probed=_maybe_member(value["not_probed"], NOT_PROBED_REASONS),

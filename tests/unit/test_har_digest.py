@@ -1681,6 +1681,16 @@ class TestTheFixtureRecordingIsOneOwner:
         assert endpoint.fixture_written is False
         assert endpoint.fixture_entry_index is None
 
+    def test_a_collapsed_row_lists_every_recording_in_recording_order(self, tmp_path: Path) -> None:
+        slugs = [f"lamp-{n}-oak" for n in range(20)]
+        order = [*slugs, *reversed(slugs)]
+        entries = [_entry("GET", f"https://api.myshop.example.com/products/{s}") for s in order]
+        entries.insert(1, _entry("GET", "https://api.myshop.example.com/solo"))
+        result = digest(DigestSource.from_har(_write_har(tmp_path, entries)))
+        rows = {e.template: e.recording_indices for e in result.endpoints}
+        assert rows.pop("/solo") == (1,)
+        assert list(rows.values()) == [(0, *range(2, len(entries)))]
+
 
 class TestEveryEndpointPresent:
     def test_low_and_high_count_endpoints_both_appear(self, tmp_path: Path) -> None:

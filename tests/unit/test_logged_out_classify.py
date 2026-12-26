@@ -32,6 +32,7 @@ def _rec(**kw: Any) -> LoggedInRecording:
         "entry_index": 0,
         "method": "GET",
         "graphql": False,
+        "status": 200,
         "media_type": "application/json",
         "body": '{"id": "u1"}',
         "body_size": 12,
@@ -394,3 +395,28 @@ def test_an_emptied_path_with_a_dotted_key_is_counted_not_stored() -> None:
     assert entry.probe_class == "empty_data"
     assert entry.emptied_paths == ("data.viewer",)
     assert entry.emptied_count == 2
+
+
+_NO_BASELINE = {"status": None, "media_type": "", "body": None, "body_size": 0}
+
+
+@pytest.mark.parametrize(
+    ("answer", "with_baseline"),
+    [
+        ({"text": '{"id": "u2"}'}, "same_as_logged_in"),
+        ({"text": "{}"}, "empty_data"),
+        ({"media_type": "text/html", "text": "<p>Print</p>"}, "html_for_non_html"),
+    ],
+)
+def test_nothing_is_claimed_against_a_baseline_the_run_lacks(
+    answer: dict[str, Any], with_baseline: str
+) -> None:
+    assert classify(_resp(**answer), _rec()).probe_class == with_baseline
+    assert classify(_resp(**answer), _rec(**_NO_BASELINE)).probe_class == "other"
+
+
+def test_the_entry_keeps_the_baselines_status_and_media_type() -> None:
+    entry = classify(_resp(), _rec(status=206, media_type="application/json"))
+    assert (entry.recorded_status, entry.recorded_media_type) == (206, "application/json")
+    bare = classify(_resp(), _rec(**_NO_BASELINE))
+    assert (bare.recorded_status, bare.recorded_media_type, bare.recorded_size) == (None, "", 0)

@@ -442,6 +442,10 @@ class Endpoint:
     # never made (an out-of-scope or a static entry sharing the same method and
     # template). None when fixture_written is False.
     fixture_entry_index: int | None = field(default=None, metadata={INTERNAL: True})
+    # The position of every recording of the row in the run's HAR entries, ascending,
+    # less the batches (a batch answers several operations at once): what the
+    # logged-out probe picks its logged-in baseline from. Internal.
+    recording_indices: tuple[int, ...] = field(default=(), metadata={INTERNAL: True})
     # The literal templates this endpoint stands for when it is a family row
     # (_family_endpoints): two or more recorded paths that differ only in one
     # letters-only segment, which this template holds as the placeholder
@@ -545,6 +549,10 @@ class LoginObservation:
     # so the login flow owns a credential post's operation row and not the whole
     # GraphQL template (#367). A lookup, so render_json leaves it out.
     operations: tuple[str, ...] = field(default=(), metadata={INTERNAL: True})
+    # The observed request's position in the run's HAR entries, None for a page read
+    # from a DOM snapshot: the logged-out probe reads from it where the logged-in part
+    # of the run starts. A lookup, so render_json leaves it out.
+    entry_index: int | None = field(default=None, metadata={INTERNAL: True})
 
 
 @dataclass(frozen=True)
@@ -805,7 +813,7 @@ def _primary_host(non_static_hosts: dict[str, int], document_hosts: set[str]) ->
     )
 
 
-def _is_static(entry: HAREntry) -> bool:
+def is_static_entry(entry: HAREntry) -> bool:
     """True when *entry* is an asset, a tracker, or a beacon rather than an endpoint.
 
     The content-type rule reads the response's type rather than its file
@@ -3069,6 +3077,7 @@ class _EndpointAccumulator:
         # fixture recording finish() picks has one.
         self.bodied = False
         self.fixture_candidates: dict[str, _FixtureCandidate] = {}
+        self.recording_indices: list[int] = []
         # Each recorded spelling of a custom header name, with the step it was
         # first recorded at: the outputs list a name once, in the first spelling
         # recorded (printable_custom_headers).
@@ -3101,6 +3110,8 @@ class _EndpointAccumulator:
         batched = any(operation.batched for operation in operations)
         if batched:
             self.operation_batched += 1
+        else:
+            self.recording_indices.append(entry_index)
         # A recording gp observe fixtures writes nothing for is never the fixture,
         # and neither is a batch, whose response answers several operations.
         if text is not None and not batched:
@@ -3188,6 +3199,7 @@ class _EndpointAccumulator:
         self.take_scheme(acc.scheme)
         self.count += acc.count
         self.operation_batched += acc.operation_batched
+        self.recording_indices.extend(acc.recording_indices)
         if self.document is None:
             self.document = acc.document
         if self.persisted is None:
@@ -3292,6 +3304,7 @@ class _EndpointAccumulator:
             fixture_content_type="" if fixture_type is None else fixture_type,
             fixture_written=bool(candidates),
             fixture_entry_index=None if fixture_type is None else candidates[fixture_type][3],
+            recording_indices=tuple(sorted(self.recording_indices)),
             inline_json=None if fixture_type is None else candidates[fixture_type][4],
         )
 
@@ -3769,7 +3782,7 @@ def digest(source: DigestSource, *, all_hosts: bool = False) -> RunDigest:
         # with, and is in scope with, api.example.com.
         host = normal_host(parsed_url.scheme, parsed_url.netloc)
         hosts[host] = hosts.get(host, 0) + 1
-        static = _is_static(entry)
+        static = is_static_entry(entry)
         if not static:
             non_static_hosts[host] = non_static_hosts.get(host, 0) + 1
             # Only a page that was actually served counts as a document: a
@@ -4167,6 +4180,7 @@ def digest(source: DigestSource, *, all_hosts: bool = False) -> RunDigest:
                         fields=fields,
                         redirect_to=_redirect_target_path(entry),
                         operations=tuple(operation_groups(operations)),
+                        entry_index=entry_index,
                     ),
                     {form.action_target for form in forms_in_entry},
                     bool(_script_driven_forms(entry.request.url, forms_in_entry)),

@@ -5,9 +5,10 @@
 and body it may carry, and every other row with the reason it is not sent. A
 request that could change state or carry a credential (a mutation, a non-GET,
 a logout, an action word, a credential's name, a recorded secret or a token in
-its URL) never gets
-into the plan. Pure: it sends nothing and imports nothing from ``observe/`` or
-``devtools/`` (logged-out probe spec, 2026-11-27).
+its URL) never gets into the plan. The recording it judges is the one it sends,
+which is also the one the answer is compared with (:func:`_replayed`). Pure: it
+sends nothing and imports nothing from ``observe/`` or ``devtools/`` (logged-out
+probe spec, 2026-11-27).
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from graftpunk.har.digest import (
     Endpoint,
     RunDigest,
     entry_operations,
+    is_static_entry,
     names_a_credential,
     primary_scope_root,
 )
@@ -154,14 +156,77 @@ def _header(entry: HAREntry, name: str) -> str | None:
     )
 
 
-def _recording(row: Endpoint, entry: HAREntry | None) -> LoggedInRecording:
-    if entry is None:
+def _is_logout(entry: HAREntry) -> bool:
+    """True when *entry* logs out: by its path, or by the name of a GraphQL
+    operation it carries. An image named for the logout button does not."""
+    if is_static_entry(entry):
+        return False
+    path = urlsplit(entry.request.url).path
+    return any(is_logout_path(spelling) for spelling in _path_spellings(path)) or any(
+        is_logout_path(f"/{operation.name}") for operation in entry_operations(entry)
+    )
+
+
+def _logged_in_part(digest: RunDigest, har: Sequence[HAREntry], scope_root: str) -> set[int]:
+    """The indices of *har* recorded with a live session, as far as the run shows.
+
+    Where the digest knows the login: what follows a login post, up to the next
+    logout. Of several posts with no logout between them the last one counts, and
+    when it failed (the user marked it, or it answered 400 or more) nothing after it
+    is logged in. Otherwise: everything before the first logout."""
+    posts = {
+        observation.entry_index
+        for observation in digest.login
+        if observation.kind == "credential_post" and observation.login_flow
+    } - {None}
+    logged_in: set[int] = set()
+    since_login: set[int] = set()
+    live = not posts
+    for index, entry in enumerate(har):
+        if index in posts:
+            since_login = set()
+            live = not (entry.request.user_marked_failed or entry.response.status >= 400)
+            continue
+        try:
+            in_scope = host_in_scope(_host_of(entry.request.url), scope_root)
+        except ValueError:  # the digest leaves out a URL that does not parse too
+            continue
+        if in_scope and _is_logout(entry):
+            logged_in |= since_login
+            since_login = set()
+            live = False
+        elif live:
+            since_login.add(index)
+    return logged_in | since_login
+
+
+def _replayed(
+    row: Endpoint, har: Sequence[HAREntry], logged_in: Set[int]
+) -> tuple[HAREntry | None, bool]:
+    """The recording of *row* to send, and whether it is a baseline: the last one
+    that answered 2xx in the *logged_in* part of the run, else the row's fixture
+    recording, which shows no logged-in answer. None for a row with no fixture
+    recording."""
+    fixture = row.fixture_entry_index
+    if fixture is None or not 0 <= fixture < len(har):
+        return None, False
+    answered = [
+        index
+        for index in row.recording_indices
+        if index in logged_in and 200 <= har[index].response.status < 300
+    ]
+    return (har[answered[-1]], True) if answered else (har[fixture], False)
+
+
+def _recording(row: Endpoint, entry: HAREntry | None, *, baseline: bool) -> LoggedInRecording:
+    if entry is None or not baseline:
         return LoggedInRecording(
             endpoint_key=row.key,
-            entry_index=None,
-            method="/".join(row.methods),
+            entry_index=None if entry is None else row.fixture_entry_index,
+            method="/".join(row.methods) if entry is None else entry.request.method.upper(),
             graphql=bool(row.operation),
-            media_type=normalize_media_type(row.content_type),
+            status=None,
+            media_type="",
             body=None,
             body_size=0,
         )
@@ -172,6 +237,7 @@ def _recording(row: Endpoint, entry: HAREntry | None) -> LoggedInRecording:
         entry_index=row.fixture_entry_index,
         method=entry.request.method.upper(),
         graphql=bool(row.operation),
+        status=entry.response.status,
         media_type=normalize_media_type(entry.response.content_type or ""),
         body=body,
         body_size=size if size > 0 else len((body or "").encode("utf-8")),
@@ -278,11 +344,16 @@ def _url_graphql_reason(path: str, query: str) -> NotProbedReason | None:
     return None
 
 
-def _path_reason(row: Endpoint, path: str) -> NotProbedReason | None:
-    # An encoded spelling, a matrix parameter, or a file extension (/logout.php)
-    # does not change the handler a login or logout path reaches.
+def _path_spellings(path: str) -> list[str]:
+    """*path* and its plainer forms: an encoded spelling, a matrix parameter, or a
+    file extension (``/logout.php``) does not change the handler a login or logout
+    path reaches."""
     bare = [bare_path(spelling) for spelling in (path, unquote(path))]
-    paths = [path, unquote(path), *bare, *(_EXTENSION_RE.sub("", p) for p in bare)]
+    return [path, unquote(path), *bare, *(_EXTENSION_RE.sub("", p) for p in bare)]
+
+
+def _path_reason(row: Endpoint, path: str) -> NotProbedReason | None:
+    paths = _path_spellings(path)
     if any(is_auth_path(p) for p in paths):
         return "auth_url"
     if any(is_logout_path(p) for p in paths):
@@ -365,9 +436,10 @@ def select(
     """The plan for probing the run *digest* reads, from its parsed entries *har*
     and the recorded *secret_values* (``devtools.probe_secrets.secret_values``).
 
-    Each row but a family row, in recording order (a row with no recording last),
-    is sent or skipped by the first rule that applies; the first *limit* rows
-    that pass every rule are sent and the rest are ``over_limit`` skips.
+    Each row but a family row, in the order of their fixture recordings (a row with
+    none last), is sent or skipped by the first rule that applies to the recording
+    that would be sent (:func:`_replayed`); the first *limit* rows that pass every
+    rule are sent and the rest are ``over_limit`` skips.
 
     Raises:
         MissingUserAgentError: A row that would be sent has no recorded
@@ -382,12 +454,12 @@ def select(
         (row for row in digest.endpoints if not row.family_members),
         key=lambda row: (row.fixture_entry_index is None, row.fixture_entry_index or 0),
     )
+    logged_in = _logged_in_part(digest, har, scope_root)
     items: list[ProbeItem] = []
     skipped: list[Skip] = []
     for row in rows:
-        index = row.fixture_entry_index
-        entry = har[index] if index is not None and 0 <= index < len(har) else None
-        recording = _recording(row, entry)
+        entry, baseline = _replayed(row, har, logged_in)
+        recording = _recording(row, entry, baseline=baseline)
         if entry is None:
             skipped.append(Skip(recording=recording, reason="no_recording", host=row.host))
             continue

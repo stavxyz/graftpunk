@@ -788,3 +788,138 @@ def test_a_short_basic_password_is_still_a_secret(tmp_path: Path) -> None:
     basic = (("Authorization", "Basic YWRhOnB3OjE="),)
     run = _own_run(tmp_path, _get("https://myshop.example/users/ada", headers=basic))
     assert [skip.reason for skip in plan_for(*run).skipped] == ["secret_value"]
+
+
+_SITE = "https://myshop.example"
+
+
+def _answering(recorded: dict, answer: object, *, status: int = 200) -> dict:
+    """*recorded* with its response replaced: *answer* as JSON, under *status*."""
+    text = json.dumps(answer)
+    recorded["response"]["status"] = status
+    recorded["response"]["content"] = {
+        "mimeType": "application/json",
+        "text": text,
+        "size": len(text),
+    }
+    return recorded
+
+
+def _me(user: object, *, status: int = 200, query: str = "") -> dict:
+    return _answering(_get(f"{_SITE}/api/me{query}"), {"user": user}, status=status)
+
+
+def _login(*, status: int = 200, failed: bool = False) -> dict:
+    post = _get(f"{_SITE}/login", body={"username": "ada", "password": "pw"}, method="POST")
+    if failed:
+        post["request"]["_userMarkedFailed"] = True
+    return _answering(post, {"ok": True}, status=status)
+
+
+def _me_baseline(tmp_path: Path, *recorded: dict) -> tuple[int | None, str | None]:
+    """The recorded status and body GET /api/me is compared with."""
+    plan = plan_for(*_own_run(tmp_path, *recorded))
+    (item,) = [i for i in plan.items if i.recording.endpoint_key == "GET /api/me"]
+    return item.recording.status, item.recording.body
+
+
+_ANON = '{"user": null}'
+_ADA = '{"user": "ada"}'
+_LOGOUT_PATHS = ("/logout", "/logout.php", "/%6Cogout", "/account/sign-out;v=2")
+
+
+def test_the_baseline_is_the_last_answer_when_no_login_is_known(tmp_path: Path) -> None:
+    assert _me_baseline(tmp_path, _me(None), _me("ada")) == (200, _ADA)
+
+
+@pytest.mark.parametrize("path", _LOGOUT_PATHS)
+def test_the_baseline_comes_before_the_first_logout(tmp_path: Path, path: str) -> None:
+    got = _me_baseline(tmp_path, _me("ada"), _get(f"{_SITE}{path}"), _me(None))
+    assert got == (200, _ADA)
+
+
+def test_a_graphql_logout_ends_the_logged_in_part(tmp_path: Path) -> None:
+    logout = {"operationName": "Logout", "query": "mutation Logout { logout }"}
+    post = _get(f"{_SITE}/graphql", body=logout, method="POST")
+    assert _me_baseline(tmp_path, _me("ada"), post, _me(None)) == (200, _ADA)
+
+
+def test_an_image_named_for_the_logout_button_ends_nothing(tmp_path: Path) -> None:
+    icon = _get(f"{_SITE}/static/logout.svg")
+    assert _me_baseline(tmp_path, _me(None), icon, _me("ada")) == (200, _ADA)
+
+
+def test_the_baseline_comes_between_the_login_and_the_logout(tmp_path: Path) -> None:
+    run = (_me(None), _login(), _me("ada"), _get(f"{_SITE}/logout"), _me(None))
+    assert _me_baseline(tmp_path, *run) == (200, _ADA)
+
+
+def test_a_second_login_opens_a_second_logged_in_part(tmp_path: Path) -> None:
+    run = (_login(), _me("ada"), _get(f"{_SITE}/logout"), _me(None), _login(), _me("grace"))
+    assert _me_baseline(tmp_path, *run) == (200, '{"user": "grace"}')
+    assert _me_baseline(tmp_path / "ended", *run[:-1]) == (200, _ADA)
+
+
+@pytest.mark.parametrize("failure", [{"status": 422}, {"failed": True}])
+def test_an_answer_after_a_failed_login_is_no_baseline(tmp_path: Path, failure: dict) -> None:
+    failed = _login(**failure)
+    assert _me_baseline(tmp_path, failed, _me(None)) == (None, None)
+    assert _me_baseline(tmp_path / "then", failed, _me(None), _login()) == (None, None)
+    assert _me_baseline(tmp_path / "both", failed, _me(None), _login(), _me("ada")) == (200, _ADA)
+
+
+def test_a_row_answered_only_before_the_login_is_replayed_without_a_baseline(
+    tmp_path: Path,
+) -> None:
+    plan = plan_for(*_own_run(tmp_path, _me(None, query="?v=1"), _me(None, query="?v=2"), _login()))
+    (item,) = plan.items
+    recording = item.recording
+    assert item.url.endswith("?v=1") and recording.entry_index == 0
+    assert (recording.status, recording.media_type, recording.body, recording.body_size) == (
+        None,
+        "",
+        None,
+        0,
+    )
+
+
+def test_a_row_with_no_2xx_recording_is_replayed_without_a_baseline(tmp_path: Path) -> None:
+    assert _me_baseline(tmp_path, _me(None, status=403)) == (None, None)
+    # The later refusal is not the logged-in answer either.
+    assert _me_baseline(tmp_path / "two", _me("ada"), _me(None, status=401)) == (200, _ADA)
+
+
+def test_the_request_replayed_is_the_baselines_own(tmp_path: Path) -> None:
+    d, har = _own_run(tmp_path, _me(None, query="?v=1"), _me("ada", query="?v=2"))
+    (item,) = plan_for(d, har).items
+    assert item.url == f"{_SITE}/api/me?v=2" and item.recording.body == _ADA
+    # The entry still joins its row by the row's own recording.
+    assert item.recording.entry_index == d.endpoints[0].fixture_entry_index == 0
+
+
+@pytest.mark.parametrize(
+    ("query", "reason"),
+    [
+        (f"?ref={SESSION_VALUE}", "secret_value"),
+        ("?access_token=v1", "secret_value"),
+        (f"?t={JWT}", "jwt"),
+        ("?do=delete", "unsafe_segment"),
+    ],
+)
+def test_the_rules_judge_the_recording_that_is_replayed(
+    tmp_path: Path, query: str, reason: str
+) -> None:
+    cookie = (("Cookie", f"sid={SESSION_VALUE}"),)
+    safe, unsafe = (_get(f"{_SITE}/api/me{q}", headers=cookie) for q in ("", query))
+    chosen = plan_for(*_own_run(tmp_path, safe, unsafe))
+    assert chosen.items == () and [s.reason for s in chosen.skipped] == [reason]
+    # The other way round, the unsafe recording is never sent, so it skips nothing.
+    other = plan_for(*_own_run(tmp_path / "other", unsafe, safe))
+    assert [i.url for i in other.items] == [f"{_SITE}/api/me"]
+
+
+def test_a_batch_is_never_the_recording_replayed(tmp_path: Path) -> None:
+    alone = _get(f"{_SITE}/graphql", body=_QUERY, method="POST")
+    batch = _get(f"{_SITE}/graphql", body=[_QUERY, _QUERY], method="POST")
+    (item,) = plan_for(*_own_run(tmp_path, alone, batch)).items
+    assert item.body == json.dumps(_QUERY)
