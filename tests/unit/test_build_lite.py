@@ -165,47 +165,21 @@ def test_lite_readme_leads_with_lite_and_links_the_full_readme_at_the_tag() -> N
     assert "pip install graftpunk " not in readme
 
 
-def test_lite_readme_promises_only_the_browser_free_session_load() -> None:
-    readme = build_lite.lite_readme("1.20.0")
-    assert "`load_session_for_api_from_bytes`" in readme
-    assert "load_session_for_api(" not in readme
-    # load_session_for_api unpickles the browser session object, so the README may
-    # name it only where it says the [browser] extra is needed.
-    store_loaders = [p for p in readme.split("\n\n") if "`load_session_for_api`" in p]
-    assert store_loaders
-    assert all("graftpunk-lite[browser]" in p for p in store_loaders)
-    flat = " ".join(readme.split())
-    assert "full `gp` CLI" not in flat
-    assert "`gp` CLI, API" not in flat
-
-
-def test_lite_readme_names_what_gp_does_without_the_browser_extra() -> None:
-    """Checked against a clean graftpunk-lite venv: these commands run, and so
-    does a plugin command that needs no session (a scaffolded plugin installed
-    --no-deps on bare lite registers); loading a cached session or driving a
-    browser needs [browser]. Plugins declare graftpunk[browser], so the README
-    sends them to graftpunk."""
-    flat = " ".join(build_lite.lite_readme("1.20.0").split())
-    assert (
-        "On graftpunk-lite, `gp version`, `gp session list`, `gp session show`, "
-        "`gp config`, `gp plugins`, `gp http` with `--no-session`, a plugin command "
-        "that needs no session, and `load_session_for_api_from_bytes` work."
-    ) in flat
-    assert (
-        "Everything that loads a cached session from the session store "
-        "(`load_session_for_api`, `gp http` with a session from `--session`, "
-        "`gp session use` or `GRAFTPUNK_SESSION`, a plugin command that uses its "
-        "session, and `gp session export`) and every command that drives a browser "
-        "(recording with `gp observe`, and a plugin's `login` command) need "
-        "`graftpunk-lite[browser]` or `graftpunk`; without it, those commands print "
-        "the install command and exit 1."
-    ) in flat
-    assert (
-        "Plugins declare `graftpunk[browser]`, so install them where graftpunk is "
-        "installed. Installing one where graftpunk-lite is installed, with or without "
-        "`[browser]`, pulls graftpunk in beside it, the both-installed state to avoid."
-    ) in flat
-    assert "--no-deps" not in flat
+def test_lite_readme_says_what_works_in_the_root_readme_s_own_sentences() -> None:
+    """The two went apart once: from 1.45.0 to 1.47.0 this page said a stored session
+    needs the browser stack. scripts/smoke_install.sh checks that the sentences hold."""
+    lite = " ".join(build_lite.lite_readme("1.20.0").split())
+    root = " ".join((REPO_ROOT / "README.md").read_text(encoding="utf-8").split())
+    root = root.replace("/blob/main/", "/blob/v1.20.0/")
+    for start, end in (
+        ("On graftpunk-lite, `gp version`", "work. "),
+        ("A plugin command that refreshes", "stored as a record."),
+        ("Commands that drive a browser", "exit 1."),
+        ("Plugins declare `graftpunk[browser]`", "#run-a-plugin-on-graftpunk-lite)."),
+    ):
+        assert root.count(start) == 1, start
+        said = root[root.index(start) :]
+        assert said[: said.index(end) + len(end)] in lite
 
 
 def _uv_build(args: list[str]) -> None:

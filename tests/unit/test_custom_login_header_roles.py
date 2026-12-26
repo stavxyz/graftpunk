@@ -21,7 +21,7 @@ from graftpunk.plugins.cli_plugin import SitePlugin
 
 UA = "Mozilla/5.0 (Macintosh) Chrome/150.0.0.0 Safari/537.36"
 # browser_session sends this once, before the login types, because Chrome
-# drops key events dispatched to a hidden page.
+# can drop key events dispatched to a hidden page.
 FOCUS = "Emulation.setFocusEmulationEnabled"
 SITE = "https://myshop.example"
 # What Chrome reports for a page load: the renderer's headers on
@@ -703,7 +703,7 @@ class TestAHandWrittenLoginIsObserved:
 
     @pytest.mark.asyncio
     async def test_focus_is_emulated_before_the_login_types(self) -> None:
-        # Chrome drops key events sent to a hidden page, which is why a
+        # Chrome can drop key events sent to a hidden page, which is why a
         # generated login emulates focus; this login types into the same page.
         tab = _Tab()
 

@@ -13,6 +13,7 @@ import dataclasses
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1128,7 +1129,57 @@ class TestTheGeneratedPlugin:
         output = " ".join(strip_ansi(added.output).split())
         assert "small would write its GraphQL document to graphql_orders.graphql" in output
         assert "which big reads" in output
-        assert "def small(" not in (target / "src" / "graftpunk_myshop" / "plugin.py").read_text()
+        module = target / "src" / "graftpunk_myshop" / "plugin.py"
+        assert "def small(" not in module.read_text()
+
+    @pytest.mark.parametrize(
+        ("second", "slash", "refused"),
+        [("Items", "", False), ("orders", "", True), ("Orders", "/", True)],
+        ids=["two-files", "case-twin", "one-file"],
+    )
+    def test_add_command_adds_several_operations_with_one_helper(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        second: str,
+        slash: str,
+        refused: bool,
+    ) -> None:
+        operations = (("Orders", "", "id"), (second, slash, "total"))
+        entries = [graphql_har.entries()[0]]
+        for name, end, field in operations:
+            body = {"operationName": name, "query": f"query {name} {{ orders {{ {field} }} }}"}
+            entries.append(_graphql_entry(graphql_har.GRAPHQL_URL + end, body))
+        _app(tmp_path, monkeypatch, entries)
+        target = tmp_path / "out"
+        new = ["plugin", "new", "myshop", "--from-run", "myshop", "--dir", str(target)]
+        page = next(e for e in _digest(tmp_path, entries).endpoints if not e.operation)
+        first = f"page={page.methods[0]} {page.template}"
+        assert CliRunner().invoke(main_app, [*new, "--command", first]).exit_code == 0
+        module = target / "src" / "graftpunk_myshop" / "plugin.py"
+        before = module.read_text()
+        one_by_one = tmp_path / "one-by-one"
+        shutil.copytree(target, one_by_one)
+        add = ["plugin", "add-command", "myshop", "--from-run", "myshop", "--dir"]
+        stubs = [
+            ("--command", f"op{index}=POST /graphql{end} ({name})")
+            for index, (name, end, _) in enumerate(operations)
+        ]
+        added = CliRunner().invoke(main_app, [*add, str(target), *stubs[0], *stubs[1]])
+        documents = sorted(p.name for p in target.rglob("*.graphql"))
+        if refused:
+            assert added.exit_code == 1
+            output = " ".join(strip_ansi(added.output).split())
+            assert "would write their GraphQL documents to one file" in output
+            assert (module.read_text(), documents) == (before, [])
+        else:
+            assert added.exit_code == 0, added.output
+            assert module.read_text().count("def _graphql(") == 1
+            assert documents == ["graphql_Items.graphql", "graphql_Orders.graphql"]
+            for stub in stubs:
+                alone = CliRunner().invoke(main_app, [*add, str(one_by_one), *stub])
+                assert alone.exit_code == 0, alone.output
+            assert _tree(target) == _tree(one_by_one)
 
 
 _ADVERSARIAL_VALUES = (
@@ -1142,6 +1193,10 @@ _ADVERSARIAL_VALUES = (
     "482",
     graphql_har.EMAIL,
 )
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
 
 def _graphql_entry(url: str, body: object, response: object | None = None) -> dict:

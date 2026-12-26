@@ -468,6 +468,10 @@ def test_a_form_post_role_holds_every_header_chrome_sent_but_the_excluded():
         ("Proxy-Authorization", "Basic cHJveHk6c2VjcmV0"),
         ("Sec-Purpose", "prefetch"),
         ("Purpose", "prefetch"),
+        ("Traceparent", "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"),
+        ("Tracestate", "vendor=1"),
+        ("Baggage", "user=1"),
+        ("Sentry-Trace", "0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-1"),
     ],
 )
 @pytest.mark.parametrize("spell", [str, str.lower])

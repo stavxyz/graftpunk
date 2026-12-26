@@ -5595,6 +5595,23 @@ class TestEveryNamePositionGoesThroughTheIdRule:
         assert endpoint.shape is not None
         assert "{key}" not in endpoint.shape.children
 
+    @pytest.mark.parametrize(
+        ("name", "listed"),
+        [
+            *((n, False) for n in ("traceparent", "TraceState", "baggage", "sentry-trace")),
+            *((n, True) for n in ("If-Match", "If-Unmodified-Since", "Range")),
+        ],
+    )
+    def test_a_trace_id_is_no_custom_header_and_a_condition_is(
+        self, tmp_path: Path, name: str, listed: bool
+    ) -> None:
+        """A site's own code sends If-Match on a write, so its author is told."""
+        entries = [
+            _entry("PUT", "https://api.myshop.example.com/cart", request_headers={name: "1"})
+        ]
+        (endpoint,) = digest(DigestSource.from_har(_write_har(tmp_path, entries))).endpoints
+        assert endpoint.custom_headers == ((name,) if listed else ())
+
     def test_an_id_header_name_is_dropped_and_counted(self, tmp_path: Path) -> None:
         entries = [
             _entry(

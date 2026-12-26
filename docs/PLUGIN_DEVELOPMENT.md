@@ -136,7 +136,9 @@ writes), since logging in needs the browser stack, so installing a plugin
 installs `graftpunk`, the full install. Install plugins into an environment with
 `graftpunk`, not `graftpunk-lite`: installing one where `graftpunk-lite` is
 already installed puts both distributions in the same environment, and
-uninstalling either then deletes files the other needs. `graftpunk-lite` is for
+uninstalling either then deletes files the other needs, unless the installer is
+told to leave `graftpunk` out (see [Run a plugin on
+graftpunk-lite](#run-a-plugin-on-graftpunk-lite)). `graftpunk-lite` is for
 using a saved session without a browser: with `load_session_for_api_from_bytes`
 under Pyodide or Cloudflare Python Workers, and through the `gp` commands below.
 On graftpunk-lite, `gp version`, `gp session list`, `gp session show`,
@@ -181,6 +183,50 @@ the code being run.
 
 For a tool that drives `gp`, `gp version --json` prints the installed graftpunk
 version and the schema number of each payload it reads through `gp`.
+
+#### Run a plugin on graftpunk-lite
+
+A service that only runs a plugin's commands with a session stored elsewhere needs
+no browser package. The plugin still declares `graftpunk[browser]`, so tell the
+installer to leave `graftpunk` out and name `graftpunk-lite` yourself. In a uv
+project, the override's marker is false everywhere, so nothing that requires
+`graftpunk` installs it:
+
+```toml
+[project]
+dependencies = ["graftpunk-lite>=1.47.0", "graftpunk-myshop"]
+
+[tool.uv]
+override-dependencies = ["graftpunk ; sys_platform == 'never'"]
+```
+
+`uv.lock` still lists `graftpunk` and the browser packages, and `uv sync` installs
+none of them. `uv pip install` takes the same line from a file:
+
+```bash
+echo "graftpunk ; sys_platform == 'never'" > no-graftpunk.txt
+uv pip install --override no-graftpunk.txt "graftpunk-lite>=1.47.0" graftpunk-myshop
+```
+
+pip has no override, so install the plugin without its dependencies, and name any
+it has besides graftpunk. `pip check` then reports `graftpunk` as missing:
+
+```bash
+pip install "graftpunk-lite>=1.47.0"
+pip install --no-deps graftpunk-myshop
+```
+
+The plugin's lower bound on `graftpunk` is not checked in any of these: keep the
+`graftpunk-lite` one at least as high. Store the session as a record
+(`GRAFTPUNK_SESSION_FORMAT=record` where the login runs) when a command refreshes
+it. Installing `graftpunk` into such an environment later, or a plugin without the
+override, puts both distributions there.
+
+The extras a plugin asks of `graftpunk` are left out with it. Name the ones a command
+needs on `graftpunk-lite` instead: `graftpunk-lite[s3]` or `graftpunk-lite[supabase]`
+for sessions stored there, and `graftpunk-lite[jmespath]` for a YAML command with
+`jmespath:` (without it the filter is ignored, with a warning) or a view whose path is
+more than dot notation.
 
 ## The six steps at a glance
 
@@ -1089,7 +1135,14 @@ requests, redirects included, from 0 to 3600 (1.0 by default).
 
 #### What is sent
 
-The requests go to the live site from your machine. Each probed endpoint gets
+The requests go to the live site from your machine. A site can count them against
+its rate limit or its bot protection, and a site that judges by address could then
+refuse a session signed in from the same machine. Whether a given site does so was
+not measured. The delay keeps the rate low, `--limit` caps the number of endpoints,
+and the probe stops at the first 429. On a site where a refused session is costly,
+lower `--limit`, or do not probe it.
+
+Each probed endpoint gets
 one of its recorded requests: a `GET`, or a GraphQL `POST` whose every operation
 is a query. The URL goes out as recorded. A GraphQL `POST` sends its recorded
 body, so its variables go out as recorded too, and both may hold account ids.
@@ -1240,7 +1293,8 @@ endpoint it keeps:
 - `withheld_headers`, the custom headers and `X-Requested-With`, when the recording
   sent them and the probe did not, and `withheld_unnamed`, how many more there are
   whose name the digest does not print. The headers a browser adds by itself, such as
-  `If-None-Match`, `Range`, `DNT`, and `Device-Memory`, are not among them.
+  `If-None-Match`, `Range`, `DNT`, and `Device-Memory`, are not among them, and
+  neither are `traceparent`, `tracestate`, `baggage`, and `sentry-trace`.
   `Referer` and `Origin` are withheld too and are not listed: a browser sends them
   on nearly every request, so they would put every refusal in doubt. A site that
   refuses for lack of one of them reads as `rejected` with no such doubt.
@@ -1831,7 +1885,7 @@ for an error path.
 
 ### Add a command to an existing plugin
 
-Once the project exists, a later recording can supply one more command. Say a
+Once the project exists, a later recording can supply more commands. Say a
 second recording of `myshop` opened the invoices page:
 
 ```bash
@@ -1842,7 +1896,8 @@ The first argument is the plugin's entry-point name: the key of its line under
 `[project.entry-points."graftpunk.plugins"]`, which `gp plugin info --json`
 reports as `entry_point`. In a suite it picks the plugin that gets the
 command. `--from-run SESSION` and `--command` are required, and the
-`--command` value follows the rules above, one per call. `--run RUN_ID` picks a
+`--command` value follows the rules above. Repeat `--command` to add several in
+that order; when one is refused, none is added. `--run RUN_ID` picks a
 run other than the newest, and `--dir PATH` is the project directory (the
 working directory by default).
 

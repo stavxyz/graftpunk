@@ -57,7 +57,7 @@ class _FakeElement:
         self.value = ""
 
     async def send_keys(self, value: str) -> None:
-        # Chrome drops key events sent to a hidden page unless focus is emulated.
+        # Chrome can drop key events sent to a hidden page unless focus is emulated.
         if self._page.hidden and not self._page.focus_emulated:
             return
         self.value += value

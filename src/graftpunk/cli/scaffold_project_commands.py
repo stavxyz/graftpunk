@@ -33,7 +33,7 @@ from graftpunk.devtools.plugin_check import check_project
 from graftpunk.devtools.plugin_info import info_payload
 from graftpunk.devtools.plugin_project import read_project
 from graftpunk.devtools.scaffold import policy
-from graftpunk.devtools.scaffold.insert import add_command
+from graftpunk.devtools.scaffold.insert import AddedCommand, add_commands
 from graftpunk.devtools.scaffold.upgrade import UpgradeApplied, upgrade_project
 from graftpunk.har.digest import DigestSource, digest
 from graftpunk.har.parser import HARParseError
@@ -67,15 +67,16 @@ def plugin_add_command(
         str, typer.Option("--from-run", help="SESSION: take the endpoint from its newest run")
     ],
     command: Annotated[
-        str, typer.Option("--command", help='"NAME=METHOD template": the command to add')
+        list[str],
+        typer.Option("--command", help='"NAME=METHOD template": the command to add (repeatable)'),
     ],
     run: Annotated[
         str | None, typer.Option("--run", help="RUN_ID: use this run instead of the newest one")
     ] = None,
     dir_: Annotated[Path, typer.Option("--dir", help="Project directory")] = Path("."),
 ) -> None:
-    """Add one command stub to a plugin, in the shape gp plugin new writes."""
-    (selection,) = command_selections([command])
+    """Add command stubs to a plugin, in the shape gp plugin new writes."""
+    selections = command_selections(command)
     run_dir = resolve_run(from_run, run)
     source = DigestSource.from_run_dir(run_dir, session=from_run, run_id=run_dir.name)
     try:
@@ -89,11 +90,17 @@ def plugin_add_command(
         raise typer.Exit(1) from None
     print_ignored_probe(run_digest)
     try:
-        added = add_command(dir_, plugin, run_digest, selection)
+        commands = add_commands(dir_, plugin, run_digest, selections)
     except DevtoolsRefusal as exc:
         LOG.debug("add_command_refused", reason=type(exc).__name__)
         console.print(f"[red]{escape(str(exc))}[/red]", soft_wrap=True)
         raise typer.Exit(1) from None
+    for added in commands:
+        _print_added(added)
+    print_floor(commands[0].floor)
+
+
+def _print_added(added: AddedCommand) -> None:
     console.print(
         f"[green]Added[/green] {escape(added.cli_name)} to {escape(str(added.module))}",
         soft_wrap=True,
@@ -111,7 +118,6 @@ def plugin_add_command(
             f"[bold]Next:[/bold] write its test against {escape(added.fixture)}",
             soft_wrap=True,
         )
-    print_floor(added.floor)
 
 
 @plugin_app.command("upgrade")

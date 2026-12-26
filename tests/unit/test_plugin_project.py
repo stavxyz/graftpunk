@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import warnings
 from dataclasses import fields
 from pathlib import Path
 from types import MappingProxyType
@@ -331,6 +332,36 @@ class TestTheView:
             assert path == "tests/test_plugin.py"
             text = (tmp_path / path).read_text().splitlines()
             assert "GP-FILL" in text[line - 1]
+
+    def test_a_test_that_looks_for_the_marker_holds_none(self, tmp_path: Path) -> None:
+        _generate(tmp_path)
+        (tmp_path / "tests" / "extra.py").write_text(
+            "def test_nothing_is_left(source):\n"
+            '    assert "GP-FILL" not in source\n'
+            '    assert not ("GP-FILL" in source)\n'
+            '    assert "GP-FILL" not in source  # GP-FILL: something\n'
+            '    assert source == "GP-FILL"\n'
+            '    assert "GP-FILL: describe" in source\n'
+            '    assert "GP-" "FILL" in source  # GP-FILL: something\n'
+            '    assert ("GP-"  # GP-FILL: something\n'
+            '            "FILL") in source\n'
+        )
+        found = [n for path, n in read_project(tmp_path).test_markers if path == "tests/extra.py"]
+        assert found == [4, 5, 6, 7, 8]
+
+    @pytest.mark.parametrize(
+        "line", ["x = " + "+".join(["1"] * 20_000), r'x = "\d"'], ids=["too-deep", "bad-escape"]
+    )
+    def test_a_test_file_python_objects_to_is_scanned_without_a_word(
+        self, tmp_path: Path, line: str
+    ) -> None:
+        _generate(tmp_path)
+        (tmp_path / "tests" / "extra.py").write_text(f"{line}\n# GP-FILL: something\n")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            markers = read_project(tmp_path).test_markers
+        assert ("tests/extra.py", 2) in markers
+        assert [w for w in caught if w.category is SyntaxWarning] == []
 
     def test_test_markers_are_not_shifted_by_a_form_feed(self, tmp_path: Path) -> None:
         """As test_a_form_feed_above_a_marker_does_not_shift_its_reported_line,

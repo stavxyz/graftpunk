@@ -89,7 +89,8 @@ def lite_pyproject(root: dict[str, Any]) -> dict[str, Any]:
 
 def lite_readme(version: str) -> str:
     """The README graftpunk-lite's PyPI page shows: what it is, how to install
-    it, and a link to the full README at this version's tag."""
+    it, and a link to the full README at this version's tag. What works on lite is
+    said in the root README's own sentences, which a test holds the two to."""
     return f"""# graftpunk-lite
 
 graftpunk-lite is graftpunk without the browser stack: the same `graftpunk`
@@ -97,15 +98,15 @@ package and version, with only browser-free dependencies, so it installs under
 Pyodide and Cloudflare Python Workers. It replays a cached session through
 `load_session_for_api_from_bytes`, given the session's encrypted bytes and its
 key. It cannot log in. The `gp` command is installed. On graftpunk-lite,
-`gp version`, `gp session list`, `gp session show`, `gp config`, `gp plugins`,
-`gp http` with `--no-session`, a plugin command that needs no session, and
-`load_session_for_api_from_bytes` work. Everything that loads a cached session
-from the session store (`load_session_for_api`, `gp http` with a session from
-`--session`, `gp session use` or `GRAFTPUNK_SESSION`, a plugin command that uses
-its session, and `gp session export`) and every command that drives a browser
-(recording with `gp observe`, and a plugin's `login` command) need
-`graftpunk-lite[browser]` or `graftpunk`; without it, those commands print the
-install command and exit 1.
+`gp version`, `gp session list`, `gp session show`, `gp session use`, `gp config`,
+`gp plugins`, `gp http` (with or without a stored session, including one named by
+`GRAFTPUNK_SESSION` or `.gp-session`), a plugin command (with or without its stored
+session), `load_session_for_api` and `load_session_for_api_from_bytes` work. A plugin
+command that refreshes cookies or tokens saves them back from lite when the session is
+stored as a record. Commands that drive a browser or need a browser session object
+(recording with `gp observe`, `gp session export`, and a plugin's `login` command) need
+`graftpunk-lite[browser]` or `graftpunk`; on graftpunk-lite without it, those commands
+print the install command and exit 1.
 
 ```bash
 pip install graftpunk-lite
@@ -114,9 +115,11 @@ pip install 'graftpunk-lite[browser]'   # adds the browser stack; equals graftpu
 
 Install graftpunk-lite or graftpunk, never both: they own the same files, so
 uninstalling either one deletes files the other needs. Plugins declare
-`graftpunk[browser]`, so install them where graftpunk is installed. Installing
-one where graftpunk-lite is installed, with or without `[browser]`, pulls
-graftpunk in beside it, the both-installed state to avoid.
+`graftpunk[browser]`, so install them where `graftpunk` is installed. Installing
+one where `graftpunk-lite` is installed, with or without `[browser]`, pulls
+`graftpunk` in beside it, the both-installed state to avoid, unless the installer is
+told to leave `graftpunk` out: see [Run a plugin on
+graftpunk-lite]({REPOSITORY}/blob/v{version}/docs/PLUGIN_DEVELOPMENT.md#run-a-plugin-on-graftpunk-lite).
 
 Full documentation: [{REPOSITORY}/blob/v{version}/README.md]({REPOSITORY}/blob/v{version}/README.md)
 """

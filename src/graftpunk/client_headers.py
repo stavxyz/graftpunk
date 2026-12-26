@@ -1,6 +1,6 @@
-"""The request headers a recording holds that neither plugin source nor a replayed
-header profile ever sends: the HTTP client or the transport supplies them, or
-Chrome added them for the state of one request.
+"""The request headers a recording holds that a replayed header profile never sends:
+the HTTP client or the transport supplies them, or they belong to one request. A
+command stub leaves out only the first kind and the trace ids.
 
 Its own module, importing nothing, so the digest, the scaffold, gp observe's
 header profiles and ``GraftpunkSession`` all read one rule without the session
@@ -12,6 +12,7 @@ from __future__ import annotations
 __all__ = [
     "CLIENT_SET_HEADERS",
     "REQUEST_STATE_HEADERS",
+    "TRACE_HEADERS",
     "client_sets_header",
     "is_library_default",
 ]
@@ -26,9 +27,15 @@ CLIENT_SET_HEADERS: frozenset[str] = frozenset(
     {"host", "connection", "accept-encoding", "content-length", "priority"}
 )
 
-# What Chrome's network stack adds for one request's state: the conditional and range
-# headers of a cached or partial load, and the marks of a prefetch.
-REQUEST_STATE_HEADERS: frozenset[str] = frozenset(
+# The trace ids a page's monitoring script gives each request (W3C Trace Context and
+# Baggage, and Sentry's own): a recorded one names a request that is over.
+TRACE_HEADERS: frozenset[str] = frozenset({"traceparent", "tracestate", "baggage", "sentry-trace"})
+
+# What belongs to one request, so is never replayed: the trace ids, the conditional and
+# range headers of a cached or partial load, and the marks of a prefetch. Chrome's network
+# stack adds the last three kinds, but a site's own code can send If-Match or Range too,
+# so the digest still names those, and only TRACE_HEADERS are left out of it.
+REQUEST_STATE_HEADERS: frozenset[str] = TRACE_HEADERS | frozenset(
     {
         "if-none-match",
         "if-modified-since",

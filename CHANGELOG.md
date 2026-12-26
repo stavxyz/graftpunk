@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.47.1] - 2026-12-26
+
+This is a patch release of three fixes, two to the plugin tools and one to the headers graftpunk replays. `gp plugin add-command` adds every `--command` it is given, where it added the last one and dropped the others without a word, and `gp plugin check` no longer counts a test that looks for `GP-FILL` as a marker left to fill in. The W3C and Sentry trace headers, such as `traceparent`, are no longer asked for in a stub or kept in a header role. The guide also says how to run a plugin beside graftpunk-lite, without the browser packages.
+
+### Upgrading
+
+1. **`gp plugin add-command` with several `--command` options adds them all.** A script that passed several and relied on the last one winning now gets every one. When one is refused, none is added. One `--command` works, and prints, as before.
+2. **`gp plugin check` may report fewer findings, never more.** A line in a file under `tests/` whose only `GP-FILL` is the string an `in` or `not in` looks for is no longer a finding.
+3. **The W3C and Sentry trace headers are no longer replayed.** A session captured with 1.47.1 leaves `traceparent`, `tracestate`, `baggage`, and `sentry-trace` out of its header roles. One captured earlier keeps what it holds until the next login. A digest and new stubs leave them out, and `gp observe probe` does not count them as withheld. A plugin that needs one passes it in `headers=`.
+4. **A CLI install does not upgrade itself.** Run `uv tool upgrade graftpunk`, `pipx upgrade graftpunk`, or `pip install -U graftpunk`. On graftpunk-lite, use the same commands with `graftpunk-lite`. The `/graftpunk:graft` skill is 0.1.43, for the guide it carries; its steps are unchanged.
+
+### Added
+
+- `graftpunk.devtools.scaffold.insert.add_commands` adds several stubs in one write. `add_command` calls it with one.
+- **The guide says how to run a plugin beside graftpunk-lite** (#245), under Run a plugin on graftpunk-lite: a uv override that leaves `graftpunk` out, or `pip install --no-deps`. `scripts/smoke_install.sh` installs a plugin package that way and runs its command, on every pull request that builds the wheels and before each release.
+- The guide says that a site can count `gp observe probe`'s requests against its rate limit or bot protection, and that the effect on a signed-in session was not measured.
+
+### Fixed
+
+- **`gp plugin add-command` dropped every `--command` but the last**, and reported success for that one. The stubs now go in together, in the order given, with one `_graphql` helper and one set of imports.
+- **A stub asked for the value of a W3C or Sentry trace header, and a header role replayed it.** A page's monitoring script gives each request its own trace id, so the recorded one names a request that is over. Other vendors' trace headers are still treated as the site's own. `TRACE_HEADERS` in `graftpunk.client_headers` holds the names, for header roles, the digest, and the probe.
+- `gp plugin check` reported a test such as `assert "GP-FILL" not in source` as a marker left to fill in.
+- graftpunk-lite's PyPI page said that `load_session_for_api`, `gp http` with a stored session, and a plugin command that uses one need the browser packages. They have not since 1.45.0. A test now holds the page to the README's sentences.
+
 ## [1.47.0] - 2026-12-26
 
 This is a minor release of one addition. `gp observe probe` takes a recorded run, sends its safe requests to the live site from this machine without the session, and records what each endpoint answers logged out: a 401, a login page, a 200 whose data is empty, or the same answer as before. The digest shows those answers and suggests one endpoint to check, and `gp plugin new` and `gp plugin add-command` write what a dead session gets as a note in a probed endpoint's stub when the answer gives something to act on. The command prints its plan and asks before it sends, and nothing else in graftpunk runs it.
@@ -48,7 +72,7 @@ This is a patch release of five fixes: two to the `Content-Type` a `GraftpunkSes
 
 - **A file upload through a `GraftpunkSession` is sent as `multipart/form-data`, and a `json=` body as `application/json`**, whatever `Content-Type` the request's header role holds.
 - **A POST with both `data=` and `json=` gets the `form` role**, not the `xhr` role, unless the caller's `Accept` or a default role says otherwise.
-- A generated nodriver login types into a page whose window is hidden. Chrome drops key events sent to a hidden page, so every field stayed empty and the step failed with `did not accept input after 3 attempts`. The login now turns on CDP focus emulation (`Emulation.setFocusEmulationEnabled`) after the login page loads. Measured on Chrome 159.0.8154.112 on macOS. During such a login the page reads `document.visibilityState` as `visible` and `document.hasFocus()` as true even when its window is not in front. New debug log event: `login_focus_emulation_unavailable`.
+- A generated nodriver login types into a page whose window is hidden. Chrome can drop key events sent to a hidden page, and then every field stayed empty and the step failed with `did not accept input after 3 attempts`. The login now turns on CDP focus emulation (`Emulation.setFocusEmulationEnabled`) after the login page loads. Measured on Chrome 159.0.8154.112 on macOS. During such a login the page reads `document.visibilityState` as `visible` and `document.hasFocus()` as true even when its window is not in front. New debug log event: `login_focus_emulation_unavailable`.
 - `gp --observe full <plugin> login` wrote nothing for a plugin whose `login()` is hand-written: no run directory, no HAR, no screenshot and no page source, and nothing said the option was ignored. `SitePlugin.browser_session()` started a header-only capture and saved no run, because the CLI cannot pass `observe_mode` to a hand-written signature that does not declare it, so nothing told it the option was set. The plugin instance now carries the mode and `browser_session()` builds the full capture and saves the run when the block ends, succeeded or raised, before Chrome stops. The run is scrubbed by structure (`scrub_credential_posts`), since this path is never handed the credentials. New error log event: `browser_session_observe_save_failed`; a capture that cannot be built or started still does not fail the login, and neither does a save that fails.
 - A hand-written `login()` through `SitePlugin.browser_session()` types into a page whose window is hidden, the same defect as the generated login's above and with the same fix: `Emulation.setFocusEmulationEnabled` is sent once its first navigation has returned, before the block is handed the tab. Measured on a live two-step form on 2026-12-21: three of four consecutive attempts failed, two with an empty username field and one with an empty password field, and the attempt that succeeded was the fastest of the four. `_emulate_focus` moved to `graftpunk.plugins.login_capture.emulate_focus` so both paths make one call; `cli_plugin` cannot import `login_engine`.
 
