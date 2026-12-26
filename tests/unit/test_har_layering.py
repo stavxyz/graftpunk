@@ -94,7 +94,11 @@ _PROBE_SELECT_ALLOWED = frozenset(
         "graftpunk.har.naming",
         "graftpunk.har.paths",
         "graftpunk.har.parser",
+        "graftpunk.har.probe_url",
     }
+)
+_PROBE_URL_ALLOWED = frozenset(
+    {"graftpunk.har.digest", "graftpunk.har.graphql", "graftpunk.har.paths"}
 )
 
 
@@ -103,6 +107,13 @@ def test_probe_select_imports_only_its_allowed_modules() -> None:
     path = _HAR / "probe_select.py"
     assert _graftpunk_names(path)
     assert _outside(_imported(path), _PROBE_SELECT_ALLOWED) == set()
+
+
+def test_probe_url_imports_only_its_allowed_modules() -> None:
+    # Never probe_select: the URL is judged without the plan it is judged for.
+    path = _HAR / "probe_url.py"
+    assert _graftpunk_names(path)
+    assert _outside(_imported(path), _PROBE_URL_ALLOWED) == set()
 
 
 def test_the_allowed_list_check_catches_a_devtools_import() -> None:

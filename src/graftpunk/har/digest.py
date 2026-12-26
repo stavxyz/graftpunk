@@ -5022,6 +5022,7 @@ _CREDENTIAL_NAME_PARTS = frozenset(
     {"key", "apikey", "accesskey", "authkey", "privatekey", "secretkey", "sessionkey"}
     | {"sig", "signature", "hmac", "saml", "bearer", "oauth", "authorization", "otp"}
     | {"password", "passwd", "pwd", "passcode", "passphrase", "credential", "credentials"}
+    | {"pass", "passkey", "pin", "ticket", "appkey", "authcode"}
 )
 _CREDENTIAL_NAME_HINTS = ("token", "secret", *PASSWORD_NAME_HINTS)
 # Every parameter of a presigned storage URL is part of the credential.
@@ -5029,17 +5030,18 @@ _SIGNED_URL_PREFIXES = ("x-amz-", "x-goog-")
 
 
 def names_a_credential(name: str) -> bool:
-    """True when *name* (a query parameter's) reads as holding a
+    """True when *name* (a query parameter's or a request header's) reads as holding a
     credential: it names a session (:func:`_names_a_session`), a word of it is in
     ``_CREDENTIAL_NAME_PARTS``, it holds a ``_CREDENTIAL_NAME_HINTS`` text, it is a
     parameter of a presigned storage URL, or it is ``code``, an OAuth code. Only the
-    whole name counts for ``code``: ``country_code`` and ``zipCode`` hold none.
+    whole name, or a whole bracketed part of it (``user[code]``), counts for ``code``:
+    ``country_code`` and ``zipCode`` hold none.
 
     Wider than :func:`flagged_names_of` on purpose: it decides what must not be
     sent, so a doubtful name reads as a credential."""
     lowered = name.strip().lower()
     return (
-        lowered == "code"
+        "code" in re.split(r"[\[\]]", lowered)
         or lowered.startswith(_SIGNED_URL_PREFIXES)
         or any(hint in lowered for hint in _CREDENTIAL_NAME_HINTS)
         or _has_name_part(name, _SESSION_NAME_PARTS | _CREDENTIAL_NAME_PARTS)

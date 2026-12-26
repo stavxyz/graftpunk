@@ -5,27 +5,23 @@
 and body it may carry, and every other row with the reason it is not sent. A
 request that could change state or carry a credential (a mutation, a non-GET,
 a logout, an action word, a credential's name, a recorded secret or a token in
-its URL) never gets into the plan. The recording it judges is the one it sends,
-which is also the one the answer is compared with (:func:`_replayed`). Pure: it
-sends nothing and imports nothing from ``observe/`` or ``devtools/`` (logged-out
-probe spec, 2026-11-27).
+its URL) never gets into the plan; :mod:`graftpunk.har.probe_url` judges the URL.
+The recording it judges is the one it sends, which is also the one the answer is
+compared with (:func:`_replayed`). Pure: it sends nothing and imports nothing from
+``observe/`` or ``devtools/`` (logged-out probe spec, 2026-11-27).
 """
 
 from __future__ import annotations
 
-import json
-import re
-from collections.abc import Iterable, Iterator, Sequence, Set
+from collections.abc import Sequence, Set
 from dataclasses import dataclass
-from typing import Final
-from urllib.parse import parse_qsl, unquote, unquote_plus, urlsplit
+from urllib.parse import urlsplit
 
 from graftpunk.har.digest import (
     Endpoint,
     RunDigest,
     entry_operations,
     is_static_entry,
-    names_a_credential,
     primary_scope_root,
 )
 from graftpunk.har.graphql import UNPARSED, document_definitions
@@ -34,46 +30,31 @@ from graftpunk.har.naming import normalize_media_type
 from graftpunk.har.parser import HAREntry
 from graftpunk.har.paths import (
     authority_problem,
-    bare_path,
     host_in_scope,
-    is_auth_path,
     is_logout_path,
     normal_host,
 )
+from graftpunk.har.probe_url import (
+    graphql_reason,
+    holds_a_credential,
+    holds_a_jwt,
+    is_auth_url,
+    is_logout_url,
+    names_an_action,
+    not_a_query,
+    secret_forms,
+)
 
 __all__ = [
-    "UNSAFE_SEGMENTS",
     "MissingUserAgentError",
     "ProbeItem",
     "ProbePlan",
     "Skip",
     "describe_plan",
     "describe_request",
-    "looks_like_jwt",
     "select",
 ]
 
-UNSAFE_SEGMENTS: Final = frozenset(
-    {
-        "unsubscribe",
-        "confirm",
-        "verify",
-        "activate",
-        "delete",
-        "remove",
-        "cancel",
-        "approve",
-        "reset",
-    }
-)
-"""The words, compared casefolded, that name an action a GET can take: one of them
-among the words of a path segment, or of a query parameter's name or value, skips
-the request."""
-
-_JWT_RE = re.compile(r"eyJ[A-Za-z0-9_-]{2,}\.eyJ[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]*")
-_CHUNK_RE = re.compile(r"[^\W_]+")
-_WORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
-_EXTENSION_RE = re.compile(r"(?<=[^/])\.[^/]*")
 _SENT_HEADERS = ("User-Agent", "Accept", "Accept-Language")
 _JSON_BODY = ("Content-Type", "application/json")
 _WARNING = (
@@ -138,12 +119,6 @@ def _host_of(url: str) -> str:
     return normal_host(parts.scheme, parts.netloc)
 
 
-def looks_like_jwt(text: str) -> bool:
-    """True when *text* is shaped as a JSON Web Token (header and payload both
-    base64url JSON objects)."""
-    return _JWT_RE.fullmatch(text) is not None
-
-
 def _header(entry: HAREntry, name: str) -> str | None:
     folded = name.casefold()
     return next(
@@ -157,12 +132,12 @@ def _header(entry: HAREntry, name: str) -> str | None:
 
 
 def _is_logout(entry: HAREntry) -> bool:
-    """True when *entry* logs out: by its path, or by the name of a GraphQL
+    """True when *entry* logs out: by its URL, or by the name of a GraphQL
     operation it carries. An image named for the logout button does not."""
     if is_static_entry(entry):
         return False
-    path = urlsplit(entry.request.url).path
-    return any(is_logout_path(spelling) for spelling in _path_spellings(path)) or any(
+    parts = urlsplit(entry.request.url)
+    return is_logout_url(parts.path, parts.query) or any(
         is_logout_path(f"/{operation.name}") for operation in entry_operations(entry)
     )
 
@@ -244,54 +219,6 @@ def _recording(row: Endpoint, entry: HAREntry | None, *, baseline: bool) -> Logg
     )
 
 
-def _query_pieces(query: str) -> Iterator[str]:
-    """Each raw ``name=value`` or bare ``name`` of *query*, split on ``&``, and
-    split on ``;`` too when it holds one, which some servers read as ``&``."""
-    yield from (piece for piece in query.split("&") if piece)
-    if ";" in query:
-        yield from (piece for piece in re.split("[&;]", query) if piece)
-
-
-def _spellings(text: str) -> set[str]:
-    """*text* as written and percent-decoded, each also without one pair of
-    surrounding double quotes (a cookie value may be sent with them)."""
-    forms = {text, unquote(text), unquote_plus(text)}
-    forms |= {form[1:-1] for form in forms if len(form) > 2 and form[0] == form[-1] == '"'}
-    return forms - {""}
-
-
-def _url_pieces(path: str, query: str) -> Iterator[str]:
-    """Each raw piece of a URL that could be a recorded value: a path segment,
-    whole and split at an encoded ``/`` and at ``;``, a matrix parameter's value,
-    and of the query each value, each bare name, and each whole piece (a bare
-    base64 value ends in ``=``)."""
-    for segment in path.split("/"):
-        yield segment
-        for part in re.split("[/;]", unquote(segment)):
-            yield part
-            yield part.partition("=")[2]
-    for piece in _query_pieces(query):
-        name, _, value = piece.partition("=")
-        yield from (piece, name, value)
-
-
-def _parameter_names(path: str, query: str) -> Iterator[str]:
-    """The percent-decoded name of each query parameter and matrix parameter."""
-    for piece in _query_pieces(query):
-        yield unquote_plus(piece.partition("=")[0])
-    for segment in unquote(path).split("/"):
-        yield from (param.partition("=")[0] for param in segment.split(";")[1:])
-
-
-def _not_a_query(documents: Iterable[str]) -> bool:
-    return any(
-        kind != "query" and kind != "fragment"
-        for document in documents
-        if (definitions := document_definitions(document)) != UNPARSED
-        for _, kind in definitions
-    )
-
-
 def _graphql_reason(entry: HAREntry) -> NotProbedReason | None:
     operations = entry_operations(entry)
     if any(operation.document is None for operation in operations):
@@ -301,75 +228,7 @@ def _graphql_reason(entry: HAREntry) -> NotProbedReason | None:
     # be shown to be a query.
     if not documents or any(document_definitions(d) == UNPARSED for d in documents):
         return "unparsed_document"
-    return "not_a_query" if _not_a_query(documents) else None
-
-
-def _names_an_action(text: str) -> bool:
-    """True when a word of *text*, split on every character but letters and digits
-    and at each change of case, is in :data:`UNSAFE_SEGMENTS`. A file extension is
-    a word of its own, so ``delete.json`` and ``items.delete`` both name one."""
-    return any(
-        word.casefold() in UNSAFE_SEGMENTS
-        for chunk in _CHUNK_RE.findall(text)
-        for word in (chunk, *_WORD_RE.findall(chunk))
-    )
-
-
-def _query_names_an_action(query: str) -> bool:
-    """True when a parameter's name or value does (``?action=delete``, ``?delete=3``)."""
-    return any(_names_an_action(unquote_plus(piece)) for piece in _query_pieces(query))
-
-
-def _persisted_extensions(text: str) -> bool:
-    try:
-        extensions = json.loads(text)
-    except ValueError:
-        return False
-    return isinstance(extensions, dict) and "persistedQuery" in extensions
-
-
-def _url_graphql_reason(path: str, query: str) -> NotProbedReason | None:
-    params = parse_qsl(query, keep_blank_values=True)
-    documents = [value for name, value in params if name == "query"]
-    parsed = [d for d in documents if document_definitions(d) != UNPARSED]
-    if _not_a_query(parsed):
-        return "not_a_query"
-    if not parsed and any(
-        name == "extensions" and _persisted_extensions(value) for name, value in params
-    ):
-        return "persisted_query"
-    # On any other path a query parameter is a search term, not a document.
-    if len(parsed) < len(documents) and "graphql" in path.casefold():
-        return "unparsed_document"
-    return None
-
-
-def _path_spellings(path: str) -> list[str]:
-    """*path* and its plainer forms: an encoded spelling, a matrix parameter, or a
-    file extension (``/logout.php``) does not change the handler a login or logout
-    path reaches."""
-    bare = [bare_path(spelling) for spelling in (path, unquote(path))]
-    return [path, unquote(path), *bare, *(_EXTENSION_RE.sub("", p) for p in bare)]
-
-
-def _path_reason(row: Endpoint, path: str) -> NotProbedReason | None:
-    paths = _path_spellings(path)
-    if any(is_auth_path(p) for p in paths):
-        return "auth_url"
-    if any(is_logout_path(p) for p in paths):
-        return "logout_url"
-    if row.login_flow:
-        return "login_flow"
-    return "unsafe_segment" if _names_an_action(unquote(path)) else None
-
-
-def _secret_reason(path: str, query: str, secrets: Set[str]) -> NotProbedReason | None:
-    if any(names_a_credential(name) for name in _parameter_names(path, query)):
-        return "secret_value"
-    spelled = {form for piece in _url_pieces(path, query) for form in _spellings(piece)}
-    if not spelled.isdisjoint(secrets):
-        return "secret_value"
-    return "jwt" if any(looks_like_jwt(form) for form in spelled) else None
+    return "not_a_query" if not_a_query(documents) else None
 
 
 def _recorded_a_body(entry: HAREntry) -> bool:
@@ -384,13 +243,36 @@ def _recorded_a_body(entry: HAREntry) -> bool:
     )
 
 
+def _url_reason(
+    row: Endpoint, entry: HAREntry, secrets: Set[str], *, graphql_post: bool
+) -> NotProbedReason | None:
+    parts = urlsplit(entry.request.url)
+    path, query = parts.path, parts.query
+    if is_auth_url(path):
+        return "auth_url"
+    if is_logout_url(path, query):
+        return "logout_url"
+    if row.login_flow:
+        return "login_flow"
+    if names_an_action(path, ""):
+        return "unsafe_segment"
+    if graphql_post and (reason := _graphql_reason(entry)):
+        return reason
+    if reason := graphql_reason(path, query):
+        return reason
+    if names_an_action("", query):
+        return "unsafe_segment"
+    if holds_a_credential(path, query, secrets):
+        return "secret_value"
+    return "jwt" if holds_a_jwt(path, query) else None
+
+
 def _reason(
     row: Endpoint, entry: HAREntry, scope_root: str, secrets: Set[str]
 ) -> NotProbedReason | None:
-    """Why *entry* is not sent, or None. *secrets* holds every spelling of each
+    """Why *entry* is not sent, or None. *secrets* holds every form of each
     recorded secret."""
     url = entry.request.url
-    parts = urlsplit(url)
     # The recorded URL is what is sent, so its host is checked as well as the row's.
     if not host_in_scope(row.host, scope_root) or not host_in_scope(_host_of(url), scope_root):
         return "off_scope_host"
@@ -405,14 +287,7 @@ def _reason(
     # A GET's body is never sent, and without it the request is not the recorded one.
     if not graphql_post and (method != "GET" or _recorded_a_body(entry)):
         return "method"
-    reason = _path_reason(row, parts.path)
-    if reason is None and graphql_post:
-        reason = _graphql_reason(entry)
-    if reason is None:
-        reason = _url_graphql_reason(parts.path, parts.query)
-    if reason is None and _query_names_an_action(parts.query):
-        reason = "unsafe_segment"
-    return reason or _secret_reason(parts.path, parts.query, secrets)
+    return _url_reason(row, entry, secrets, graphql_post=graphql_post)
 
 
 def _item(recording: LoggedInRecording, row: Endpoint, entry: HAREntry) -> ProbeItem:
@@ -449,7 +324,7 @@ def select(
     if limit < 0:
         raise ValueError(f"limit must be 0 or more, not {limit}")
     scope_root = primary_scope_root(digest)
-    secrets = {form for value in secret_values for form in _spellings(value)}
+    secrets = {form for value in secret_values for form in secret_forms(value)}
     rows = sorted(
         (row for row in digest.endpoints if not row.family_members),
         key=lambda row: (row.fixture_entry_index is None, row.fixture_entry_index or 0),

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 
@@ -13,13 +14,12 @@ from graftpunk.har.digest import RunDigest, flagged_values_of
 from graftpunk.har.graphql import UNPARSED
 from graftpunk.har.parser import HAREntry
 from graftpunk.har.probe_select import (
-    UNSAFE_SEGMENTS,
     MissingUserAgentError,
     ProbePlan,
     describe_plan,
-    looks_like_jwt,
     select,
 )
+from graftpunk.har.probe_url import UNSAFE_SEGMENTS, holds_a_jwt
 from graftpunk.testing.recorded import RunUnreadableError
 from tests.unit.probe_har import (
     ACCOUNT,
@@ -446,8 +446,11 @@ def test_an_unreadable_run_raises_before_any_plan(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("text", "jwt"), [(JWT, True), ("eyJhbGciOiJIUzI1NiJ9", False), ("abc.def.ghi", False)]
 )
-def test_looks_like_jwt(text: str, jwt: bool) -> None:
-    assert looks_like_jwt(text) is jwt
+def test_a_jwt_is_found_anywhere_in_a_url(text: str, jwt: bool) -> None:
+    nested = quote(f"/cb?ref=t:{text}", safe="")
+    assert holds_a_jwt(f"/a/{text}", "") is jwt
+    assert holds_a_jwt(f"/a/x-{text}.json", "") is jwt
+    assert holds_a_jwt("/a", f"next={nested}") is jwt
 
 
 @pytest.mark.parametrize("segment", sorted(UNSAFE_SEGMENTS))
@@ -666,12 +669,21 @@ def test_an_authorization_value_is_a_secret_with_and_without_its_scheme(tmp_path
     assert {f"Bearer {_BEARER}", _BEARER} <= found
 
 
-def test_a_basic_authorization_gives_its_user_and_password(tmp_path: Path) -> None:
-    # base64 of ada:pw:1
-    url = "https://myshop.example/api/me"
-    found = _secrets_of(tmp_path, _get(url, headers=(("Authorization", "Basic YWRhOnB3OjE="),)))
-    assert {"Basic YWRhOnB3OjE=", "YWRhOnB3OjE=", "ada", "pw:1"} <= found
-    assert "" not in found
+@pytest.mark.parametrize(
+    ("credentials", "expected"),
+    [
+        ("YWRhOnB3OjE=", {"ada:pw:1", "pw:1"}),
+        ("YWRhbG92ZWxhY2U6cHc6MQ==", {"adalovelace:pw:1", "adalovelace", "pw:1"}),
+        ("YWRhbG92ZWxhY2U6", {"adalovelace:", "adalovelace"}),
+    ],
+    ids=["short user", "long user", "no password"],
+)
+def test_a_basic_authorization_gives_its_password_and_a_long_enough_user(
+    tmp_path: Path, credentials: str, expected: set[str]
+) -> None:
+    header = (("Authorization", f"Basic {credentials}"),)
+    found = _secrets_of(tmp_path, _get("https://myshop.example/api/me", headers=header))
+    assert found == {f"Basic {credentials}", credentials} | expected
 
 
 def test_a_basic_authorization_that_does_not_decode_is_kept_whole(tmp_path: Path) -> None:
@@ -786,8 +798,10 @@ def test_a_flag_cookie_does_not_skip_every_url_holding_its_value(tmp_path: Path)
 def test_a_short_basic_password_is_still_a_secret(tmp_path: Path) -> None:
     # base64 of ada:pw:1
     basic = (("Authorization", "Basic YWRhOnB3OjE="),)
-    run = _own_run(tmp_path, _get("https://myshop.example/users/ada", headers=basic))
+    run = _own_run(tmp_path, _get("https://myshop.example/find/pw:1", headers=basic))
     assert [skip.reason for skip in plan_for(*run).skipped] == ["secret_value"]
+    named = _own_run(tmp_path / "user", _get("https://myshop.example/users/ada", headers=basic))
+    assert [i.url for i in plan_for(*named).items] == ["https://myshop.example/users/ada"]
 
 
 _SITE = "https://myshop.example"
@@ -923,3 +937,247 @@ def test_a_batch_is_never_the_recording_replayed(tmp_path: Path) -> None:
     batch = _get(f"{_SITE}/graphql", body=[_QUERY, _QUERY], method="POST")
     (item,) = plan_for(*_own_run(tmp_path, alone, batch)).items
     assert item.body == json.dumps(_QUERY)
+
+
+def _reason_for(run: Run, tail: str, secrets: set[str] | None = None) -> str | None:
+    """Why the catalog request is skipped once recorded at *tail*, or None."""
+    d, entries = run
+    entries = _with_url(entries, CATALOG, f"{_SITE}{tail}")
+    return _reasons(select(d, entries, secrets or set())).get(CATALOG)
+
+
+def _encoded(text: str, rounds: int) -> str:
+    """*text* with every character percent-encoded, *rounds* times over."""
+    for _ in range(rounds):
+        text = "".join(f"%{byte:02X}" for byte in text.encode())
+    return text
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        f"/feed/{SESSION_VALUE}.ics",
+        f"/feed/u-{SESSION_VALUE}",
+        f"/a?x=1,{SESSION_VALUE}",
+        f"/a?x=ref:{SESSION_VALUE}",
+        f"/a?x={SESSION_VALUE}%20",
+        f"/a?x[{SESSION_VALUE}]=1",
+        f"/a?x%5B{SESSION_VALUE}%5D=1",
+        f"/a?x=1%26y={SESSION_VALUE}",
+        f"/a?next=/cb?x={SESSION_VALUE}",
+        f"/a?next={quote(f'/cb?access_token={SESSION_VALUE}', safe='')}",
+        f"/a?q={quote(json.dumps({'t': SESSION_VALUE}))}",
+        *(f"/a?x=u-{_encoded(SESSION_VALUE, n)}" for n in (1, 2, 3)),
+        f"/a/u-{_encoded(SESSION_VALUE, 2)}",
+    ],
+)
+def test_a_long_secret_is_found_inside_a_larger_piece(run: Run, tail: str) -> None:
+    assert _reason_for(run, tail, {SESSION_VALUE}) == "secret_value"
+
+
+def test_a_long_secret_holding_a_slash_or_a_quote_is_found(run: Run) -> None:
+    assert _reason_for(run, "/a/ab+c/dEfgh12==/x", {"ab+c/dEfgh12=="}) == "secret_value"
+    assert _reason_for(run, "/a/x-abcdEfgh1234", {'"abcdEfgh1234"'}) == "secret_value"
+
+
+def test_a_secret_under_twelve_characters_must_be_a_whole_piece(run: Run) -> None:
+    eleven, twelve = "abcdEfgh123", "abcdEfgh1234"
+    assert _reason_for(run, f"/a/x-{eleven}", {eleven}) is None
+    assert _reason_for(run, f"/a/x-{twelve}", {twelve}) == "secret_value"
+    for tail in (f"/a/{eleven}", f"/a?x={eleven}", f"/a?x={_encoded(eleven, 2)}"):
+        assert _reason_for(run, tail, {eleven}) == "secret_value"
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["/cb?access_token=v1", "a=1&token=v1", "https://myshop.example/cb?x=1&sid=v1", "/cb%23key=v1"],
+)
+@pytest.mark.parametrize("rounds", [0, 1, 2])
+def test_a_credential_name_in_a_query_inside_a_value_is_read(
+    run: Run, value: str, rounds: int
+) -> None:
+    for _ in range(rounds):
+        value = quote(value, safe="")
+    assert _reason_for(run, f"/a?next={value}") == "secret_value"
+
+
+@pytest.mark.parametrize(
+    "value", ["R%26D%20key", "is%20it%20a%20key%3F", "token", "%2Fcb%3Fpage%3D2"]
+)
+def test_a_value_that_holds_no_credential_parameter_is_replayed(run: Run, value: str) -> None:
+    assert _reason_for(run, f"/a?q={value}") is None
+
+
+@pytest.mark.parametrize(
+    ("tail", "reason"),
+    [
+        ("/%2564elete/1", "unsafe_segment"),
+        ("/a?op=%2564elete", "unsafe_segment"),
+        ("/log%256Fut", "logout_url"),
+        ("/logout%252Ephp", "logout_url"),
+        ("/log%25256Fut", "logout_url"),
+        ("/%256Cogin", "auth_url"),
+        ("/a?to%256Ben=v1", "secret_value"),
+    ],
+)
+def test_every_decoding_round_is_judged(run: Run, tail: str, reason: str) -> None:
+    assert _reason_for(run, tail) == reason
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        *("/index.php?action=logout", "/a?route=account/logout", "/a?logout=1", "/a?logout"),
+        *("/a?next=%2Flogout", "/a?cmd=log_out", "/a?do=signout", "/a?do=doLogOut"),
+        *("/a?x=1;logout=1", "/a?%6Cogout=1", "/a?do=sign-off"),
+        *("/logout_user", "/doLogout", "/signoff", "/logout,1", "/logout:now", "/api.logout"),
+        *("/user.logout.json", "/api/logoutUser", "/userLogout.php", "/LOGOUT", "/sign_out/x"),
+    ],
+)
+def test_a_logout_is_read_by_its_words_in_the_path_and_the_query(run: Run, tail: str) -> None:
+    assert _reason_for(run, tail) == "logout_url"
+
+
+@pytest.mark.parametrize("tail", ["/blogout", "/catalog-out", "/a?q=log+output", "/a?q=signoffs"])
+def test_a_longer_word_that_holds_a_logout_is_replayed(run: Run, tail: str) -> None:
+    assert _reason_for(run, tail) is None
+
+
+@pytest.mark.parametrize("path", ["/index.php?action=logout", "/doLogout"])
+def test_a_logout_named_in_the_query_or_by_a_word_ends_the_logged_in_part(
+    tmp_path: Path, path: str
+) -> None:
+    got = _me_baseline(tmp_path, _me("ada"), _get(f"{_SITE}{path}"), _me(None))
+    assert got == (200, _ADA)
+
+
+_DROP = "mutation Drop { drop }"
+_VIEW = "query View { viewer { id } }"
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        f"a=1;query={quote(_DROP)}",
+        f"Query={quote(_DROP)}",
+        f"QUERY={quote(_DROP)}",
+        f"%71uery={quote(_DROP)}",
+        f"query={quote(quote(_DROP))}",
+        f"query={quote(_VIEW)}&query={quote(_DROP)}",
+        f"batch={quote(json.dumps([{'query': _DROP}]))}",
+        f"queries={quote(json.dumps({'q0': {'document': _VIEW}}))}",
+        f"operations={quote(json.dumps({'query': _VIEW}))}",
+        f"Operations={quote(_VIEW)}",
+        "batch="
+        + quote(
+            json.dumps(
+                [{"operationName": "Drop", "extensions": {"persistedQuery": {"sha256Hash": "d"}}}]
+            )
+        ),
+    ],
+)
+@pytest.mark.parametrize("path", ["/graphql", "/a"])
+def test_graphql_in_a_url_is_never_a_mutation_or_a_batch(run: Run, path: str, query: str) -> None:
+    assert _reason_for(run, f"{path}?{query}") == "not_a_query"
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        f"Query={quote(_VIEW)}",
+        "batch=20261127",
+        "operations=repairs,tuning",
+        "queries=%5B%22shoes%22%5D",
+        "batch=" + "%5B" * 200_000,
+    ],
+    ids=["query", "number", "words", "json", "deep json"],
+)
+def test_a_url_parameter_that_holds_no_graphql_batch_is_replayed(run: Run, query: str) -> None:
+    assert _reason_for(run, f"/a?{query}") is None
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        *("pass", "ticket", "pin", "passkey", "appkey", "app_key", "authcode", "loginTicket"),
+        *("user[code]", "user%5Bcode%5D", "user[pin]", "code[]"),
+    ],
+)
+def test_the_added_credential_names_are_read(run: Run, name: str) -> None:
+    assert _reason_for(run, f"/a?{name}=v1") == "secret_value"
+
+
+@pytest.mark.parametrize(
+    "name", ["passengers", "compass", "pinned", "tickets", "address[country_code]", "spinner"]
+)
+def test_a_name_that_only_holds_a_credential_word_is_replayed(run: Run, name: str) -> None:
+    assert _reason_for(run, f"/a?{name}=v1") is None
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("X-Api-Key", _BEARER),
+        ("x-auth-token", _BEARER),
+        ("X-Session-Ticket", f"Bearer {_BEARER}"),
+        ("Authorization", f'Token token="{_BEARER}"'),
+        ("Authorization", f"Custom id=7, sig={_BEARER}, v=1"),
+        ("Authorization", f'Digest username="{_BEARER}", realm="shop"'),
+        ("Authorization", f'Odd "{_BEARER}"'),
+    ],
+)
+def test_a_credential_headers_value_is_a_secret(tmp_path: Path, name: str, value: str) -> None:
+    sent = _get(f"{_SITE}/api/me", headers=((name, value),))
+    plan = plan_for(*_own_run(tmp_path, sent, _get(f"{_SITE}/feed/{_BEARER}.ics")))
+    assert [i.url for i in plan.items] == [f"{_SITE}/api/me"]
+    assert [s.reason for s in plan.skipped] == ["secret_value"]
+
+
+def test_an_ordinary_headers_value_is_no_secret(tmp_path: Path) -> None:
+    sent = _get(f"{_SITE}/stores/austin-north-01", headers=(("X-Store", "austin-north-01"),))
+    assert len(plan_for(*_own_run(tmp_path, sent)).items) == 1
+
+
+def test_a_digests_own_uri_does_not_skip_the_request_it_was_sent_with(tmp_path: Path) -> None:
+    digest = f'Digest username="adalovelace", uri="/orders/recent", response="{_BEARER}"'
+    recorded = _own_run(
+        tmp_path, _get(f"{_SITE}/orders/recent", headers=(("Authorization", digest),))
+    )
+    assert {"adalovelace", _BEARER} <= secret_values(*recorded)
+    assert [i.url for i in plan_for(*recorded).items] == [f"{_SITE}/orders/recent"]
+
+
+_SHOP_COOKIES = (
+    f"sid={SESSION_VALUE}; currency=USD; locale=en-US; cart_id=88213377; "
+    "last_viewed=blue-shirt-2041; remember_me=1; region=us-east-1; theme=dark; "
+    "customer=1048576; store_code=austin-01"
+)
+_SHOP_SENT = (
+    *("/", "/products", "/products/blue-shirt-2041", "/collections/sale?page=2&sort_by=price"),
+    *("/search?q=session+musician", "/account", "/account/settings", "/account/addresses"),
+    *("/account/security/password", "/account/orders", "/orders/1", "/orders/1/items", "/cart"),
+    *("/stores/austin-01", "/api/stores?region=us-east-1"),
+    *("/api/shipping?country_code=US&zip=78701", "/api/keywords?keyword=x", "/api/authors/3"),
+    *("/api/passes?passengers=2", "/api/compass?compass=n", "/cdn/3f2a9c1b77de4f01/data.json"),
+    *("/static/chunks/9Zx81kLmQwErTyUiOpAs/page", "/_next/data/abC123xYz_9/products.json"),
+    *("/api/items/deleted-items", "/api/removals", "/api/v1.2/items", "/reviews?sort=verified"),
+    "/api/menu?design=1&signal=2",
+)
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        (("Cookie", _SHOP_COOKIES),),
+        # base64 of api:shop9: a short user name is in ordinary paths.
+        (("Cookie", f"sid={SESSION_VALUE}"), ("Authorization", "Basic YXBpOnNob3A5")),
+    ],
+    ids=["cookies", "basic"],
+)
+def test_an_ordinary_shops_pages_are_still_sent(
+    tmp_path: Path, headers: tuple[tuple[str, str], ...]
+) -> None:
+    recorded = [_get(f"{_SITE}{path}", headers=headers) for path in _SHOP_SENT]
+    plan = plan_for(*_own_run(tmp_path, *recorded))
+    assert plan.skipped == ()
+    assert {i.url for i in plan.items} == {f"{_SITE}{path}" for path in _SHOP_SENT}
