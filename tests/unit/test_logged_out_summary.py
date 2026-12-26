@@ -239,3 +239,11 @@ def test_the_warning_lines() -> None:
     assert describe_summary(summarize(_out(_e("other")), unjoined=1))[-1] == (
         "warning: 1 logged-out entry matches no endpoint of this digest; run gp observe probe again"
     )
+
+
+@pytest.mark.parametrize(("status", "suggested"), [(None, True), (200, True), (400, False)])
+def test_empty_data_behind_a_status_error_is_not_suggested(
+    status: int | None, suggested: bool
+) -> None:
+    entry = _e("empty_data", method="POST", graphql=True, final_status=status, emptied_count=1)
+    assert summarize(_out(entry)).suggested == (entry if suggested else None)

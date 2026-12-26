@@ -355,8 +355,11 @@ def classify(response: ProbeOutcome, recorded: LoggedInRecording) -> LoggedOutEn
         media_type=response.media_type,
         body_length=response.body_length,
         offsite_host=response.offsite_host,
+        # Stored paths are dot-joined, so a key holding a dot cannot be named.
         emptied_paths=tuple(
-            ".".join(path) for path in emptied if all(printable_name(part) for part in path)
+            ".".join(path)
+            for path in emptied
+            if all(printable_name(part) and "." not in part for part in path)
         ),
         emptied_count=len(emptied),
     )
@@ -467,7 +470,14 @@ def _suggest(entries: Sequence[LoggedOutEntry]) -> LoggedOutEntry | None:
     ]
     if caught:
         return min(caught, key=lambda entry: _rank(entry, entry.recorded_size))
-    emptied = [entry for entry in entries if entry.graphql and entry.probe_class == "empty_data"]
+    # A status error is raised before the body is read, so no data check runs.
+    emptied = [
+        entry
+        for entry in entries
+        if entry.graphql
+        and entry.probe_class == "empty_data"
+        and (entry.final_status is None or entry.final_status < 400)
+    ]
     if emptied:
         return min(emptied, key=lambda entry: _rank(entry, entry.emptied_count))
     return None

@@ -2205,10 +2205,13 @@ def _logged_out_notes(endpoint: Endpoint, call: RuntimeCall) -> list[str]:
     entry = endpoint.logged_out
     if entry is None:
         return []
+    # Both calls raise a status error before reading the body, so advice about the
+    # answer would never run; a rejection is the one status they read as a session.
+    status = entry.final_status
+    if entry.probe_class != "rejected" and status is not None and status >= 400:
+        return []
     if runtime_catches(entry, call):
-        answered = (
-            f"HTTP {entry.final_status}" if entry.probe_class == "rejected" else "a login form"
-        )
+        answered = f"HTTP {status}" if entry.probe_class == "rejected" else "a login form"
         return [
             f"Logged out, this endpoint answered {answered}: {call} raises "
             "SessionRejectedError then, so it needs no session check of its own (gp observe "
@@ -2231,24 +2234,42 @@ def _logged_out_notes(endpoint: Endpoint, call: RuntimeCall) -> list[str]:
                 f"password form, so {call} raises {raised} there, not SessionRejectedError; "
                 "catch it and raise SessionRejectedError(...) for a dead session."
             ]
+    # request_text hands a JSON answer back unparsed.
+    as_text = "request_text returns as text, deciding by status alone; parse what it returns"
     if entry.probe_class == "empty_data":
         paths = entry.emptied_paths
+        shown = f"{entry.emptied_count} unnamed field(s)"
+        condition = ""
         if paths:
             shown = _comment_safe(", ".join(paths))
-            keys = "".join(f"[{quoted_literal(key)}]" for key in paths[0].split("."))
-            example = f"if not body{_comment_safe(keys)}: raise SessionRejectedError(...)"
-        else:
-            shown = f"{entry.emptied_count} unnamed field(s)"
-            example = "check the field that is empty logged out"
-        return [
-            f"{lead} this endpoint answers {entry.final_status} with {shown} empty, which no "
-            f"status check sees; check it, for example: {example}"
-        ]
+            *parents, last = (quoted_literal(key) for key in paths[0].split("."))
+            holder = "body" + "".join(f"[{key}]" for key in parents)
+            # .get(), because a key the logged-out answer lacks is one it emptied.
+            condition = _comment_safe(f"not {holder}.get({last})")
+        check = f"if {condition}: raise SessionRejectedError(...)"
+        fallback = "check the field that is empty logged out"
+        opening = f"{lead} this endpoint answers {status} with {shown} empty, which"
+        if call == "request_json":
+            advice = f"check it, for example: {check}" if condition else fallback
+            return [f"{opening} no status check sees; {advice}"]
+        advice = (
+            f"and check it, for example: body = json.loads(text), then {check}"
+            if condition
+            else f"(body = json.loads(text)) and {fallback}"
+        )
+        return [f"{opening} {as_text} {advice}"]
     if entry.probe_class == "graphql_error":
+        check = (
+            'if body.get("errors") and body.get("data") is None: raise SessionRejectedError(...)'
+        )
+        if call == "request_json":
+            return [
+                f"{lead} this operation answers with GraphQL errors and no data, which "
+                f"request_json returns as JSON; check it, for example: {check}"
+            ]
         return [
-            f"{lead} this operation answers with GraphQL errors and no data, which "
-            'request_json returns as JSON; check it, for example: if body.get("errors") and '
-            'body.get("data") is None: raise SessionRejectedError(...)'
+            f"{lead} this endpoint answers with GraphQL errors and no data, which {as_text} "
+            f"and check it, for example: body = json.loads(text), then {check}"
         ]
     if entry.probe_class == "html_for_non_html":
         if call == "request_text":
@@ -2265,8 +2286,9 @@ def _logged_out_notes(endpoint: Endpoint, call: RuntimeCall) -> list[str]:
             ]
     if entry.probe_class == "same_as_logged_in":
         return [
-            "Logged out, this endpoint answers the same shape as logged in: it is public and "
-            "cannot tell a dead session (gp observe probe)."
+            "Logged out, this endpoint answers the same shape as logged in, so its shape cannot "
+            "tell a dead session; it may be public, or a value in it may differ (gp observe "
+            "probe)."
         ]
     return []
 

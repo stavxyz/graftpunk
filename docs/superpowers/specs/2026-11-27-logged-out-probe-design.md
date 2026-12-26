@@ -174,3 +174,6 @@ Writing the plan (`docs/superpowers/plans/2026-11-27-logged-out-probe.md`, Rulin
 5. The file stores emptied path names and an `emptied_count`, not whether each path was null, `[]`, `{}`, or missing, so a digest line reads `empty_data (data.viewer, data.orders)`; the ranking compares `emptied_count`.
 6. The digest is the only reader of `logged-out.json` for display. The probe command and `gp plugin new` print `RunDigest.logged_out_summary` and call neither `read_logged_out` nor `summarize`; `ScaffoldSpec` gains no field.
 7. Building a plan from a run (`plan_for`, in `devtools/probe_secrets.py`) and turning a plan and its outcomes into entries and facts (`finish`, in `observe/probe.py`) are named functions the command and the tests share. `host_in_scope` lives in `har/paths.py`.
+8. An answer of 400 or more whose class is not `rejected` gets no scaffold note, and is not suggested as the session check: the call raises an HTTP status error before the body is read.
+9. An emptied path with a key that holds a dot is counted in `emptied_count` and not named, because stored paths are dot-joined.
+10. The `same_as_logged_in` note states only what the shape shows: the shape cannot tell a dead session, and the endpoint may be public or a value in the answer may differ.

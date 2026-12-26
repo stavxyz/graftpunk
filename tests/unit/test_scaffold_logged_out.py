@@ -14,8 +14,8 @@ import typer
 from graftpunk.cli.observe_commands import observe_app
 from graftpunk.cli.scaffold_commands import plugin_app
 from graftpunk.devtools.scaffold.policy import GP_FILL_MARKER
-from graftpunk.devtools.scaffold.render import ScaffoldSpec, render
-from graftpunk.devtools.scaffold.selection import CommandSelection
+from graftpunk.devtools.scaffold.render import ScaffoldSpec, render, render_command
+from graftpunk.devtools.scaffold.selection import CommandSelection, planned_commands
 from graftpunk.har.digest import DigestSource, RunDigest, digest
 from graftpunk.har.logged_out import describe_summary, run_facts
 from graftpunk.observe.probe import write_logged_out
@@ -164,20 +164,123 @@ def test_a_login_page_on_a_text_stub_is_returned(probed: Path, name: str) -> Non
     ) in stub
 
 
+def _condition(note: str) -> str:
+    """The condition of the check the note suggests."""
+    match = re.search(r"if (not body.*?): raise SessionRejectedError", note)
+    assert match
+    return match.group(1)
+
+
 def test_empty_data_writes_the_check_out(probed: Path) -> None:
     stub = _note(probed, "viewer")
     assert (
         f"{GP_FILL_MARKER}: logged out, this endpoint answers 200 with data.viewer, data.orders "
         "empty, which no status check sees; check it, for example: "
-        'if not body["data"]["viewer"]: raise SessionRejectedError(...)'
+        'if not body["data"].get("viewer"): raise SessionRejectedError(...)'
     ) in stub
+
+
+@pytest.mark.parametrize(
+    ("body", "dead"),
+    [
+        ({"data": {}}, True),
+        ({"data": {"viewer": None}}, True),
+        ({"data": {"viewer": {"id": "u1"}}}, False),
+    ],
+)
+def test_the_suggested_condition_reads_a_dead_body(probed: Path, body: dict, dead: bool) -> None:
+    assert bool(eval(_condition(_note(probed, "viewer")), {"body": body})) is dead  # noqa: S307 - the generator's own expression
+
+
+def test_a_single_key_path_is_read_with_get(probed: Path) -> None:
+    _edit_entry(probed, "POST /graphql (Viewer)", emptied_paths=["user"])
+    condition = _condition(_note(probed, "viewer"))
+    assert condition == 'not body.get("user")'
+    assert eval(condition, {"body": {}})  # noqa: S307 - the generator's own expression
+
+
+def test_empty_data_on_a_text_stub_parses_first(probed: Path) -> None:
+    _edit_entry(
+        probed,
+        "GET /orders",
+        **{"class": "empty_data"},
+        login_signal=None,
+        final_status=200,
+        emptied_paths=["data.viewer"],
+        emptied_count=1,
+    )
+    stub = _note(probed, "orders")
+    assert "return ctx.request_text(" in stub
+    assert (
+        f"{GP_FILL_MARKER}: logged out, this endpoint answers 200 with data.viewer empty, which "
+        "request_text returns as text, deciding by status alone; parse what it returns and check "
+        'it, for example: body = json.loads(text), then if not body["data"].get("viewer"): raise '
+        "SessionRejectedError(...)"
+    ) in stub
+
+
+def test_graphql_error_on_a_text_stub_parses_first(probed: Path) -> None:
+    _edit_entry(
+        probed, "GET /orders", **{"class": "graphql_error"}, login_signal=None, final_status=200
+    )
+    stub = _note(probed, "orders")
+    assert "request_json" not in stub
+    assert (
+        f"{GP_FILL_MARKER}: logged out, this endpoint answers with GraphQL errors and no data, "
+        "which request_text returns as text, deciding by status alone; parse what it returns and "
+        'check it, for example: body = json.loads(text), then if body.get("errors") and '
+        'body.get("data") is None: raise SessionRejectedError(...)'
+    ) in stub
+
+
+@pytest.mark.parametrize(
+    ("key", "name", "probe_class"),
+    [
+        ("POST /graphql (Viewer)", "viewer", "empty_data"),
+        ("POST /graphql (Cart)", "cart", "graphql_error"),
+        ("GET /api/catalog", "api_catalog", "same_as_logged_in"),
+        ("GET /api/export", "api_export", "html_for_non_html"),
+        ("GET /print/1", "print_1", "html_for_non_html"),
+        ("GET /orders", "orders", "login_page"),
+    ],
+)
+def test_a_status_error_answer_writes_no_note(
+    probed: Path, key: str, name: str, probe_class: str
+) -> None:
+    signal = "auth_path" if probe_class == "login_page" else None
+    _edit_entry(probed, key, **{"class": probe_class}, login_signal=signal, final_status=400)
+    assert "logged out" not in _note(probed, name).lower()
+
+
+def test_add_command_stubs_carry_the_note(probed: Path) -> None:
+    d = _digest(probed)
+    (command,) = planned_commands(d, (CommandSelection("api_me", "GET", "/api/me", ""),))
+    rendered = render_command(command, d, "https://myshop.example")
+    assert "needs no session check of its own" in _flat("\n".join(rendered.lines))
 
 
 def test_empty_data_with_no_stored_path_names_no_key(probed: Path) -> None:
     _edit_entry(probed, "POST /graphql (Viewer)", emptied_paths=[])
     stub = _note(probed, "viewer")
     assert "answers 200 with 2 unnamed field(s) empty" in stub
-    assert "for example: check the field that is empty logged out" in stub
+    assert "which no status check sees; check the field that is empty logged out" in stub
+    assert "for example" not in stub
+
+
+def test_empty_data_with_no_stored_path_on_a_text_stub(probed: Path) -> None:
+    _edit_entry(
+        probed,
+        "GET /orders",
+        **{"class": "empty_data"},
+        login_signal=None,
+        final_status=200,
+        emptied_count=1,
+    )
+    stub = _note(probed, "orders")
+    assert (
+        "parse what it returns (body = json.loads(text)) and check the field that is empty "
+        "logged out"
+    ) in stub
 
 
 def test_graphql_errors_get_their_check(probed: Path) -> None:
@@ -201,7 +304,10 @@ def test_html_on_a_json_stub_names_unexpected_response_error(probed: Path) -> No
 
 
 def test_a_public_endpoint_says_so(probed: Path) -> None:
-    assert "it is public and cannot tell a dead session" in _note(probed, "api_catalog")
+    assert (
+        "Logged out, this endpoint answers the same shape as logged in, so its shape cannot tell "
+        "a dead session; it may be public, or a value in it may differ (gp observe probe)."
+    ) in _note(probed, "api_catalog")
 
 
 @pytest.mark.parametrize("name", ["promo", "api_slow_down", "api_big"])
@@ -211,7 +317,9 @@ def test_a_class_without_advice_writes_no_note(probed: Path, name: str) -> None:
 
 def test_an_unprobed_run_renders_as_before(tmp_path: Path) -> None:
     run_dir = write_probe_run(tmp_path)
-    assert "gp observe probe" not in _module(run_dir)
+    module = _module(run_dir)
+    assert "gp observe probe" not in module
+    assert "logged out" not in module.lower()
 
 
 def test_the_module_still_compiles(probed: Path) -> None:

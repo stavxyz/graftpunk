@@ -384,3 +384,13 @@ def test_rejected_status(status: int, rejected: bool) -> None:
 )
 def test_is_json_media_type(content_type: str, is_json: bool) -> None:
     assert is_json_media_type(content_type) is is_json
+
+
+def test_an_emptied_path_with_a_dotted_key_is_counted_not_stored() -> None:
+    entry = classify(
+        _resp(text='{"data": {"other": 1}}'),
+        _rec(body='{"data": {"user.name": "a", "viewer": {"id": "u1"}}}'),
+    )
+    assert entry.probe_class == "empty_data"
+    assert entry.emptied_paths == ("data.viewer",)
+    assert entry.emptied_count == 2
