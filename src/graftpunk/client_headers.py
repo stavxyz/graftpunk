@@ -12,6 +12,7 @@ from __future__ import annotations
 __all__ = [
     "CLIENT_SET_HEADERS",
     "REQUEST_STATE_HEADERS",
+    "TRACE_HEADERS",
     "client_sets_header",
     "is_library_default",
 ]
@@ -26,11 +27,15 @@ CLIENT_SET_HEADERS: frozenset[str] = frozenset(
     {"host", "connection", "accept-encoding", "content-length", "priority"}
 )
 
-# What belongs to one request: the conditional and range headers of a cached or partial
-# load and the marks of a prefetch, which Chrome's network stack adds, and the trace ids
-# a page's monitoring script gives each request (W3C Trace Context and Baggage, and
-# Sentry's own), of which a replayed one names a request that is over.
-REQUEST_STATE_HEADERS: frozenset[str] = frozenset(
+# The trace ids a page's monitoring script gives each request (W3C Trace Context and
+# Baggage, and Sentry's own): a recorded one names a request that is over.
+TRACE_HEADERS: frozenset[str] = frozenset({"traceparent", "tracestate", "baggage", "sentry-trace"})
+
+# What belongs to one request, so is never replayed: the trace ids, the conditional and
+# range headers of a cached or partial load, and the marks of a prefetch. Chrome's network
+# stack adds the last three kinds, but a site's own code can send If-Match or Range too,
+# so the digest still names those, and only TRACE_HEADERS are left out of it.
+REQUEST_STATE_HEADERS: frozenset[str] = TRACE_HEADERS | frozenset(
     {
         "if-none-match",
         "if-modified-since",
@@ -40,10 +45,6 @@ REQUEST_STATE_HEADERS: frozenset[str] = frozenset(
         "range",
         "sec-purpose",
         "purpose",
-        "traceparent",
-        "tracestate",
-        "baggage",
-        "sentry-trace",
     }
 )
 

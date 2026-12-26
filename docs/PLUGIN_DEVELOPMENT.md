@@ -159,6 +159,31 @@ browser or need a browser session object (recording with `gp observe`,
 `graftpunk-lite[browser]` or `graftpunk`; without it, those commands print the
 install command and exit 1.
 
+The file loader is for a throwaway script that imports nothing but graftpunk.
+It has two failure modes that cost real time:
+
+- A loose or symlinked file is imported into whichever interpreter is running
+  `gp`. If the file imports a package that interpreter does not have, every
+  `gp` invocation in every other environment prints the import error and a
+  traceback, including `gp --help`. The other plugins still load, so the
+  breakage is noise rather than an outage, and it follows you everywhere.
+- A symlink pointing into a working checkout serves whatever is on that branch
+  right now. You get stale or half-finished code with no indication that it is
+  not what you installed.
+
+After installing, check which file is actually being imported:
+
+```bash
+python -c "import graftpunk_myshop; print(graftpunk_myshop.__file__)"
+```
+
+The path it prints must be the project you are editing. If it points into a
+`site-packages` copy, the editable install did not take and your edits are not
+the code being run.
+
+For a tool that drives `gp`, `gp version --json` prints the installed graftpunk
+version and the schema number of each payload it reads through `gp`.
+
 #### Run a plugin on graftpunk-lite
 
 A service that only runs a plugin's commands with a session stored elsewhere needs
@@ -197,30 +222,9 @@ The plugin's lower bound on `graftpunk` is not checked in any of these: keep the
 it. Installing `graftpunk` into such an environment later, or a plugin without the
 override, puts both distributions there.
 
-The file loader is for a throwaway script that imports nothing but graftpunk.
-It has two failure modes that cost real time:
-
-- A loose or symlinked file is imported into whichever interpreter is running
-  `gp`. If the file imports a package that interpreter does not have, every
-  `gp` invocation in every other environment prints the import error and a
-  traceback, including `gp --help`. The other plugins still load, so the
-  breakage is noise rather than an outage, and it follows you everywhere.
-- A symlink pointing into a working checkout serves whatever is on that branch
-  right now. You get stale or half-finished code with no indication that it is
-  not what you installed.
-
-After installing, check which file is actually being imported:
-
-```bash
-python -c "import graftpunk_myshop; print(graftpunk_myshop.__file__)"
-```
-
-The path it prints must be the project you are editing. If it points into a
-`site-packages` copy, the editable install did not take and your edits are not
-the code being run.
-
-For a tool that drives `gp`, `gp version --json` prints the installed graftpunk
-version and the schema number of each payload it reads through `gp`.
+The extras a plugin asks of `graftpunk` are left out with it. Name the ones a command
+needs on `graftpunk-lite` instead: `graftpunk-lite[s3]` or `graftpunk-lite[supabase]`
+for sessions stored there, and `graftpunk-lite[jmespath]` for `--view` filters.
 
 ## The six steps at a glance
 
@@ -1879,7 +1883,7 @@ for an error path.
 
 ### Add a command to an existing plugin
 
-Once the project exists, a later recording can supply one more command. Say a
+Once the project exists, a later recording can supply more commands. Say a
 second recording of `myshop` opened the invoices page:
 
 ```bash

@@ -5596,13 +5596,21 @@ class TestEveryNamePositionGoesThroughTheIdRule:
         assert "{key}" not in endpoint.shape.children
 
     @pytest.mark.parametrize(
-        "name", ["traceparent", "TraceState", "baggage", "sentry-trace", "If-None-Match", "Range"]
+        ("name", "listed"),
+        [
+            *((n, False) for n in ("traceparent", "TraceState", "baggage", "sentry-trace")),
+            *((n, True) for n in ("If-Match", "If-Unmodified-Since", "Range")),
+        ],
     )
-    def test_a_header_of_one_request_is_no_custom_header(self, tmp_path: Path, name: str) -> None:
-        headers = {name: "1", "X-Shop-Client": "web"}
-        entries = [_entry("GET", "https://api.myshop.example.com/o", request_headers=headers)]
+    def test_a_trace_id_is_no_custom_header_and_a_condition_is(
+        self, tmp_path: Path, name: str, listed: bool
+    ) -> None:
+        """A site's own code sends If-Match on a write, so its author is told."""
+        entries = [
+            _entry("PUT", "https://api.myshop.example.com/cart", request_headers={name: "1"})
+        ]
         (endpoint,) = digest(DigestSource.from_har(_write_har(tmp_path, entries))).endpoints
-        assert endpoint.custom_headers == ("X-Shop-Client",)
+        assert endpoint.custom_headers == ((name,) if listed else ())
 
     def test_an_id_header_name_is_dropped_and_counted(self, tmp_path: Path) -> None:
         entries = [
