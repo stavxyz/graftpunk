@@ -8,11 +8,14 @@ probe_site fixture clears the proxy variables itself.
 from __future__ import annotations
 
 import dataclasses
+import gzip
 import json
 import time
+import tracemalloc
 from collections.abc import Callable
 from pathlib import Path
 
+import brotli
 import pytest
 import requests
 import urllib3
@@ -32,7 +35,7 @@ from graftpunk.har.logged_out import (
     runtime_raises,
 )
 from graftpunk.har.probe_select import ProbeItem, ProbePlan, select
-from graftpunk.observe.probe import MAX_BODY_BYTES, send
+from graftpunk.observe.probe import MAX_BODY_BYTES, _decompressed, send
 from graftpunk.plugins.site_requests import SiteRequests
 from tests.unit.probe_har import (
     ACCOUNT,
@@ -54,7 +57,13 @@ from tests.unit.probe_har import (
     probe_digest,
     write_probe_run,
 )
-from tests.unit.probe_site import OFFSITE_BODY_BYTES, ProbeRun, ProbeSite, run_probe
+from tests.unit.probe_site import (
+    BOMB_BODY_BYTES,
+    OFFSITE_BODY_BYTES,
+    ProbeRun,
+    ProbeSite,
+    run_probe,
+)
 
 
 def _by_index(result: ProbeRun) -> dict[int, LoggedOutEntry]:
@@ -585,8 +594,52 @@ def test_a_body_is_cut_only_when_there_was_more(tmp_path, probe_site, path, cut)
     assert (outcome.body_length, outcome.cut) == (MAX_BODY_BYTES, cut)
 
 
-def test_a_compressed_body_is_decoded_as_it_is_read(tmp_path, probe_site) -> None:
-    _, (outcome,) = _send_paths(tmp_path, probe_site, "/gzip")
+@pytest.mark.parametrize(("path", "text"), [("/gzip-events", "hello"), ("/gzip-empty", "")])
+def test_a_compressed_answer_that_decodes_to_nothing_more_is_cut_at_the_deadline(
+    tmp_path, probe_site, path, text
+) -> None:
+    started = time.monotonic()
+    _, (outcome,) = _send_paths(tmp_path, probe_site, path, body_seconds=0.4)
+    assert time.monotonic() - started < 3
+    assert isinstance(outcome, ProbeResponse)
+    assert (outcome.text, outcome.cut) == (text, True)
+
+
+def test_a_decompression_bomb_is_decoded_only_up_to_the_cap(tmp_path, probe_site) -> None:
+    raw = gzip.compress(bytes(BOMB_BODY_BYTES), 9)
+    assert len(raw) < MAX_BODY_BYTES  # all of it is read off the wire
+    tracemalloc.start()
+    try:
+        body, more = _decompressed(raw, "gzip", cut=False)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert (len(body), more) == (MAX_BODY_BYTES, True)
+    assert peak < 8 * 1024 * 1024
+    _, (outcome,) = _send_paths(tmp_path, probe_site, "/gzip-bomb")
+    assert isinstance(outcome, ProbeResponse)
+    assert (outcome.body_length, outcome.cut) == (MAX_BODY_BYTES, True)
+
+
+@pytest.mark.parametrize("encoding", ["gzip", "br"])
+def test_a_body_cut_in_the_middle_of_its_compression_keeps_what_decodes(encoding: str) -> None:
+    text = json.dumps([{"n": n} for n in range(5000)]).encode()
+    whole = gzip.compress(text) if encoding == "gzip" else brotli.compress(text)
+    body, cut = _decompressed(whole[: len(whole) // 2], encoding, cut=True)
+    assert cut and text.startswith(body)
+    assert _decompressed(whole, encoding, cut=False) == (text, False)
+
+
+def test_a_body_that_is_not_what_its_encoding_says_is_a_failed_request(
+    tmp_path, probe_site
+) -> None:
+    _, outcomes = _send_paths(tmp_path, probe_site, "/not-gzip", _NEXT)
+    assert _failed_and_went_on(outcomes)
+
+
+@pytest.mark.parametrize("path", ["/gzip", "/brotli"])
+def test_a_compressed_body_is_decoded(tmp_path, probe_site, path) -> None:
+    _, (outcome,) = _send_paths(tmp_path, probe_site, path)
     assert isinstance(outcome, ProbeResponse)
     assert (outcome.text, outcome.cut) == ("hello", False)
 

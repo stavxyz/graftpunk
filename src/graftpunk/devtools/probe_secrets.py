@@ -13,7 +13,7 @@ import base64
 from collections.abc import Sequence
 from urllib.parse import unquote
 
-from graftpunk.har.digest import RunDigest, flagged_values_of, names_a_credential
+from graftpunk.har.digest import RunDigest, flagged_values_of
 from graftpunk.har.parser import HAREntry
 from graftpunk.har.probe_select import ProbePlan, select
 from graftpunk.testing.recorded import read_run_har, recorded_values
@@ -31,19 +31,21 @@ def _long_enough(value: str) -> bool:
 
 
 def _authorization_secrets(value: str) -> set[str]:
-    """An ``Authorization`` value whole, without its scheme, and for Basic its
-    user and its password."""
+    """An ``Authorization`` value whole and without its scheme, each when it is long
+    enough, and for Basic its user and its password, of any length."""
     scheme, _, credentials = value.strip().partition(" ")
     credentials = credentials.strip()
     found = {value, credentials}
+    basic: set[str] = set()
     if scheme.lower() == "basic":
         try:
             decoded = base64.b64decode(credentials, validate=True).decode("utf-8", "replace")
         except ValueError:
             decoded = ""
         user, _, password = decoded.partition(":")
-        found |= {decoded, user, password}
-    return found - {""}
+        found.add(decoded)
+        basic = {user, password}
+    return {text for text in found if _long_enough(text)} | (basic - {""})
 
 
 def secret_values(digest: RunDigest, har: Sequence[HAREntry]) -> set[str]:
@@ -52,10 +54,10 @@ def secret_values(digest: RunDigest, har: Sequence[HAREntry]) -> set[str]:
     entries, and :func:`~graftpunk.testing.recorded.recorded_values` over the
     run's raw HAR and the body files beside it, which also reads a cookie only a
     response set), and every ``Authorization`` value it sent
-    (:func:`_authorization_secrets`). A value shorter than 6 characters counts only
-    under a name that reads as a credential's
-    (:func:`~graftpunk.har.digest.names_a_credential`), or from ``Authorization``.
-    The values never leave the process.
+    (:func:`_authorization_secrets`). A value shorter than 6 characters is left
+    out whatever its name (``remember_me=1`` would otherwise skip every
+    ``/items/1``), unless it is a Basic user or password. The values never leave the
+    process.
 
     Raises:
         RunUnreadableError: The run's HAR, or a file of the run it names, cannot
@@ -68,8 +70,7 @@ def secret_values(digest: RunDigest, har: Sequence[HAREntry]) -> set[str]:
     found: set[str] = set()
     for name in names:
         values = recorded.get(name, set()) | (flagged.get(name) or frozenset())
-        named = names_a_credential(name)
-        found.update(value for value in values if value and (named or _long_enough(value)))
+        found.update(value for value in values if _long_enough(value))
     for name in _AUTHORIZATION:
         for value in recorded.get(name, ()):
             found |= _authorization_secrets(value)

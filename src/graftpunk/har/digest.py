@@ -5022,7 +5022,7 @@ _SIGNED_URL_PREFIXES = ("x-amz-", "x-goog-")
 
 
 def names_a_credential(name: str) -> bool:
-    """True when *name* (a query parameter's or a cookie's) reads as holding a
+    """True when *name* (a query parameter's) reads as holding a
     credential: it names a session (:func:`_names_a_session`), a word of it is in
     ``_CREDENTIAL_NAME_PARTS``, it holds a ``_CREDENTIAL_NAME_HINTS`` text, it is a
     parameter of a presigned storage URL, or it is ``code``, an OAuth code. Only the

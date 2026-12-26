@@ -65,7 +65,8 @@ UNSAFE_SEGMENTS: Final = frozenset(
     }
 )
 """The words, compared casefolded, that name an action a GET can take: one of them
-among the words of a path segment or a query value skips the request."""
+among the words of a path segment, or of a query parameter's name or value, skips
+the request."""
 
 _JWT_RE = re.compile(r"eyJ[A-Za-z0-9_-]{2,}\.eyJ[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]*")
 _CHUNK_RE = re.compile(r"[^\W_]+")
@@ -249,12 +250,8 @@ def _names_an_action(text: str) -> bool:
 
 
 def _query_names_an_action(query: str) -> bool:
-    for piece in _query_pieces(query):
-        name, equals, value = piece.partition("=")
-        # A name with no value stands for one, as in "?delete".
-        if _names_an_action(unquote_plus(value if equals else name)):
-            return True
-    return False
+    """True when a parameter's name or value does (``?action=delete``, ``?delete=3``)."""
+    return any(_names_an_action(unquote_plus(piece)) for piece in _query_pieces(query))
 
 
 def _persisted_extensions(text: str) -> bool:

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import codecs
 import http.cookiejar
+import io
 import json
 import os
 import time
@@ -24,6 +25,7 @@ from typing import Any, Final
 from urllib.parse import urljoin, urlsplit
 
 import requests
+from urllib3 import HTTPResponse
 from urllib3.exceptions import HTTPError, ReadTimeoutError
 
 from graftpunk.har.logged_out import (
@@ -72,6 +74,9 @@ MAX_BODY_BYTES: Final = 256 * 1024
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _HTTP_SCHEMES = frozenset({"http", "https"})
 _CHUNK_BYTES = 16 * 1024
+# Small, because urllib3 before 2.6 decodes all it reads at once, and gzip can
+# expand a thousandfold.
+_DECODE_BYTES = 1024
 # What one request can fail with. requests lets some urllib3 errors through (a
 # redirect to a host whose label is empty or too long) and the ValueError of a
 # header that latin-1 cannot hold; its own RequestException is an OSError.
@@ -130,35 +135,68 @@ def _decode(raw: bytes, content_type: str) -> str:
         return raw.decode("utf-8", errors="replace")
 
 
-def _read_some(raw: Any, amount: int) -> bytes:
-    """At most *amount* decoded bytes, returning as soon as some have arrived."""
+def _read_some(raw: Any, amount: int, *, decode: bool) -> bytes:
+    """At most *amount* bytes, returning as soon as some have arrived."""
     if hasattr(raw, "read1"):
-        return raw.read1(amount, decode_content=True)
+        return raw.read1(amount, decode_content=decode)
     # urllib3 before 2.2 has no read1, and a larger read waits until it is full.
-    return raw.read(1, decode_content=True)
+    return raw.read(1, decode_content=decode)
+
+
+def _read_wire(raw: Any, seconds: float) -> tuple[bytes, bool]:
+    """The body as sent, up to ``MAX_BODY_BYTES`` or *seconds* of reading, and
+    whether it was cut there."""
+    deadline = time.monotonic() + seconds
+    wire = bytearray()
+    while len(wire) < MAX_BODY_BYTES:
+        if time.monotonic() >= deadline:
+            return bytes(wire), True
+        try:
+            amount = min(_CHUNK_BYTES, MAX_BODY_BYTES - len(wire))
+            chunk = _read_some(raw, amount, decode=False)
+        except ReadTimeoutError:
+            # A stream that went quiet: what arrived is the answer.
+            return bytes(wire), True
+        if not chunk:
+            return bytes(wire), False
+        wire += chunk
+    return bytes(wire), raw.length_remaining != 0
+
+
+def _decompressed(wire: bytes, encoding: str, *, cut: bool) -> tuple[bytes, bool]:
+    """*wire* decoded by its ``Content-Encoding``, up to ``MAX_BODY_BYTES``, and
+    whether the body was cut: *cut* already, or decoding to more than that. It is
+    decoded a little at a time, so a small body cannot expand without bound.
+
+    Raises:
+        HTTPError: *wire* is whole and is not what *encoding* says.
+    """
+    # urllib3's own decoders, over bytes already read: nothing here waits.
+    source = HTTPResponse(
+        io.BytesIO(wire), headers={"Content-Encoding": encoding}, preload_content=False
+    )
+    body = bytearray()
+    try:
+        while len(body) <= MAX_BODY_BYTES:
+            chunk = _read_some(source, _DECODE_BYTES, decode=True)
+            if not chunk:
+                return bytes(body), cut
+            body += chunk
+    except HTTPError:
+        if not cut:
+            raise
+    return bytes(body[:MAX_BODY_BYTES]), True
 
 
 def _read_capped(response: requests.Response, seconds: float) -> tuple[bytes, bool]:
-    """The body up to ``MAX_BODY_BYTES`` or *seconds* of reading, and whether it
-    was cut there. The deadline is checked between reads, so the last read can
-    run past it by the socket timeout."""
-    raw: Any = response.raw  # a urllib3 HTTPResponse, which requests leaves untyped
-    deadline = time.monotonic() + seconds
-    body = bytearray()
-    while len(body) < MAX_BODY_BYTES:
-        if time.monotonic() >= deadline:
-            return bytes(body), True
-        try:
-            chunk = _read_some(raw, min(_CHUNK_BYTES, MAX_BODY_BYTES - len(body)))
-        except ReadTimeoutError:
-            # A stream that went quiet: what arrived is the answer.
-            return bytes(body), True
-        if not chunk:
-            return bytes(body), False
-        body += chunk
-    # At the cap: a body whose declared length has all been read may still have
-    # decoded bytes waiting, and reading those does not wait on the network.
-    return bytes(body), raw.length_remaining != 0 or bool(_read_some(raw, 1))
+    """The decoded body, and whether the probe ended it early: at
+    ``MAX_BODY_BYTES`` (as sent, or decoded) or after *seconds* of reading. The
+    deadline is checked between reads of the wire, before any decoding, so a
+    compressed stream that decodes to nothing meets it too. The last read can
+    overrun it by one socket timeout (``TIMEOUT_SECONDS``)."""
+    wire, cut = _read_wire(response.raw, seconds)
+    encoding = response.headers.get("Content-Encoding", "")
+    return _decompressed(wire, encoding, cut=cut) if encoding else (wire, cut)
 
 
 def _location(response: requests.Response) -> str:

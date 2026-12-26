@@ -43,6 +43,11 @@ Routes for single-request tests (GET, and POST where a method is kept or changed
     /unicode-host          302 to https://b\u00fccher.myshop.example/x, as raw UTF-8
     GET  /at-the-cap       200 text of exactly 256 KiB
     GET  /gzip, /gzip-big  200 text, gzipped: ``hello``, and 300 KiB in a small body
+    GET  /brotli           200 text ``hello``, brotli
+    GET  /not-gzip         200 text, plain bytes declared as gzip
+    GET  /gzip-bomb        200 text, 64 MiB of zeros gzipped
+    GET  /gzip-events      200 gzip whose blocks are all empty, one each 50 ms for up
+                           to 5 seconds, after ``hello``; /gzip-empty has no ``hello``
     GET  /events           200 event stream, an event each 50 ms for up to 5 seconds
     GET  /stall            200 event stream, one event and then nothing for up to 5 seconds
     GET  /big-offsite      302 to https://elsewhere.example/landing, a 3 MiB body
@@ -54,12 +59,14 @@ import contextlib
 import gzip
 import threading
 import time
+import zlib
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+import brotli
 import pytest
 import requests
 from requests.adapters import HTTPAdapter
@@ -83,7 +90,25 @@ PROXY_VARIABLES = (
 BIG_BODY_BYTES = 300 * 1024
 OFFSITE_BODY_BYTES = 3 * 1024 * 1024
 CAP_BODY_BYTES = 256 * 1024
+BOMB_BODY_BYTES = 64 * 1024 * 1024
 _STREAM_SECONDS = 5.0
+# A deflate stored block of no bytes: valid, and it decodes to nothing.
+_EMPTY_BLOCK = b"\x00\x00\x00\xff\xff"
+
+
+def _gzip_start(text: bytes) -> bytes:
+    """A gzip stream holding *text* and not ended, at a byte boundary."""
+    packer = zlib.compressobj(wbits=31)
+    return packer.compress(text) + packer.flush(zlib.Z_SYNC_FLUSH)
+
+
+_STREAMS: dict[str, tuple[dict[str, str], bytes, bytes, float]] = {
+    # headers, first bytes, repeated bytes, seconds between them
+    "/events": ({}, b"", b"data: tick\n\n", 0.05),
+    "/stall": ({}, b"", b"data: tick\n\n", _STREAM_SECONDS),
+    "/gzip-events": ({"Content-Encoding": "gzip"}, _gzip_start(b"hello"), _EMPTY_BLOCK, 0.05),
+    "/gzip-empty": ({"Content-Encoding": "gzip"}, _gzip_start(b""), _EMPTY_BLOCK, 0.05),
+}
 
 _JSON = "application/json"
 _HTML = "text/html; charset=utf-8"
@@ -131,6 +156,8 @@ _GET_ROUTES: dict[str, tuple[int, bytes, str, dict[str, str]]] = {
     "/ok-bad-location": (200, b"ok", "text/plain", {"Location": "http://[::1/x"}),
     "/base64": (200, "<html><body>café</body></html>".encode(), "text/html; charset=base64", {}),
     "/gzip": (200, gzip.compress(b"hello"), "text/plain", {"Content-Encoding": "gzip"}),
+    "/not-gzip": (200, b"plain text", "text/plain", {"Content-Encoding": "gzip"}),
+    "/brotli": (200, brotli.compress(b"hello"), "text/plain", {"Content-Encoding": "br"}),
     "/gzip-big": (
         200,
         gzip.compress(b"x" * BIG_BODY_BYTES),
@@ -192,15 +219,19 @@ def _handler(received: list[Received]) -> type[BaseHTTPRequestHandler]:
             with contextlib.suppress(OSError):
                 self.wfile.write(body)
 
-        def _stream(self, *, pause: float) -> None:
+        def _stream(self, path: str) -> None:
+            headers, start, again, pause = _STREAMS[path]
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
+            for name, value in headers.items():
+                self.send_header(name, value)
             self.end_headers()
             until = time.monotonic() + _STREAM_SECONDS
             # The write fails once the client has closed.
             with contextlib.suppress(OSError):
+                self.wfile.write(start)
                 while time.monotonic() < until:
-                    self.wfile.write(b"data: tick\n\n")
+                    self.wfile.write(again)
                     self.wfile.flush()
                     time.sleep(pause)
 
@@ -223,8 +254,12 @@ def _handler(received: list[Received]) -> type[BaseHTTPRequestHandler]:
             if path == "/api/hangup":
                 self.close_connection = True
                 return
-            if path in ("/events", "/stall"):
-                self._stream(pause=0.05 if path == "/events" else _STREAM_SECONDS)
+            if path in _STREAMS:
+                self._stream(path)
+                return
+            if path == "/gzip-bomb":
+                bomb = gzip.compress(bytes(BOMB_BODY_BYTES), 9)
+                self._send(200, bomb, "text/plain", **{"Content-Encoding": "gzip"})
                 return
             if path == "/api/big":
                 self._send(200, _big_body(), _JSON)

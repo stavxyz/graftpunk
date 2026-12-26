@@ -677,7 +677,7 @@ def test_a_basic_authorization_gives_its_user_and_password(tmp_path: Path) -> No
 def test_a_basic_authorization_that_does_not_decode_is_kept_whole(tmp_path: Path) -> None:
     url = "https://myshop.example/api/me"
     found = _secrets_of(tmp_path, _get(url, headers=(("Authorization", "Basic !"),)))
-    assert found == {"Basic !", "!"}
+    assert found == {"Basic !"}
 
 
 def test_a_cookie_only_a_response_set_is_a_secret(tmp_path: Path) -> None:
@@ -693,13 +693,12 @@ def test_a_cookie_only_a_response_set_is_a_secret(tmp_path: Path) -> None:
     assert [s.reason for s in plan_for(*run).skipped] == ["secret_value"]
 
 
-def test_a_short_value_is_a_secret_only_under_a_credential_name(tmp_path: Path) -> None:
+def test_a_short_cookie_or_token_value_is_no_secret_whatever_its_name(tmp_path: Path) -> None:
     url = "https://myshop.example/api/me"
     found = _secrets_of(
         tmp_path, _get(url, headers=(("Cookie", 'sid=a1b2; cart=c3d4; box="e5f6"'),))
     )
-    assert "a1b2" in found
-    assert not {"c3d4", '"e5f6"', "e5f6"} & found
+    assert not {"a1b2", "c3d4", '"e5f6"', "e5f6"} & found
 
 
 @pytest.mark.parametrize(
@@ -708,6 +707,7 @@ def test_a_short_value_is_a_secret_only_under_a_credential_name(tmp_path: Path) 
         *("/remove-item", "/cancel_order", "/deleteItem", "/x:delete", "/items.delete"),
         *("/DELETE-all", "/HTMLReset", "/x;do=delete", "/a%2Fremove-item"),
         *("?action=delete", "?do=cancelOrder", "?do=x%3Aremove", "?delete"),
+        *("?delete=3", "?removeItem=1", "?page=1&cancel_order=7", "?%64elete=3"),
     ],
 )
 def test_an_action_word_inside_a_segment_or_a_query_value_is_skipped(run: Run, tail: str) -> None:
@@ -773,3 +773,18 @@ def test_describe_plan_names_the_one_host_requests_go_to(run: Run) -> None:
         "requests: 1, one at a time",
         "  GET api.myshop.example/api/me",
     ]
+
+
+def test_a_flag_cookie_does_not_skip_every_url_holding_its_value(tmp_path: Path) -> None:
+    flag = (("Cookie", "remember_me=1"), ("Authorization", "Bearer 1"))
+    plan = plan_for(*_own_run(tmp_path, _get("https://myshop.example/items/1", headers=flag)))
+    assert [i.url for i in plan.items] == ["https://myshop.example/items/1"]
+    named = _own_run(tmp_path / "named", _get("https://myshop.example/items?remember_me=1"))
+    assert [skip.reason for skip in plan_for(*named).skipped] == ["secret_value"]
+
+
+def test_a_short_basic_password_is_still_a_secret(tmp_path: Path) -> None:
+    # base64 of ada:pw:1
+    basic = (("Authorization", "Basic YWRhOnB3OjE="),)
+    run = _own_run(tmp_path, _get("https://myshop.example/users/ada", headers=basic))
+    assert [skip.reason for skip in plan_for(*run).skipped] == ["secret_value"]
