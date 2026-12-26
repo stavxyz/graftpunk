@@ -24,6 +24,7 @@ from graftpunk.har.documents import is_json_media_type, is_login_document, rejec
 from graftpunk.har.model import RowRef, shape_of
 from graftpunk.har.paths import (
     bare_path,
+    idna_host,
     is_auth_path,
     normal_host,
     printable_name,
@@ -56,8 +57,11 @@ __all__ = [
     "describe",
     "describe_summary",
     "emptied_names",
+    "endpoint_label",
     "entries_from",
     "join",
+    "listed",
+    "may_be_for_a_header",
     "read_logged_out",
     "run_facts",
     "runtime_catches",
@@ -120,12 +124,12 @@ session check both word it."""
 
 # The depth the emptied-path walk stops at, the spec's "depth 3".
 _EMPTY_DATA_DEPTH = 3
-_MAX_EMPTIED_SHOWN = 5
+_MAX_NAMES_SHOWN = 5
 
 
 @dataclass(frozen=True)
 class Location:
-    """The first hop's ``Location``: scheme, host, and templated path, query dropped."""
+    """A redirect's ``Location``: scheme, host, and templated path, query dropped."""
 
     scheme: str
     host: str
@@ -140,7 +144,9 @@ class LoggedInRecording:
     run holds no logged-in answer: the rest is then empty and no class that compares
     with it is given. *media_type* is as
     ``har.naming.declared_media_type`` spells it, empty when the answer named none, and
-    *body* is the recorded response text, None when the recording has none."""
+    *body* is the recorded response text, None when the recording has none. *host* is
+    the one the request goes to, and *withheld_headers* names the custom headers the
+    recording sent, which the probe does not send."""
 
     endpoint_key: str
     entry_index: int | None
@@ -150,6 +156,8 @@ class LoggedInRecording:
     media_type: str
     body: str | None
     body_size: int
+    host: str = ""
+    withheld_headers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -162,7 +170,11 @@ class ProbeResponse:
     which case it names the in-scope host). *cut* is True when the probe stopped
     reading the body before its end, at its size cap or its deadline, so *text*
     and *body_length* are what arrived, and when it could not read or decode the
-    body, which is then empty."""
+    body, which is then empty. *redirects* is how many redirects were followed, and
+    *final_location* the last answer's own target, absolute, empty when it has none
+    or was not read. *unfollowed* is True when the last answer is a redirect the probe
+    did not follow though its host is the site's: past the limit, to an action, or from
+    https to http."""
 
     first_status: int
     first_location: str
@@ -176,6 +188,9 @@ class ProbeResponse:
     headers_sent: tuple[str, ...] = ()
     proxy_used: bool = False
     cut: bool = False
+    final_location: str = ""
+    redirects: int = 0
+    unfollowed: bool = False
 
 
 @dataclass(frozen=True)
@@ -193,13 +208,14 @@ ProbeOutcome = ProbeResponse | NotProbed
 @dataclass(frozen=True)
 class LoggedOutEntry:
     """One endpoint's logged-out record. Holds no body and no cookie or query value;
-    of what the response headers said it keeps the media type and the first
-    redirect's scheme, host, and templated path. *recorded_json* is True when the
-    baseline's body parsed as JSON. *final_path* is the path of the URL that answered
-    last, templated the same way, *cut* is :class:`ProbeResponse`'s, and *error* is
-    :class:`NotProbed`'s. Construction
-    raises ``ValueError`` when the record's rules fail, so a hand-edited file that
-    breaks one is refused by whoever reads it."""
+    of what the response headers said it keeps the media type and the scheme, host, and
+    templated path of the first redirect (*location*) and of the last answer's own
+    (*final_location*). *recorded_json* is True when the baseline's body parsed as
+    JSON. *final_path* is the path of the URL that answered last, templated the same
+    way. *host* and *withheld_headers* are :class:`LoggedInRecording`'s; *cut*,
+    *redirects*, and *unfollowed* are :class:`ProbeResponse`'s; and *error* is
+    :class:`NotProbed`'s. Construction raises ``ValueError`` when the record's rules
+    fail, so a hand-edited file that breaks one is refused by whoever reads it."""
 
     endpoint_key: str
     entry_index: int | None
@@ -209,12 +225,17 @@ class LoggedOutEntry:
     recorded_status: int | None = None
     recorded_media_type: str = ""
     recorded_json: bool = False
+    host: str = ""
+    withheld_headers: tuple[str, ...] = ()
     probe_class: ProbeClass | None = None
     login_signal: LoginSignal | None = None
     not_probed: NotProbedReason | None = None
     error: str = ""
     first_status: int | None = None
     location: Location | None = None
+    final_location: Location | None = None
+    redirects: int = 0
+    unfollowed: bool = False
     final_status: int | None = None
     final_path: str = ""
     media_type: str = ""
@@ -238,11 +259,15 @@ class LoggedOutEntry:
             raise ValueError("a login signal belongs only to a login_page entry")
         if self.probe_class == "login_page" and self.login_signal is None:
             raise ValueError("a login_page entry needs a login signal")
+        if self.unfollowed and self.probe_class != "other":
+            raise ValueError("a redirect that was not followed is no page of any class")
         if self.error and (self.not_probed != "request_failed" or not self.error.isidentifier()):
             raise ValueError("an error is the type name of a failed request's exception")
         if self.not_probed is not None and (
             self.first_status is not None
             or self.location is not None
+            or self.final_location is not None
+            or self.redirects
             or self.final_status is not None
             or self.final_path
             or self.media_type
@@ -357,6 +382,15 @@ def _status_class(response: ProbeResponse) -> ProbeClass | None:
     return None
 
 
+def _same_shape(one: object, other: object) -> bool:
+    try:
+        shapes = [shape_of(value, max_keys=None, max_depth=None) for value in (one, other)]
+        return shapes[0] == shapes[1]
+    except RecursionError:
+        # JSON the parser reads can be nested too deep to compare: nothing is claimed.
+        return False
+
+
 def _json_class(text: str, recorded: LoggedInRecording) -> tuple[ProbeClass, list[_Emptied]]:
     """The class of a JSON answer, and the emptied paths when it is ``empty_data``."""
     parsed, out = _loads(text)
@@ -379,9 +413,7 @@ def _json_class(text: str, recorded: LoggedInRecording) -> tuple[ProbeClass, lis
         emptied: list[_Emptied] = []
         if not _walk(recorded_json, out, (), 0, emptied) and emptied:
             return "empty_data", emptied
-    if shape_of(out, max_keys=None) == shape_of(recorded_json, max_keys=None):
-        return "same_as_logged_in", []
-    return "other", []
+    return ("same_as_logged_in" if _same_shape(out, recorded_json) else "other"), []
 
 
 def _is_login_recording(recorded: LoggedInRecording) -> bool:
@@ -399,6 +431,9 @@ def _classify_response(
         return "rejected", None, []
     if response.offsite_host:
         return "redirect_offsite", None, []
+    if response.unfollowed:
+        # A redirect's own body and address are no page the site shows.
+        return "other", None, []
     is_json = is_json_media_type(response.media_type)
     if status < 400 and not is_json:
         if is_login_document(response.text) and not _is_login_recording(recorded):
@@ -433,6 +468,8 @@ def classify(response: ProbeOutcome, recorded: LoggedInRecording) -> LoggedOutEn
             recorded.status,
             recorded.media_type,
             recorded_json,
+            recorded.host,
+            recorded.withheld_headers,
             not_probed=response.reason,
             error=response.error,
         )
@@ -456,10 +493,15 @@ def classify(response: ProbeOutcome, recorded: LoggedInRecording) -> LoggedOutEn
         recorded.status,
         recorded.media_type,
         recorded_json,
+        recorded.host,
+        recorded.withheld_headers,
         probe_class=probe_class,
         login_signal=login_signal,
         first_status=response.first_status,
         location=_location(response.first_location),
+        final_location=_location(response.final_location),
+        redirects=response.redirects,
+        unfollowed=response.unfollowed,
         final_status=response.final_status,
         final_path=template_path(urlsplit(response.final_url).path)[0],
         media_type=response.media_type,
@@ -501,7 +543,8 @@ def run_facts(outcomes: Sequence[ProbeOutcome]) -> RunFacts:
 def runtime_raises(entry: LoggedOutEntry, call: RuntimeCall) -> RuntimeErrorName | None:
     """The session-related exception *call* raises on *entry*'s final response,
     by class name, or None: a returned body, a status error unrelated to the
-    session, an answer never fetched, or a not-probed entry. An HTML or JSON answer
+    session, an answer never fetched (past a redirect the probe did not follow, say),
+    or a not-probed entry. An HTML or JSON answer
     the probe cut short gets None too, since the rest of its body could decide;
     the status decides without it. Decided by class first, so an entry without
     response facts still answers.
@@ -513,7 +556,7 @@ def runtime_raises(entry: LoggedOutEntry, call: RuntimeCall) -> RuntimeErrorName
     ``request_json`` raises ``SessionRejectedError`` on both."""
     if entry.probe_class == "rejected":
         return "SessionRejectedError"
-    if call != "request_json":
+    if call != "request_json" or entry.unfollowed:
         return None
     # SiteRequests checks the status before it reads the body, so any other
     # 4xx or 5xx raises a status error, never one about the body.
@@ -561,7 +604,8 @@ class LoggedOutSummary:
     """A run in counts, in ``PROBE_CLASSES`` and ``NOT_PROBED_REASONS`` order
     with zero counts left out. *failed* is how many requests failed, which
     *not_probed* leaves out: they were sent, or tried. *unjoined* is how many
-    entries the caller found matching no endpoint of the digest."""
+    entries the caller found matching no endpoint of the digest, and *suggested_host*
+    the suggested endpoint's host when it is not the run's primary one, else empty."""
 
     counts: dict[ProbeClass, int]
     not_probed: dict[NotProbedReason, int]
@@ -569,6 +613,7 @@ class LoggedOutSummary:
     client_refused: bool
     unjoined: int = 0
     failed: int = 0
+    suggested_host: str = ""
 
 
 def _rank(entry: LoggedOutEntry, measure: int) -> tuple[int, int]:
@@ -587,14 +632,21 @@ def _has_json_baseline(entry: LoggedOutEntry) -> bool:
 
 def _reaches_the_body(entry: LoggedOutEntry) -> bool:
     # A status error is raised before the body is read, so no data check runs.
-    return entry.final_status is None or entry.final_status < 400
+    return not entry.unfollowed and (entry.final_status is None or entry.final_status < 400)
+
+
+def may_be_for_a_header(entry: LoggedOutEntry) -> bool:
+    """True when *entry* was refused and the recording sent a custom header the probe
+    did not: the site may have missed that, not the session."""
+    return entry.probe_class == "rejected" and bool(entry.withheld_headers)
 
 
 def _suggest(entries: Sequence[LoggedOutEntry]) -> LoggedOutEntry | None:
     """The endpoint whose logged-out answer tells a dead session best: a GET
     ``request_json`` rejects by itself, else a GraphQL query with a field to check,
-    else one that answers with errors and no data. None when there is none a live
-    session is known to pass."""
+    else one that answers with errors and no data, else a GET whose refusal may be for
+    a header the probe left out. None when there is none a live session is known to
+    pass."""
     caught = [
         entry
         for entry in entries
@@ -604,8 +656,9 @@ def _suggest(entries: Sequence[LoggedOutEntry]) -> LoggedOutEntry | None:
         and is_json_media_type(entry.recorded_media_type)
         and runtime_catches(entry, "request_json")
     ]
-    if caught:
-        return min(caught, key=lambda entry: _rank(entry, entry.recorded_size))
+    certain = [entry for entry in caught if not may_be_for_a_header(entry)]
+    if certain:
+        return min(certain, key=lambda entry: _rank(entry, entry.recorded_size))
     queries = [
         entry
         for entry in entries
@@ -622,12 +675,17 @@ def _suggest(entries: Sequence[LoggedOutEntry]) -> LoggedOutEntry | None:
     errors = [entry for entry in queries if entry.probe_class == "graphql_error"]
     if errors:
         return min(errors, key=lambda entry: _rank(entry, entry.recorded_size))
+    if caught:
+        return min(caught, key=lambda entry: _rank(entry, entry.recorded_size))
     return None
 
 
-def summarize(logged_out: LoggedOut, *, unjoined: int = 0) -> LoggedOutSummary:
+def summarize(
+    logged_out: LoggedOut, *, unjoined: int = 0, primary_host: str = ""
+) -> LoggedOutSummary:
     """Count a run per class and per not-probed reason, pick the suggested
-    session check, and note whether every probed endpoint was rejected."""
+    session check, and note whether every probed endpoint was rejected. *primary_host*
+    is the run's, which the suggestion then need not name."""
     entries = logged_out.entries
     counts: dict[ProbeClass, int] = {}
     for probe_class in PROBE_CLASSES:
@@ -641,24 +699,32 @@ def summarize(logged_out: LoggedOut, *, unjoined: int = 0) -> LoggedOutSummary:
             skipped[reason] = n
     failed = skipped.pop("request_failed", 0)
     probed = [entry for entry in entries if entry.probe_class is not None]
+    suggested = _suggest(entries)
+    host = suggested.host if suggested is not None else ""
     return LoggedOutSummary(
         counts=counts,
         not_probed=skipped,
-        suggested=_suggest(entries),
+        suggested=suggested,
         client_refused=bool(probed) and all(entry.probe_class == "rejected" for entry in probed),
         unjoined=unjoined,
         failed=failed,
+        suggested_host=host if primary_host and host != primary_host else "",
     )
 
 
 def emptied_names(entry: LoggedOutEntry) -> str:
     """The names of what *entry* emptied, at most five of them, then how many more
     there are; empty when no name is stored."""
-    names = (*entry.emptied_paths, *entry.emptied_lists)
-    shown = names[:_MAX_EMPTIED_SHOWN]
+    return listed((*entry.emptied_paths, *entry.emptied_lists), entry.emptied_count)
+
+
+def listed(names: Sequence[str], count: int | None = None) -> str:
+    """At most five of *names*, then how many more of *count* (all of them, when not
+    given) there are; empty without a name."""
+    shown = tuple(names[:_MAX_NAMES_SHOWN])
     if not shown:
         return ""
-    more = entry.emptied_count - len(shown)
+    more = (len(names) if count is None else count) - len(shown)
     return ", ".join((*shown, f"{more} more") if more > 0 else shown)
 
 
@@ -673,26 +739,38 @@ def _class_label(entry: LoggedOutEntry) -> str:
     return str(entry.probe_class)
 
 
+def _target(entry: LoggedOutEntry, location: Location | None) -> str:
+    """Where a redirect points: its path, after its host when that is not the one the
+    request went to."""
+    if location is None:
+        return ""
+    own = not entry.host or idna_host(location.host) == idna_host(entry.host)
+    return location.path if own else f"{location.host}{location.path}"
+
+
 def describe(entry: LoggedOutEntry) -> str:
-    """The one display line for *entry*."""
+    """The one display line for *entry*: the first answer and the last, each with the
+    target of its own redirect, then the class."""
     if entry.not_probed == "request_failed":
         return "logged out: request failed" + (f" ({entry.error})" if entry.error else "")
     if entry.not_probed is not None:
         return f"logged out: not probed ({entry.not_probed})"
-    answer = str(entry.first_status)
-    target = entry.offsite_host or (entry.location.path if entry.location else "")
-    if target:
-        answer = f"{answer} to {target}"
-    then = entry.final_status != entry.first_status
-    if then:
-        answer = f"{answer}, then {entry.final_status}"
+    several = entry.redirects > 0 or entry.final_status != entry.first_status
+    first = _target(entry, entry.location)
+    last = entry.offsite_host or (_target(entry, entry.final_location) if several else first)
+    steps = (
+        [(entry.first_status, first), (entry.final_status, last)]
+        if several
+        else [(entry.first_status, last)]
+    )
+    answer = ", then ".join(f"{status} to {to}" if to else str(status) for status, to in steps)
     if entry.media_type:
-        # A media type right after a location is set off by a comma. After a "then"
-        # clause it describes the final status, so it stays attached by a space.
-        separator = ", " if target and not then else " "
-        answer = f"{answer}{separator}{entry.media_type}"
+        # Right after a target the media type is set off by a comma.
+        answer = f"{answer}{', ' if last else ' '}{entry.media_type}"
     if entry.cut:
         answer = f"{answer}, cut"
+    if entry.unfollowed:
+        answer = f"{answer}, redirects did not end"
     return f"logged out: {answer}, {_class_label(entry)}"
 
 
@@ -709,24 +787,34 @@ def _count_line(summary: LoggedOutSummary) -> str:
     return line
 
 
-def _suggestion_line(entry: LoggedOutEntry | None) -> str:
+def endpoint_label(endpoint_key: str, host: str) -> str:
+    """*endpoint_key* with *host* before its path, or as it is when *host* is empty."""
+    method, _, rest = endpoint_key.partition(" ")
+    return f"{method} {host}{rest}"
+
+
+def _suggestion_line(summary: LoggedOutSummary) -> str:
     prefix = "suggested session check: "
+    entry = summary.suggested
     if entry is None:
-        return f"{prefix}none chosen; see the note on each endpoint"
+        return f"{prefix}none chosen"
+    prefix = f"{prefix}{endpoint_label(entry.endpoint_key, summary.suggested_host)}, "
     if entry.probe_class == "empty_data":
         # The condition a live session meets.
         state = "is not missing or null" if entry.emptied_check == "null" else "is not empty"
         action = f"check that {entry.emptied_paths[0]} {state}"
-        return f"{prefix}{entry.endpoint_key}, empty_data: {action}"
+        return f"{prefix}empty_data: {action}"
     if entry.probe_class == "graphql_error":
-        return f"{prefix}{entry.endpoint_key}, graphql_error: {GRAPHQL_ERROR_CHECK}"
+        return f"{prefix}graphql_error: {GRAPHQL_ERROR_CHECK}"
     action = "request_json raises SessionRejectedError on a dead session there"
-    return f"{prefix}{entry.endpoint_key}, {_class_label(entry)}: {action}"
+    if may_be_for_a_header(entry):
+        action = f"{action}; the refusal may be for a header the probe left out"
+    return f"{prefix}{_class_label(entry)}: {action}"
 
 
 def describe_summary(summary: LoggedOutSummary) -> list[str]:
     """The display lines for a run: counts, the suggested check, then warnings."""
-    lines = [_count_line(summary), _suggestion_line(summary.suggested)]
+    lines = [_count_line(summary), _suggestion_line(summary)]
     if summary.client_refused:
         lines.append(
             "warning: every probed endpoint answered 401 or 403, so the site may be "
@@ -758,8 +846,13 @@ class Ignored:
     line: str
 
 
+def _location_json(location: Location | None) -> dict[str, str] | None:
+    if location is None:
+        return None
+    return {"scheme": location.scheme, "host": location.host, "path": location.path}
+
+
 def _entry_json(entry: LoggedOutEntry) -> dict[str, Any]:
-    location = entry.location
     return {
         "endpoint_key": entry.endpoint_key,
         "entry_index": entry.entry_index,
@@ -769,16 +862,17 @@ def _entry_json(entry: LoggedOutEntry) -> dict[str, Any]:
         "recorded_status": entry.recorded_status,
         "recorded_media_type": entry.recorded_media_type,
         "recorded_json": entry.recorded_json,
+        "host": entry.host,
+        "withheld_headers": list(entry.withheld_headers),
         "class": entry.probe_class,
         "login_signal": entry.login_signal,
         "not_probed": entry.not_probed,
         "error": entry.error,
         "first_status": entry.first_status,
-        "location": (
-            None
-            if location is None
-            else {"scheme": location.scheme, "host": location.host, "path": location.path}
-        ),
+        "location": _location_json(entry.location),
+        "final_location": _location_json(entry.final_location),
+        "redirects": entry.redirects,
+        "unfollowed": entry.unfollowed,
         "final_status": entry.final_status,
         "final_path": entry.final_path,
         "media_type": entry.media_type,
@@ -862,12 +956,17 @@ def _parse_entry(value: object) -> LoggedOutEntry:
         _maybe_number(value["recorded_status"]),
         _text(value["recorded_media_type"]),
         _flag(value["recorded_json"]),
+        _text(value["host"]),
+        _texts(value["withheld_headers"]),
         probe_class=_maybe_member(value["class"], PROBE_CLASSES),
         login_signal=_maybe_member(value["login_signal"], get_args(LoginSignal)),
         not_probed=_maybe_member(value["not_probed"], NOT_PROBED_REASONS),
         error=_text(value["error"]),
         first_status=_maybe_number(value["first_status"]),
         location=_parse_location(value["location"]),
+        final_location=_parse_location(value["final_location"]),
+        redirects=_number(value["redirects"]),
+        unfollowed=_flag(value["unfollowed"]),
         final_status=_maybe_number(value["final_status"]),
         final_path=_text(value["final_path"]),
         media_type=_text(value["media_type"]),

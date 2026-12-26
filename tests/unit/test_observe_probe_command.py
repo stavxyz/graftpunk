@@ -73,7 +73,7 @@ def test_yes_probes_writes_the_file_and_prints_the_summary(probe_env, probe_site
     assert result.exit_code == 0, result.output
     assert (probe_env / "logged-out.json").is_file()
     assert "Written: " in result.output
-    assert "suggested session check: GET /api/me, rejected" in result.output
+    assert "suggested session check: POST /graphql (Viewer), empty_data" in result.output
     assert "probed logged out: " in result.output
     assert SESSION_VALUE not in result.output and JWT not in result.output
 

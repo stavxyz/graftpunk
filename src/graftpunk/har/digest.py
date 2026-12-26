@@ -4458,7 +4458,9 @@ def digest(source: DigestSource, *, all_hosts: bool = False) -> RunDigest:
 
     literal_endpoints = _with_login_flow(endpoints, tuple(login))
     all_endpoints = literal_endpoints + _family_endpoints(literal_endpoints, merged)
-    all_endpoints, logged_out_summary, logged_out_ignored = _with_logged_out(source, all_endpoints)
+    all_endpoints, logged_out_summary, logged_out_ignored = _with_logged_out(
+        source, all_endpoints, primary_host
+    )
     run = RunDigest(
         source=source,
         primary_host=primary_host,
@@ -4533,7 +4535,7 @@ def digest(source: DigestSource, *, all_hosts: bool = False) -> RunDigest:
 
 
 def _with_logged_out(
-    source: DigestSource, endpoints: tuple[Endpoint, ...]
+    source: DigestSource, endpoints: tuple[Endpoint, ...], primary_host: str
 ) -> tuple[tuple[Endpoint, ...], LoggedOutSummary | None, Ignored | None]:
     """*endpoints* with each literal row's logged-out entry joined on, the run's
     summary, and the ignored file's line. A family row is a suggestion with no
@@ -4555,7 +4557,7 @@ def _with_logged_out(
         replace(endpoint, logged_out=joined[i]) if i in joined else endpoint
         for i, endpoint in enumerate(endpoints)
     )
-    return endpoints, summarize(read, unjoined=unjoined), None
+    return endpoints, summarize(read, unjoined=unjoined, primary_host=primary_host), None
 
 
 # A segment that names a fixed part of a site's routing rather than a value: when

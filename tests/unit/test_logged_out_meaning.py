@@ -14,19 +14,28 @@ import requests
 
 from graftpunk.devtools.scaffold.render import render_command
 from graftpunk.devtools.scaffold.selection import CommandSelection, planned_commands
-from graftpunk.exceptions import SessionRejectedError
+from graftpunk.exceptions import CommandError, SessionRejectedError
 from graftpunk.har.digest import DigestSource, Endpoint, RunDigest, digest
-from graftpunk.har.logged_out import ProbeResponse, describe, describe_summary
+from graftpunk.har.logged_out import (
+    PROBE_CLASSES,
+    ProbeClass,
+    ProbeResponse,
+    describe,
+    describe_summary,
+    run_facts,
+)
 from graftpunk.har.parser import parse_har_file
+from graftpunk.har.paths import template_path
 from graftpunk.har.probe_select import select
 from graftpunk.observe.probe import finish, write_logged_out
 from graftpunk.plugins.site_requests import SiteRequests
+from tests.unit.probe_site import ProbeSite, run_probe
 
 _SITE = "https://myshop.example"
 _JSON = "application/json"
 _HTML = "text/html"
 _FORM = '<form><input name="u"><input type="password" name="p"></form>'
-_NONE_CHOSEN = "suggested session check: none chosen; see the note on each endpoint"
+_NONE_CHOSEN = "suggested session check: none chosen"
 
 
 def _text(body: object) -> str:
@@ -524,3 +533,99 @@ def _baseline(tmp_path: Path, recorded: list[dict]) -> object:
     plan = select(digest(DigestSource.from_har(path)), parse_har_file(path).entries, set())
     (body,) = [i.recording.body for i in plan.items if i.recording.endpoint_key == "GET /api/me"]
     return body and json.loads(body)
+
+
+def _probe_site(tmp_path: Path, site: ProbeSite, recorded: list[dict]) -> RunDigest:
+    """The digest of a run of *recorded*, probed against the local site."""
+    run_dir = tmp_path / "myshop" / "run-1"
+    run_dir.mkdir(parents=True)
+    har = {"log": {"version": "1.2", "entries": recorded}}
+    (run_dir / "network.har").write_text(json.dumps(har), encoding="utf-8")
+    result = run_probe(run_dir, site)
+    write_logged_out(run_dir, result.entries, run_facts(result.outcomes))
+    return digest(DigestSource.from_run_dir(run_dir, session="myshop", run_id="run-1"))
+
+
+@pytest.mark.parametrize(
+    "path", ["/members", "/loop", "/json-loop", "/to-action", "/to-plain-http"]
+)
+@pytest.mark.parametrize("media_type", [_JSON, "text/csv"])
+def test_a_chain_that_does_not_end_is_no_page(
+    tmp_path: Path, probe_site: ProbeSite, path: str, media_type: str
+) -> None:
+    d = _probe_site(tmp_path, probe_site, [_recorded(path, {"id": "u1"}, media_type=media_type)])
+    (row,) = d.endpoints
+    assert row.logged_out is not None and d.logged_out_summary is not None
+    assert (row.logged_out.probe_class, row.logged_out.login_signal) == ("other", None)
+    assert ", redirects did not end, other" in describe(row.logged_out)
+    assert "logged out" not in _stub(d, row).lower()
+    assert describe_summary(d.logged_out_summary)[1] == _NONE_CHOSEN
+
+
+def test_the_line_of_a_chain_names_each_redirects_own_target(
+    tmp_path: Path, probe_site: ProbeSite
+) -> None:
+    d = _probe_site(tmp_path, probe_site, [_recorded("/to-offsite-later", {"id": "u1"})])
+    (row,) = d.endpoints
+    assert row.logged_out is not None
+    assert describe(row.logged_out) == (
+        "logged out: 301 to /promo, then 302 to elsewhere.example, text/html, redirect_offsite"
+    )
+
+
+_ANSWERED: dict[str, tuple[ProbeClass, object]] = {
+    # The class of each path's answer, and what the path is recorded with.
+    "/api/me": ("rejected", {"id": "u1"}),
+    "/download/1": ("rejected", {"id": "u1"}),
+    "/account": ("login_page", {"id": "u1"}),
+    "/orders": ("login_page", {"id": "u1"}),
+    "/print/1": ("html_for_non_html", {"id": "u1"}),
+    "/api/catalog": ("same_as_logged_in", {"items": [{"sku": "a1"}]}),
+    "/api/emptied": ("empty_data", {"data": {"viewer": {"id": "u1"}}}),
+    "/api/errors": ("graphql_error", {"data": {"viewer": {"id": "u1"}}}),
+    "/api/gone": ("not_found", {"id": "u1"}),
+    "/down": ("server_error", {"id": "u1"}),
+    "/promo": ("redirect_offsite", {"id": "u1"}),
+    "/to-offsite-later": ("redirect_offsite", {"id": "u1"}),
+    "/gzip": ("other", {"id": "u1"}),
+    "/loop": ("other", {"id": "u1"}),
+    "/members": ("other", {"id": "u1"}),
+    "/json-loop": ("other", {"id": "u1"}),
+    # Last, because it ends the run.
+    "/busy": ("rate_limited", {"id": "u1"}),
+}
+
+
+@pytest.mark.parametrize(
+    ("call", "media_type"), [("request_json", _JSON), ("request_text", "text/csv")]
+)
+def test_a_note_names_what_the_request_call_raises_on_every_class(
+    tmp_path: Path, probe_site: ProbeSite, call: str, media_type: str
+) -> None:
+    d = _probe_site(
+        tmp_path,
+        probe_site,
+        [_recorded(path, live, media_type=media_type) for path, (_, live) in _ANSWERED.items()],
+    )
+    rows = {row.template: row for row in d.endpoints if row.logged_out is not None}
+    classes = {path: row.logged_out.probe_class for path, row in rows.items() if row.logged_out}
+    assert classes == {template_path(path)[0]: told for path, (told, _) in _ANSWERED.items()}
+    assert set(classes.values()) == set(PROBE_CLASSES)
+    site = SiteRequests(probe_site.session(), "myshop", _SITE)
+    send = {"request_json": site.json, "request_text": site.text}[call]
+    for path in _ANSWERED:
+        stub = _stub(d, rows[template_path(path)[0]])
+        assert f"ctx.{call}(" in stub
+        raised = None
+        try:
+            send("GET", path)
+        except (CommandError, requests.RequestException, AssertionError) as exc:
+            # The site's session refuses another host with an AssertionError.
+            raised = type(exc).__name__
+        named = re.search(rf"{call} raises (\w+Error)", stub)
+        if named:
+            assert named[1] == raised, path
+        elif "logged out" in stub.lower():
+            assert raised is None, path
+        else:
+            assert raised != "SessionRejectedError", path

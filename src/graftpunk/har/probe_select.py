@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import itertools
 import re
-from collections.abc import Sequence, Set
+from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass
 from urllib.parse import parse_qsl, urlsplit
 
@@ -24,11 +24,13 @@ from graftpunk.har.digest import (
     Endpoint,
     RunDigest,
     entry_operations,
+    header_spellings,
     is_static_entry,
     primary_scope_root,
+    printable_custom_headers,
 )
 from graftpunk.har.graphql import UNPARSED, GraphQLOperation, document_definitions
-from graftpunk.har.logged_out import LoggedInRecording, NotProbedReason
+from graftpunk.har.logged_out import LoggedInRecording, NotProbedReason, endpoint_label
 from graftpunk.har.naming import declared_media_type
 from graftpunk.har.parser import HAREntry
 from graftpunk.har.paths import (
@@ -237,7 +239,19 @@ def _candidates(
     return sorted(answered, key=lambda entry: not entry.response.body), True
 
 
-def _recording(row: Endpoint, entry: HAREntry | None, *, baseline: bool) -> LoggedInRecording:
+def _withheld(row: Endpoint, entry: HAREntry, spellings: Mapping[str, str]) -> tuple[str, ...]:
+    """The custom headers *entry* sent, which the probe never sends, as the digest prints
+    them; without ``Authorization``, since the probe is meant to go without a session."""
+    sent = {name.lower() for name in entry.request.headers}
+    sent -= {"authorization", "proxy-authorization", "cookie"}
+    names = printable_custom_headers(row, spellings)
+    return tuple(name for name in names if name.lower() in sent)
+
+
+def _recording(
+    row: Endpoint, entry: HAREntry | None, spellings: Mapping[str, str], *, baseline: bool
+) -> LoggedInRecording:
+    withheld = _withheld(row, entry, spellings) if entry is not None else ()
     if entry is None or not baseline:
         return LoggedInRecording(
             endpoint_key=row.key,
@@ -248,6 +262,8 @@ def _recording(row: Endpoint, entry: HAREntry | None, *, baseline: bool) -> Logg
             media_type="",
             body=None,
             body_size=0,
+            host=row.host,
+            withheld_headers=withheld,
         )
     body = entry.response.body
     size = entry.response.body_size
@@ -260,6 +276,8 @@ def _recording(row: Endpoint, entry: HAREntry | None, *, baseline: bool) -> Logg
         media_type=declared_media_type(entry.response.content_type or ""),
         body=body,
         body_size=size if size > 0 else len((body or "").encode("utf-8")),
+        host=row.host,
+        withheld_headers=withheld,
     )
 
 
@@ -402,16 +420,17 @@ def select(
         key=lambda row: (row.fixture_entry_index is None, row.fixture_entry_index or 0),
     )
     logged_in = _logged_in_part(digest, har, scope_root)
+    spellings = header_spellings(digest)
     items: list[ProbeItem] = []
     skipped: list[Skip] = []
     for row in rows:
         candidates, baseline = _candidates(row, har, logged_in)
         if not candidates:
-            recording = _recording(row, None, baseline=False)
+            recording = _recording(row, None, spellings, baseline=False)
             skipped.append(Skip(recording=recording, reason="no_recording", host=row.host))
             continue
         entry, reason = _chosen(row, candidates, scope_root, secrets)
-        recording = _recording(row, entry, baseline=baseline)
+        recording = _recording(row, entry, spellings, baseline=baseline)
         if reason is None and len(items) >= limit:
             reason = "over_limit"
         if reason is not None:
@@ -428,10 +447,7 @@ def select(
 
 def _label(plan: ProbePlan, recording: LoggedInRecording, host: str) -> str:
     """The endpoint key, with *host* before its path when it is not the plan's."""
-    if host == plan.host:
-        return recording.endpoint_key
-    method, _, rest = recording.endpoint_key.partition(" ")
-    return f"{method} {host}{rest}"
+    return endpoint_label(recording.endpoint_key, "" if host == plan.host else host)
 
 
 def _shown_query(url: str) -> str:

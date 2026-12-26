@@ -155,6 +155,7 @@ Assertions: each class is as listed; the server log never shows the skipped requ
 ## Known limits
 
 - The time limits bound each socket read and the reads of a body, not a whole request. A server that keeps sending a byte within each socket timeout can hold the probe in the response headers, in repeated `100 Continue` answers, or in a chunk-size line. Ctrl+C ends such a run.
+- An answer whose fields say it is logged out while one of them is filled, such as `{"loggedIn": false, "user": null}`, is `other`: `false` is a value. Whether to read such flags is to be judged once the probe has run on real sites (#407).
 
 ## Decisions (repository owner, 2026-11-27, recorded on #376)
 
@@ -238,3 +239,9 @@ Writing the plan (`docs/superpowers/plans/2026-11-27-logged-out-probe.md`, Rulin
 64. With amendments 20, 21, and 49: a row holds one template of every host of the site and is named by one of them, so only the recordings of that host are replayed or compared with. When the fixture recording is another host's, a row without a baseline is replayed from its own host's first recording.
 65. The recordings of a row are judged in order only until one passes with a `User-Agent`.
 66. With amendment 57: in a GraphQL body, a variable or argument named exactly `key` or `code` is not a credential name (`metafield(key: "color")`, `country(code: "US")`). Every other rule still applies to the request, and a URL is judged as before, the GraphQL in it and a URL inside a body's string included.
+67. A chain that ends on a redirect the probe did not follow, with its host in scope (amendment 53, or a sixth redirect), is not a page: its class is `other` whatever the redirect declares, `runtime_raises` names no exception, it is never suggested, its stub has no note, and its digest line says `redirects did not end`. The file stores `unfollowed`.
+68. In place of amendment 25: `same_as_logged_in` compares shapes at every depth and with every key. Both caps of a shape are for display. JSON nested too deep to compare is `other`.
+69. The file stores `withheld_headers`, the custom headers (as the digest lists them, without `Authorization` and `Cookie`) that the replayed recording sent and the probe did not. When a 401 or 403 has any, the stub note names at most five, says that the refusal may be for the missing header, and no longer says that the endpoint needs no session check; an `html_for_non_html` note gains the same sentence. Such a refusal is suggested only when nothing else is, and the line then ends with `the refusal may be for a header the probe left out`. A `login_page` is judged as before, because a login page is not an answer to a missing header. `--endpoints-json` carries the field.
+70. The note of a `graphql_error` says `GraphQL errors` only for a GraphQL operation, and `errors` for any other endpoint.
+71. A digest line gives each status its own redirect target: `301 to /start, then 302 to idp.example, redirect_offsite`. A target on another host of the site is printed with its host. The file stores `redirects` (how many were followed), `final_location` (the last answer's own target), and `host` (the request's), and the suggested check names the host when it is not the primary one.
+72. In place of amendment 22's last sentence: the line is `suggested session check: none chosen`.

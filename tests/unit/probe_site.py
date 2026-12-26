@@ -65,6 +65,11 @@ Routes for single-request tests (GET, and POST where a method is kept or changed
                            ends before its Content-Length
     GET  /busy-corrupt     503, ``Retry-After: 5``, broken gzip
     GET  /short            200 text that ends before its Content-Length
+    GET  /json-loop        302 to /json-loop, declaring JSON
+    GET  /api/emptied      200 JSON, ``{"data": {"viewer": null}}``
+    GET  /api/errors       200 JSON, a list of errors and null data
+    /members               302 to /signin, which is 302 to itself
+    /to-offsite-later      301 to /promo
     /to-action             302 to /newsletter/unsubscribe?u=1
     /to-action-later       302 to /to-action
     /to-logout             302 to /logout
@@ -188,6 +193,9 @@ _GET_ROUTES: dict[str, tuple[int, bytes, str, dict[str, str]]] = {
     "/api/slow-down": (429, b'{"error": "slow down"}', _JSON, {"Retry-After": "30"}),
     "/api/after": (200, b'{"ok": true}', _JSON, {}),
     "/loop": (302, b"", _HTML, {"Location": "/loop"}),
+    "/json-loop": (302, b"{}", _JSON, {"Location": "/json-loop"}),
+    "/api/emptied": (200, b'{"data": {"viewer": null}}', _JSON, {}),
+    "/api/errors": (200, b'{"errors": [{"message": "no"}], "data": null}', _JSON, {}),
     "/ok-bad-location": (200, b"ok", "text/plain", {"Location": "http://[::1/x"}),
     "/base64": (200, "<html><body>café</body></html>".encode(), "text/html; charset=base64", {}),
     "/gzip": _encoded(gzip.compress(b"hello"), "gzip"),
@@ -249,6 +257,9 @@ _REDIRECTS: dict[str, tuple[int, str]] = {
     "/port-zero-offsite": (302, "https://elsewhere.example:0/x"),
     # send_header writes latin-1, so this puts the UTF-8 bytes on the wire.
     "/unicode-host": (302, "https://b\u00fccher.myshop.example/x".encode().decode("latin-1")),
+    "/members": (302, "/signin"),
+    "/signin": (302, "/signin"),
+    "/to-offsite-later": (301, "/promo"),
     "/to-action": (302, "/newsletter/unsubscribe?u=1"),
     "/to-action-later": (302, "/to-action"),
     "/to-logout": (302, "/logout"),

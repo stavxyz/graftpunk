@@ -163,7 +163,7 @@ def test_a_path_still_holding_a_value_is_not_empty_data() -> None:
 
 def test_the_walk_stops_at_depth_three() -> None:
     rec = _rec(body='{"a": {"b": {"c": {"d": 1}}}}')
-    assert classify(_resp(text='{"a": {"b": {"c": {"d": null}}}}'), rec).probe_class != "empty_data"
+    assert classify(_resp(text='{"a": {"b": {"c": {"d": null}}}}'), rec).probe_class == "other"
 
 
 def test_an_emptied_name_that_reads_as_a_value_is_counted_not_stored() -> None:
@@ -351,6 +351,10 @@ def test_an_entry_with_a_class_and_a_reason_is_refused() -> None:
         LoggedOutEntry("GET /a", 0, "GET", False, 1, not_probed="method", final_status=200)
     with pytest.raises(ValueError):
         LoggedOutEntry("GET /a", 0, "GET", False, 1)
+    with pytest.raises(ValueError):
+        LoggedOutEntry("GET /a", 0, "GET", False, 1, not_probed="method", redirects=1)
+    with pytest.raises(ValueError):
+        LoggedOutEntry("GET /a", 0, "GET", False, 1, probe_class="rejected", unfollowed=True)
 
 
 def test_a_login_page_without_a_signal_is_refused() -> None:
@@ -454,6 +458,62 @@ def test_only_a_list_answered_as_an_empty_list_is_an_emptied_list(
     assert (entry.probe_class, entry.emptied_count) == ("empty_data", 1)
     named = ((), ("x",)) if is_list else (("x",), ())
     assert (entry.emptied_paths, entry.emptied_lists) == named
+
+
+@pytest.mark.parametrize(
+    ("live", "dead"),
+    [
+        ('{"a": {"b": {"c": [{"id": 1}], "n": 1}}}', '{"a": {"b": {"c": [], "n": 1}}}'),
+        ('{"a": [[{"b": {"id": "u1"}}]]}', '{"a": [[{"b": null}]]}'),
+        ('{"a": {"b": {"c": {"d": {"e": {"f": 1}}}}}}', '{"a": {"b": {"c": {"d": {"e": {}}}}}}'),
+    ],
+)
+def test_a_difference_below_the_display_depth_is_no_same_answer(live: str, dead: str) -> None:
+    assert classify(_resp(text=dead), _rec(body=live)).probe_class == "other"
+    assert classify(_resp(text=live), _rec(body=live)).probe_class == "same_as_logged_in"
+
+
+def test_a_very_deep_answer_is_classed() -> None:
+    deep = '{"a":' * 900 + "1" + "}" * 900
+    assert classify(_resp(text=deep), _rec(body=deep)).probe_class in {
+        "same_as_logged_in",
+        "other",
+    }
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"media_type": "text/html", "text": "", "final_url": "https://myshop.example/login"},
+        {"media_type": "text/html", "text": LOGIN_FORM},
+        {"media_type": "text/html", "text": "<p>Moved</p>"},
+        {"text": "{}"},
+        {"text": '{"id": "u2"}'},
+    ],
+)
+def test_a_redirect_that_was_not_followed_is_no_page(kw: dict[str, Any]) -> None:
+    entry = classify(_resp(first_status=302, final_status=302, unfollowed=True, **kw), _rec())
+    assert (entry.probe_class, entry.login_signal, entry.unfollowed) == ("other", None, True)
+    assert runtime_raises(entry, "request_json") is None
+    assert runtime_raises(entry, "request_text") is None
+
+
+def test_the_entry_keeps_the_request_and_the_last_redirect() -> None:
+    answer = _resp(
+        first_status=301,
+        first_location="https://myshop.example/start",
+        final_status=302,
+        final_location="https://api.myshop.example/orders/12345678?next=/x",
+        redirects=1,
+        unfollowed=True,
+    )
+    entry = classify(answer, _rec(host="myshop.example", withheld_headers=("X-Shop-Client",)))
+    assert entry.final_location == Location("https", "api.myshop.example", "/orders/{order_id}")
+    assert (entry.redirects, entry.host, entry.withheld_headers) == (
+        1,
+        "myshop.example",
+        ("X-Shop-Client",),
+    )
 
 
 def test_a_key_past_the_twelfth_is_compared() -> None:

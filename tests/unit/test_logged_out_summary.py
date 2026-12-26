@@ -114,9 +114,7 @@ def test_no_candidate_means_no_suggestion() -> None:
         _out(_e("same_as_logged_in"), _e("login_page", login_signal="auth_path", entry_index=1))
     )
     assert s.suggested is None
-    assert describe_summary(s)[1] == (
-        "suggested session check: none chosen; see the note on each endpoint"
-    )
+    assert describe_summary(s)[1] == ("suggested session check: none chosen")
 
 
 def test_every_probed_endpoint_rejected_warns_of_bot_defence() -> None:
@@ -194,6 +192,71 @@ def test_every_probed_endpoint_rejected_warns_of_bot_defence() -> None:
                 media_type="text/html",
             ),
             "logged out: 302 to /x, text/html, other",
+        ),
+        (
+            _e(
+                "redirect_offsite",
+                first_status=301,
+                location=Location("https", "myshop.example", "/start"),
+                redirects=1,
+                final_status=302,
+                final_location=Location("https", "idp.example", "/authorize"),
+                offsite_host="idp.example",
+            ),
+            "logged out: 301 to /start, then 302 to idp.example, redirect_offsite",
+        ),
+        (
+            _e(
+                "redirect_offsite",
+                host="myshop.example",
+                first_status=302,
+                location=Location("https", "sso.myshop.example", "/start"),
+                redirects=1,
+                final_status=302,
+                final_location=Location("https", "idp.example", "/authorize"),
+                offsite_host="idp.example",
+                media_type="text/html",
+            ),
+            "logged out: 302 to sso.myshop.example/start, then 302 to idp.example, text/html, "
+            "redirect_offsite",
+        ),
+        (
+            _e(
+                "other",
+                host="myshop.example",
+                first_status=302,
+                location=Location("https", "myshop.example", "/start"),
+                redirects=1,
+                final_status=302,
+                final_location=Location("http", "myshop.example", "/start"),
+                media_type="text/html",
+                unfollowed=True,
+            ),
+            "logged out: 302 to /start, then 302 to /start, text/html, redirects did not end, "
+            "other",
+        ),
+        (
+            _e(
+                "other",
+                host="myshop.example",
+                first_status=302,
+                location=Location("https", "myshop.example", "/loop"),
+                redirects=5,
+                final_status=302,
+                media_type="text/html",
+                unfollowed=True,
+            ),
+            "logged out: 302 to /loop, then 302 text/html, redirects did not end, other",
+        ),
+        (
+            _e(
+                "rejected",
+                host="b\u00fccher.myshop.example",
+                first_status=302,
+                location=Location("https", "xn--bcher-kva.myshop.example", "/x"),
+                final_status=401,
+            ),
+            "logged out: 302 to /x, then 401, rejected",
         ),
         (_e(not_probed="secret_value"), "logged out: not probed (secret_value)"),
         (_e(not_probed="request_failed"), "logged out: request failed"),
@@ -328,6 +391,48 @@ def test_a_graphql_error_is_suggested_when_nothing_better_is() -> None:
 )
 def test_a_graphql_error_that_proves_nothing_is_not_suggested(kw: dict[str, Any]) -> None:
     assert summarize(_out(_errors(**kw))).suggested is None
+
+
+def test_a_refusal_that_may_be_for_a_withheld_header_is_suggested_last() -> None:
+    doubtful = _e("rejected", entry_index=0, recorded_size=1, withheld_headers=("X-Api-Key",))
+    others = (
+        _e("rejected", entry_index=1, recorded_size=500),
+        # A login page is no refusal of a header.
+        _e(
+            "login_page",
+            login_signal="login_form",
+            entry_index=2,
+            withheld_headers=("X-Api-Key",),
+        ),
+        _e("empty_data", graphql=True, entry_index=3, emptied_paths=("data.a",), emptied_count=1),
+        _errors(entry_index=4),
+    )
+    for other in others:
+        assert summarize(_out(doubtful, other)).suggested == other
+    s = summarize(_out(doubtful, _e("same_as_logged_in", entry_index=5)))
+    assert s.suggested == doubtful
+    assert describe_summary(s)[1] == (
+        "suggested session check: GET /api/me, rejected: request_json raises "
+        "SessionRejectedError on a dead session there; the refusal may be for a header the probe "
+        "left out"
+    )
+
+
+def test_a_suggestion_on_another_host_names_it() -> None:
+    stock = _e("rejected", endpoint_key="GET /stock", host="api.myshop.example")
+    s = summarize(_out(stock), primary_host="myshop.example")
+    assert describe_summary(s)[1].startswith(
+        "suggested session check: GET api.myshop.example/stock, rejected: "
+    )
+    own = summarize(_out(stock), primary_host="api.myshop.example")
+    assert describe_summary(own)[1].startswith("suggested session check: GET /stock, rejected: ")
+
+
+@pytest.mark.parametrize("probe_class", ["empty_data", "graphql_error"])
+def test_a_redirect_that_was_not_followed_holds_no_check(probe_class: str) -> None:
+    # Only a hand-edited file could pair these, and it is refused.
+    with pytest.raises(ValueError, match="not followed"):
+        _e(probe_class, graphql=True, unfollowed=True)
 
 
 def test_describe_shows_at_most_five_emptied_names() -> None:

@@ -20,7 +20,7 @@ from graftpunk.har.digest import DigestSource, RunDigest, digest
 from graftpunk.har.logged_out import describe_summary, run_facts
 from graftpunk.observe.probe import write_logged_out
 from tests.unit.cli_harness import strip_ansi
-from tests.unit.probe_har import write_probe_run
+from tests.unit.probe_har import CUSTOM_HEADER, write_probe_run
 from tests.unit.probe_site import ProbeSite, run_probe
 from tests.unit.test_scaffold_cli import runner
 
@@ -97,12 +97,53 @@ def _edit_entry(run_dir: Path, key: str, **changes: object) -> None:
 
 
 def test_a_caught_endpoint_needs_no_check(probed: Path) -> None:
+    _edit_entry(probed, "GET /api/me", withheld_headers=[])
     stub = _note(probed, "api_me")
     assert (
         "Logged out, this endpoint answered HTTP 401: request_json raises SessionRejectedError "
         "then, so it needs no session check of its own (gp observe probe)."
     ) in stub
     assert "GP-FILL: logged out" not in stub
+
+
+_WITHHELD = (
+    "The probe did not send {}, which the recording did, so the refusal may be for the missing "
+    "header rather than the missing session"
+)
+
+
+@pytest.mark.parametrize(
+    ("names", "shown"),
+    [
+        (["X-Api-Key"], "X-Api-Key"),
+        (
+            [f"X-Part-{c}" for c in "ABCDEFG"],
+            "X-Part-A, X-Part-B, X-Part-C, X-Part-D, X-Part-E, 2 more",
+        ),
+    ],
+)
+def test_a_refusal_names_the_headers_the_probe_left_out(
+    probed: Path, names: list[str], shown: str
+) -> None:
+    for key in ("GET /api/me", "GET /print/1", "GET /api/export"):
+        _edit_entry(probed, key, withheld_headers=names)
+    me = _note(probed, "api_me")
+    assert "answered HTTP 401: request_json raises SessionRejectedError then" in me
+    assert "needs no session check" not in me
+    for stub in (me, _note(probed, "print_1"), _note(probed, "api_export")):
+        assert _WITHHELD.format(shown) in stub
+
+
+def test_other_answers_say_nothing_of_a_withheld_header(probed: Path) -> None:
+    for name in ("viewer", "cart", "account", "orders", "api_catalog"):
+        assert "did not send" not in _note(probed, name)
+
+
+def test_the_recordings_custom_headers_are_the_withheld_ones(probed: Path) -> None:
+    doc = json.loads((probed / "logged-out.json").read_text(encoding="utf-8"))
+    (me,) = [e for e in doc["entries"] if e["endpoint_key"] == "GET /api/me"]
+    # The recording also sent a Cookie, an Authorization, a Referer, and an Origin.
+    assert me["withheld_headers"] == [CUSTOM_HEADER]
 
 
 def test_a_login_form_caught_by_request_json_says_so(tmp_path: Path, probe_site: ProbeSite) -> None:
@@ -239,7 +280,7 @@ def test_graphql_error_on_a_text_stub_parses_first(probed: Path) -> None:
     stub = _note(probed, "orders")
     assert "request_json" not in stub
     assert (
-        f"{GP_FILL_MARKER}: logged out, this endpoint answers with GraphQL errors and no data, "
+        f"{GP_FILL_MARKER}: logged out, this endpoint answers with errors and no data, "
         "which request_text returns as text, deciding by status alone; parse what it returns and "
         'check it, for example: body = json.loads(text), then if body.get("errors") and '
         'body.get("data") is None: raise SessionRejectedError(...)'
@@ -269,7 +310,7 @@ def test_add_command_stubs_carry_the_note(probed: Path) -> None:
     d = _digest(probed)
     (command,) = planned_commands(d, (CommandSelection("api_me", "GET", "/api/me", ""),))
     rendered = render_command(command, d, "https://myshop.example")
-    assert "needs no session check of its own" in _flat("\n".join(rendered.lines))
+    assert "answered HTTP 401: request_json raises" in _flat("\n".join(rendered.lines))
 
 
 def test_empty_data_with_no_stored_path_names_no_key(probed: Path) -> None:
@@ -306,6 +347,28 @@ def test_graphql_errors_get_their_check(probed: Path) -> None:
         "which request_json returns as JSON; check it, for example: "
         'if body.get("errors") and body.get("data") is None: raise SessionRejectedError(...)'
     ) in stub
+
+
+def test_errors_of_an_endpoint_that_is_not_graphql_are_not_called_graphql(probed: Path) -> None:
+    _edit_entry(probed, "GET /api/catalog", **{"class": "graphql_error"})
+    stub = _note(probed, "api_catalog")
+    assert (
+        "logged out, this endpoint answers with errors and no data, which request_json returns "
+        "as JSON; check it"
+    ) in stub
+    assert "GraphQL" not in stub
+
+
+def test_graphql_errors_on_a_text_stub_keep_the_name(probed: Path) -> None:
+    _edit_entry(
+        probed,
+        "GET /orders",
+        **{"class": "graphql_error"},
+        login_signal=None,
+        final_status=200,
+        graphql=True,
+    )
+    assert "this endpoint answers with GraphQL errors and no data" in _note(probed, "orders")
 
 
 def test_html_on_a_text_stub_says_status_will_not_catch_it(probed: Path) -> None:
@@ -469,6 +532,20 @@ def test_emptied_lists_alone_write_no_check(
     stub = _note(probed, name)
     assert f"Logged out, this endpoint answers 200 with {said} (gp observe probe)." in stub
     assert "raise SessionRejectedError" not in stub
+
+
+def test_an_emptied_field_without_a_name_beside_a_list_is_still_checked(probed: Path) -> None:
+    _edit_entry(
+        probed,
+        "POST /graphql (Viewer)",
+        emptied_paths=[],
+        emptied_check=None,
+        emptied_lists=["data.orders"],
+        emptied_count=2,
+    )
+    stub = _note(probed, "viewer")
+    assert "data.orders, 1 more empty, which no status check sees; check the field" in stub
+    assert "cannot tell a dead session" not in stub
 
 
 def test_an_empty_data_note_names_at_most_five_fields(probed: Path) -> None:

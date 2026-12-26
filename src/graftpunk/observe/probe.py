@@ -4,9 +4,9 @@ touches the network.
 :func:`send` replays a :class:`~graftpunk.har.probe_select.ProbePlan` one request
 at a time with a session that carries no cookie, credential, or environment
 default, follows redirects by hand only while they stay in the plan's scope and
-name no action, and stops sending once the site says it is rate limiting. :func:`finish` turns
-the plan and its outcomes into the run's entries and file-level facts
-(logged-out probe spec, 2026-11-27).
+name no action, and stops sending once the site says it is rate limiting.
+:func:`finish` turns the plan and its outcomes into the run's entries and file-level
+facts (logged-out probe spec, 2026-11-27).
 """
 
 from __future__ import annotations
@@ -338,6 +338,7 @@ def _fetch(
     # (status, absolute Location or "") of each hop received
     hops: list[tuple[int, str]] = []
     offsite_host = ""
+    unfollowed = False
     while True:
         if hops or not first:
             sleep(delay)
@@ -361,6 +362,7 @@ def _fetch(
         # hops counts the responses before this one, so at MAX_REDIRECTS this
         # is request MAX_REDIRECTS + 1: the chain ends here, Location unread.
         if status not in _REDIRECT_STATUSES or not location or len(hops) >= MAX_REDIRECTS:
+            unfollowed = status in _REDIRECT_STATUSES and bool(location)
             hops.append((status, ""))
             break
         try:
@@ -373,6 +375,7 @@ def _fetch(
             offsite_host = refused_host
             break
         if not _is_followed(url, target):
+            unfollowed = True
             break
         response.close()
         if status == 303 or (status in (301, 302) and method == "POST"):
@@ -400,6 +403,9 @@ def _fetch(
         headers_sent=tuple(names.values()),
         proxy_used=proxy_used,
         cut=cut,
+        final_location=hops[-1][1],
+        redirects=len(hops) - 1,
+        unfollowed=unfollowed,
     )
 
 

@@ -81,7 +81,9 @@ def test_json_carries_the_entry_and_the_summary(probed: Path) -> None:
     rendered = json.loads(render_json(_digest(probed)))
     me = next(e for e in rendered["endpoints"] if e["template"] == "/api/me")
     assert me["logged_out"]["probe_class"] == "rejected"
-    assert rendered["logged_out_summary"]["suggested"]["endpoint_key"] == "GET /api/me"
+    # GET /api/me may have been refused for the custom header the recording sent.
+    suggested = rendered["logged_out_summary"]["suggested"]
+    assert suggested["endpoint_key"] == "POST /graphql (Viewer)"
     assert "logged_out_ignored" not in rendered
 
 
@@ -95,6 +97,7 @@ def test_endpoints_json_carries_logged_out_on_probed_entries_only(probed: Path) 
         "media_type": "application/json",
         "emptied_paths": [],
         "emptied_lists": [],
+        "withheld_headers": ["X-Shop-Client"],
     }
     viewer = next(e for e in projected["endpoints"] if e.get("operation") == "Viewer")
     assert viewer["logged_out"]["emptied_paths"] == ["data.viewer"]

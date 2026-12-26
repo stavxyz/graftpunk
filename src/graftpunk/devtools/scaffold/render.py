@@ -83,6 +83,8 @@ from graftpunk.har.logged_out import (
     LoggedOutEntry,
     RuntimeCall,
     emptied_names,
+    listed,
+    may_be_for_a_header,
     runtime_catches,
     runtime_raises,
 )
@@ -2220,6 +2222,14 @@ def _logged_out_notes(endpoint: Endpoint, call: RuntimeCall) -> list[str]:
     return notes
 
 
+def _withheld_sentence(entry: LoggedOutEntry) -> str:
+    names = _comment_safe(listed(entry.withheld_headers))
+    return (
+        f"The probe did not send {names}, which the recording did, so the refusal may be for "
+        "the missing header rather than the missing session."
+    )
+
+
 def _logged_out_advice(entry: LoggedOutEntry, call: RuntimeCall) -> list[str]:
     """What :func:`_logged_out_notes` says about *entry*'s answer itself."""
     # Both calls raise a status error before reading the body, so advice about the
@@ -2228,6 +2238,11 @@ def _logged_out_advice(entry: LoggedOutEntry, call: RuntimeCall) -> list[str]:
     if entry.probe_class != "rejected" and status is not None and status >= 400:
         return []
     if runtime_catches(entry, call):
+        if may_be_for_a_header(entry):
+            return [
+                f"Logged out, this endpoint answered HTTP {status}: {call} raises "
+                f"SessionRejectedError then (gp observe probe). {_withheld_sentence(entry)}"
+            ]
         answered = f"HTTP {status}" if entry.probe_class == "rejected" else "a login form"
         return [
             f"Logged out, this endpoint answered {answered}: {call} raises "
@@ -2250,6 +2265,7 @@ def _logged_out_advice(entry: LoggedOutEntry, call: RuntimeCall) -> list[str]:
                 f"password form, so {call} raises {raised} there, not SessionRejectedError; "
                 "catch it and raise SessionRejectedError(...) for a dead session."
             ]
+    withheld = [_withheld_sentence(entry)] if entry.withheld_headers else []
     # request_text hands a JSON answer back unparsed.
     as_text = "request_text returns as text, deciding by status alone; parse what it returns"
     if entry.probe_class == "empty_data":
@@ -2288,13 +2304,15 @@ def _logged_out_advice(entry: LoggedOutEntry, call: RuntimeCall) -> list[str]:
         )
         return [f"{opening} {as_text} {advice}"]
     if entry.probe_class == "graphql_error":
+        errors = "GraphQL errors" if entry.graphql else "errors"
         if call == "request_json":
+            what = "operation" if entry.graphql else "endpoint"
             return [
-                f"{lead} this operation answers with GraphQL errors and no data, which "
+                f"{lead} this {what} answers with {errors} and no data, which "
                 f"request_json returns as JSON; check it, for example: {GRAPHQL_ERROR_CHECK}"
             ]
         return [
-            f"{lead} this endpoint answers with GraphQL errors and no data, which {as_text} "
+            f"{lead} this endpoint answers with {errors} and no data, which {as_text} "
             f"and check it, for example: body = json.loads(text), then {GRAPHQL_ERROR_CHECK}"
         ]
     if entry.probe_class == "html_for_non_html":
@@ -2302,13 +2320,15 @@ def _logged_out_advice(entry: LoggedOutEntry, call: RuntimeCall) -> list[str]:
             return [
                 f"{lead} this endpoint answers an HTML page where the recording held another "
                 "type, and status alone will not catch a dead session here; check the text and "
-                "raise SessionRejectedError(...)."
+                "raise SessionRejectedError(...).",
+                *withheld,
             ]
         if raised == "UnexpectedResponseError":
             return [
                 f"{lead} this endpoint answers an HTML page that is not a login form, so "
                 f"{call} raises {raised}, not SessionRejectedError, on a dead session; catch "
-                "it and raise SessionRejectedError(...) for a dead session."
+                "it and raise SessionRejectedError(...) for a dead session.",
+                *withheld,
             ]
     if entry.probe_class == "same_as_logged_in":
         return [

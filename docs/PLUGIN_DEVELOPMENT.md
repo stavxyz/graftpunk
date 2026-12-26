@@ -1263,7 +1263,7 @@ After a probe, the digest adds one line to each endpoint's block. Some examples:
 - logged out: 302 to elsewhere.example, application/json, redirect_offsite
 - logged out: 200 application/json, empty_data (data.viewer, data.orders)
 - logged out: 200 text/html, cut, other
-- logged out: request failed (ProxyError)
+- logged out: request failed (ConnectionError)
 - logged out: not probed (method)
 ```
 
@@ -1294,7 +1294,7 @@ an endpoint whose baseline is JSON, chosen in this order:
 When none qualifies, the line says so:
 
 ```text
-suggested session check: none chosen; see the note on each endpoint
+suggested session check: none chosen
 ```
 
 A 401 or 403 does not always mean the missing session. A site with bot defence

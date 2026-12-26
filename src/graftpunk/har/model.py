@@ -78,12 +78,20 @@ def endpoint_key(method: str, template: str, operation: str = "") -> str:
 _ID_KEY = "{key}"
 
 
-def shape_of(value: Any, depth: int = 0, *, max_keys: int | None = SHAPE_MAX_KEYS) -> ShapeNode:
-    """The shape of *value* to :data:`SHAPE_MAX_DEPTH`, an object keeping its first
-    *max_keys* keys. The cap is for display; None keeps every key, for a caller that
-    compares two shapes."""
+def shape_of(
+    value: Any,
+    depth: int = 0,
+    *,
+    max_keys: int | None = SHAPE_MAX_KEYS,
+    max_depth: int | None = SHAPE_MAX_DEPTH,
+) -> ShapeNode:
+    """The shape of *value* to *max_depth*, an object keeping its first *max_keys*
+    keys. The caps are for display; None lifts either, for a caller that compares two
+    shapes, and a value nested past Python's recursion limit then raises
+    ``RecursionError``."""
+    too_deep = max_depth is not None and depth >= max_depth
     if isinstance(value, dict):
-        if depth >= SHAPE_MAX_DEPTH:
+        if too_deep:
             return ShapeNode(kind="object", truncated=bool(value))
         # A key holding an id (a map keyed by account or order ids) is data, not
         # a field: every such key becomes one "{key}", whose shape is the first
@@ -94,14 +102,16 @@ def shape_of(value: Any, depth: int = 0, *, max_keys: int | None = SHAPE_MAX_KEY
         for key, child in value.items():
             name = _ID_KEY if map_of_ids or holds_an_id(key) else key
             if name not in children:
-                children[name] = shape_of(child, depth + 1, max_keys=max_keys)
+                children[name] = shape_of(child, depth + 1, max_keys=max_keys, max_depth=max_depth)
         truncated = max_keys is not None and len(children) > max_keys
         kept = dict(list(children.items())[:max_keys])
         return ShapeNode(kind="object", children=kept, truncated=truncated)
     if isinstance(value, list):
-        if depth >= SHAPE_MAX_DEPTH:
+        if too_deep:
             return ShapeNode(kind="array", truncated=bool(value))
-        item = shape_of(value[0], depth + 1, max_keys=max_keys) if value else None
+        item = (
+            shape_of(value[0], depth + 1, max_keys=max_keys, max_depth=max_depth) if value else None
+        )
         return ShapeNode(kind="array", item=item)
     if isinstance(value, bool):
         return ShapeNode(kind="boolean")

@@ -118,6 +118,7 @@ def _entry(
     media_type: str = _JSON,
     body: str | None = None,
     body_type: str = _JSON,
+    custom_header: bool = False,
 ) -> dict:
     headers = {
         "User-Agent": "Mozilla/5.0 (probe test)",
@@ -125,7 +126,7 @@ def _entry(
         "Accept-Language": "en-US",
         "Cookie": f"sid={_COOKIE}",
         "Authorization": "Bearer recorded-token-1",
-        _CUSTOM_HEADER: "web-7",
+        **({_CUSTOM_HEADER: "web-7"} if custom_header else {}),
     }
     request: dict = {
         "method": method,
@@ -152,7 +153,7 @@ def _entry(
 
 def _recording(base: str) -> list[dict]:
     return [
-        _entry("GET", f"{base}/api/me", '{"id": 7}'),
+        _entry("GET", f"{base}/api/me", '{"id": 7}', custom_header=True),
         _entry("POST", f"{base}/graphql", '{"data": {"viewer": {"id": 7}}}', body=_QUERY),
         _entry("POST", f"{base}/graphql", '{"data": {"del": true}}', body=_MUTATION),
         _entry("GET", f"{base}/account", "<h1>Hello</h1>", media_type=_HTML),
@@ -302,13 +303,15 @@ def _shop_recording() -> list[dict]:
     ]
 
 
-def _other_answers() -> list[dict]:
-    """A run whose answers give the digest lines the first one has no example of."""
+def _other_answers(base: str) -> list[dict]:
+    """A run whose answers give the digest lines the first one has no example of. *base*
+    is the local site's own address: a connection it drops is a ``ConnectionError``
+    there, as it is for most users, and a ``ProxyError`` through a proxy."""
     return [
-        _entry("GET", f"{_SHOP}/partner", "<h1>Partner</h1>", media_type=_HTML),
-        _entry("GET", f"{_SHOP}/reports", "<h1>Reports</h1>", media_type=_HTML),
-        _entry("GET", f"{_SHOP}/hangup", "{}"),
-        _entry("DELETE", f"{_SHOP}/api/items/1", "{}"),
+        _entry("GET", f"{base}/partner", "<h1>Partner</h1>", media_type=_HTML),
+        _entry("GET", f"{base}/reports", "<h1>Reports</h1>", media_type=_HTML),
+        _entry("GET", f"{base}/hangup", "{}"),
+        _entry("DELETE", f"{base}/api/items/1", "{}"),
     ]
 
 
@@ -338,14 +341,16 @@ def test_the_guides_example_output_is_what_the_commands_print(
 ) -> None:
     for name in (*PROXY_VARIABLES, "NETRC", "GRAFTPUNK_SESSION"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{local_site.port}")
+    local = f"http://127.0.0.1:{local_site.port}"
+    monkeypatch.setenv("http_proxy", local)
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("COLUMNS", "400")
     monkeypatch.setattr("graftpunk.observe.OBSERVE_BASE_DIR", tmp_path / "observe")
     monkeypatch.setattr("graftpunk.cli.observe_commands.OBSERVE_BASE_DIR", tmp_path / "observe")
     printed = [
         _gp_output(tmp_path, "myshop", _shop_recording()),
-        _gp_output(tmp_path, "answers", _other_answers()),
+        _gp_output(tmp_path, "answers", _other_answers(local)),
         _gp_output(tmp_path, "items", [_entry("GET", f"{_SHOP}/api/items", '{"items": [1]}')]),
     ]
     lines = {line for output in printed for line in output.splitlines()}
