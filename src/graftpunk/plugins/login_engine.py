@@ -228,8 +228,8 @@ async def _wait_for_element(
 async def wait_for_element(tab: Any, selector: str, *, timeout: float = 30.0) -> Any:
     """Wait until *selector* matches in a plugin's own ``login()``, and return the match.
 
-    nodriver's ``tab.select`` raises when the page navigates while it looks, as a page
-    does after a sign-in, and returns None when nothing appears. This looks again
+    nodriver's ``tab.select`` can raise when the page navigates while it looks, as a
+    page does after a sign-in, and returns None when nothing appears. This looks again
     after an error, and raises when nothing appears in time.
 
     Args:
@@ -609,8 +609,9 @@ async def fill_field(tab: Any, selector: str, value: str, *, name: str = "") -> 
         PluginError: The field was not found, stayed disabled, or matched only hidden
             elements when there were several; it could not be typed into; or it was
             empty after the last attempt. Each attempt waits up to 30 seconds for the
-            field to appear and as long again for it to become usable, as long as the
-            browser answers.
+            field to appear and as long again for it to become usable. A browser that
+            does not answer, as while a page's ``alert()`` is open, is waited for with
+            no limit.
     """
     field_name = name or selector
     try:

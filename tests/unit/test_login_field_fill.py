@@ -13,6 +13,7 @@ Read-back protocol: the page-side JS returns ``JSON.stringify({found, value})``.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -470,3 +471,6 @@ class TestPublicWaitForElement:
     async def test_a_timeout_of_nothing_is_refused(self) -> None:
         with pytest.raises(ValueError, match="more than 0"):
             await wait_for_element(MagicMock(), "#account", timeout=0)
+
+    def test_the_default_timeout_is_the_documented_one(self) -> None:
+        assert inspect.signature(wait_for_element).parameters["timeout"].default == 30

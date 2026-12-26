@@ -6,7 +6,8 @@ site is contacted): a plain field, a field already holding text, a field the pag
 replaces the moment it is typed into, a field that upper-cases what it is given, a
 hidden copy ahead of the visible field, and a field that empties itself on every
 key, which must be refused. Then it waits, three times, for an element that appears
-only after five pages that each move on by script, served from 127.0.0.1. Run it
+only after five pages that each move on by script, served from 127.0.0.1, and once
+on a page held by an ``alert()``, where the wait must end on time. Run it
 after a change to how a login fills its fields or finds its elements, and after a
 nodriver upgrade.
 
@@ -85,6 +86,19 @@ async def arrives(tab: object, origin: str) -> str:
     return "arrived"
 
 
+async def held(tab: object) -> str:
+    """``ended`` when a wait on a page held by an ``alert()`` ends at its timeout."""
+    page = await tab.get("data:text/html,<script>setTimeout(() => alert(1), 200)</script>")  # type: ignore[attr-defined]
+    await asyncio.sleep(1)
+    try:
+        await asyncio.wait_for(wait_for_element(page, "#done", timeout=2), 6)
+    except PluginError:
+        return "ended"
+    except TimeoutError:
+        return "still waiting after 6 s"
+    return "matched something"
+
+
 async def main() -> int:
     import nodriver
 
@@ -106,6 +120,10 @@ async def main() -> int:
                 got = await arrives(browser, f"http://127.0.0.1:{server.server_port}")
                 failed += got != "arrived"
                 print(f"{'ok  ' if got == 'arrived' else 'FAIL'} wait through five pages: {got}")
+            # Last: the page stays held, and its tab with it.
+            got = await held(browser)
+            failed += got != "ended"
+            print(f"{'ok  ' if got == 'ended' else 'FAIL'} wait on a page held by alert(): {got}")
         finally:
             server.shutdown()
             browser.stop()
