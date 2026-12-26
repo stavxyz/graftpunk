@@ -2207,7 +2207,8 @@ parameter as a flag with a negative:
 `flag` key replaces the option's declared name. `--archived` passes `True`,
 `--no-archived` passes `False`, and with neither the handler receives `None`.
 `ctx.request_json` sends those as `archived=true`, `archived=false`, and no
-`archived` at all; the digest types a parameter as `bool` only when the site
+`archived` at all (a call on `ctx.session` itself does not: `requests` sends
+`archived=True`); the digest types a parameter as `bool` only when the site
 sent that lowercase spelling, so the request matches the recording. In a JSON
 body the stub sends a JSON boolean, and leaves the field out when neither flag
 is given. When `--no-archived` is already another option of the same command
@@ -2218,7 +2219,10 @@ the stub says why `false` cannot be sent.
 
 A `list[...]` parameter is a repeatable option, `click_kwargs={"multiple": True}`
 (`--id 1 --id 2`), typed by its element when that is `int` or `float`; the
-handler receives a list, or `None` when the option is not given. `requests`
+handler receives a list, or `None` when the option is not given. With an
+explicit `params=` list, a default in the handler's signature (`ids=()`) is
+never used, because every declared option is passed: pass `default=[]` to
+`PluginParamSpec.option` to get an empty list. `requests`
 sends a list in `params` or `data` as repeated keys (`id=1&id=2`), the way the
 site sent it, and a JSON body gets a JSON array. A JSON body field no option can
 send as recorded (an `object`, a `mixed` value, or an array of objects,
