@@ -17,7 +17,7 @@ from __future__ import annotations
 import itertools
 import re
 from collections.abc import Mapping, Sequence, Set
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import parse_qsl, urlsplit
 
 from graftpunk.har.digest import (
@@ -41,6 +41,7 @@ from graftpunk.har.paths import (
 )
 from graftpunk.har.probe_url import (
     body_reason,
+    decoded_forms,
     graphql_reason,
     holds_a_credential,
     holds_a_jwt,
@@ -66,6 +67,9 @@ __all__ = [
 _SENT_HEADERS = ("User-Agent", "Accept", "Accept-Language")
 _MAX_SHOWN_PARAMETERS = 5
 _PLAIN_WORD_RE = re.compile(r"[A-Za-z]+(?:[_-][A-Za-z]+)*")
+_HIDDEN = "{hidden}"
+# A shorter secret is in ordinary words by chance, and hiding those hides the plan.
+_MIN_HIDDEN_SECRET = 4
 _JSON_BODY = ("Content-Type", "application/json")
 _WARNING = (
     "These requests go to the live site from this machine.",
@@ -114,12 +118,14 @@ class Skip:
 @dataclass(frozen=True)
 class ProbePlan:
     """What a probe of one run sends, and what it skips. *scope_root* is part of
-    the plan, so ``send`` judges a redirect by the plan alone."""
+    the plan, so ``send`` judges a redirect by the plan alone. *hidden* holds the
+    recorded secrets no printed line may show."""
 
     host: str
     items: tuple[ProbeItem, ...]
     skipped: tuple[Skip, ...]
     scope_root: str
+    hidden: frozenset[str] = field(default=frozenset(), repr=False)
 
     def in_scope(self, host: str) -> bool:
         return host_in_scope(host, self.scope_root)
@@ -241,11 +247,15 @@ def _candidates(
 
 def _withheld(row: Endpoint, entry: HAREntry, spellings: Mapping[str, str]) -> tuple[str, ...]:
     """The custom headers *entry* sent, which the probe never sends, as the digest prints
-    them; without ``Authorization``, since the probe is meant to go without a session."""
+    them; without ``Authorization``, since the probe is meant to go without a session.
+    ``X-Requested-With`` counts though the digest calls it standard: sites refuse a
+    request without it. ``Referer`` and ``Origin`` do not: a browser sends them on nearly
+    every request, so they would put every refusal in doubt."""
     sent = {name.lower() for name in entry.request.headers}
     sent -= {"authorization", "proxy-authorization", "cookie"}
-    names = printable_custom_headers(row, spellings)
-    return tuple(name for name in names if name.lower() in sent)
+    names = [name for name in printable_custom_headers(row, spellings) if name.lower() in sent]
+    names += [name for name in entry.request.headers if name.lower() == "x-requested-with"][:1]
+    return tuple(sorted(names))
 
 
 def _recording(
@@ -442,24 +452,51 @@ def select(
         items=tuple(items),
         skipped=tuple(skipped),
         scope_root=scope_root,
+        hidden=frozenset(form for form in secrets.values if len(form) >= _MIN_HIDDEN_SECRET),
     )
 
 
+def _is_hidden(plan: ProbePlan, text: str) -> bool:
+    return any(secret in form for form in decoded_forms(text) for secret in plan.hidden)
+
+
+def _shown_key(plan: ProbePlan, endpoint_key: str) -> str:
+    """*endpoint_key* with ``{hidden}`` for each path segment, and for an operation's
+    name, that holds a recorded secret."""
+    method, _, rest = endpoint_key.partition(" ")
+    path, _, operation = rest.partition(" (")
+    path = "/".join(_HIDDEN if _is_hidden(plan, part) else part for part in path.split("/"))
+    if _is_hidden(plan, path):  # one that holds a slash
+        path = f"/{_HIDDEN}"
+    if operation:
+        operation = f" ({_HIDDEN})" if _is_hidden(plan, operation[:-1]) else f" ({operation}"
+    return f"{method} {path}{operation}"
+
+
 def _label(plan: ProbePlan, recording: LoggedInRecording, host: str) -> str:
-    """The endpoint key, with *host* before its path when it is not the plan's."""
-    return endpoint_label(recording.endpoint_key, "" if host == plan.host else host)
+    """The endpoint key as it may be printed (:func:`_shown_key`), with *host* before
+    its path when it is not the plan's."""
+    key = _shown_key(plan, recording.endpoint_key)
+    return endpoint_label(key, "" if host == plan.host else host)
 
 
-def _shown_query(url: str) -> str:
+def _shown_parameter(plan: ProbePlan, name: str, value: str) -> str:
+    if _is_hidden(plan, name):
+        return _HIDDEN
+    if not (_PLAIN_WORD_RE.fullmatch(value) and printable_name(value)):
+        return name
+    return f"{name}={_HIDDEN if _is_hidden(plan, value) else value}"
+
+
+def _shown_query(plan: ProbePlan, url: str) -> str:
     """What *url*'s query does, as ``(query: do=purge_account, uid)`` after a space, or
     empty: the names that may be printed, at most five, each with its value when that is
-    a plain word, then how many parameters are left. A path alone hides that a request
-    is an action, and any other value may be the account's."""
+    a plain word, then how many parameters are left; a name or value that holds a
+    recorded secret is ``{hidden}``. A path alone hides that a request is an action, and
+    any other value may be the account's."""
     parameters = parse_qsl(urlsplit(url).query, keep_blank_values=True)
     shown = [
-        f"{name}={value}" if _PLAIN_WORD_RE.fullmatch(value) and printable_name(value) else name
-        for name, value in parameters
-        if printable_name(name)
+        _shown_parameter(plan, name, value) for name, value in parameters if printable_name(name)
     ][:_MAX_SHOWN_PARAMETERS]
     left = len(parameters) - len(shown)
     if left:
@@ -477,13 +514,13 @@ def describe_plan(plan: ProbePlan) -> list[str]:
     """The lines ``--dry-run`` and the confirmation prompt print: every host
     requests go to, each request by its endpoint key and its query's parameters
     (:func:`_shown_query`), each skip with its reason, and what sending means. No whole
-    URL, header value, or body."""
+    URL, header value, or body, and no recorded secret of 4 characters or more."""
     hosts = list(dict.fromkeys(item.host for item in plan.items)) or [plan.host]
     return [
         f"{'host' if len(hosts) == 1 else 'hosts'}: {', '.join(hosts)}",
         f"requests: {len(plan.items)}, one at a time",
         *(
-            f"  {_label(plan, item.recording, item.host)}{_shown_query(item.url)}"
+            f"  {_label(plan, item.recording, item.host)}{_shown_query(plan, item.url)}"
             for item in plan.items
         ),
         f"skipped: {len(plan.skipped)}",

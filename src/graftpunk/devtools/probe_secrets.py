@@ -81,24 +81,31 @@ def _authorization_secrets(value: str) -> set[str]:
     return {text for text in found if _long_enough(text)}
 
 
+# What a checkbox or a setting sends under a password's name.
+_FLAGS = frozenset({"true", "false", "on", "off", "yes", "no", "0", "1"})
+
+
 def password_values(digest: RunDigest, har: Sequence[HAREntry]) -> set[str]:
     """Every password the run sent, whatever its length: a value of a request body under
     a name that reads as a password's
     (:func:`~graftpunk.har.documents.names_a_password`), one a login post sent under the
-    name of a recorded login form's password input, and that of a Basic header."""
+    name of a recorded login form's password input, and that of a Basic header. A value
+    that is a flag (``true``, ``off``, ``1``) counts only in that input: anywhere else
+    it is a setting, and as a secret it would skip every ``/items/1``."""
     by_form = {name for form in digest.login_forms for name in form.password_names}
     posts = {seen.entry_index for seen in digest.login if seen.kind == "credential_post"}
-    found: set[str] = set()
+    typed: set[str] = set()
+    named: set[str] = set()
     for index, entry in enumerate(har):
         for path, value in body_values(entry.request.post_data, request_content_type(entry)):
-            if any(map(names_a_password, path)) or (
-                index in posts and not by_form.isdisjoint(path)
-            ):
-                found.add(value)
+            if index in posts and not by_form.isdisjoint(path):
+                typed.add(value)
+            elif any(map(names_a_password, path)):
+                named.add(value)
         for name, value in entry.request.headers.items():
             if names_a_credential(name):
-                found.add(_basic_pair(value).partition(":")[2])
-    return found - {""}
+                named.add(_basic_pair(value).partition(":")[2])
+    return (typed | {value for value in named if value.lower() not in _FLAGS}) - {""}
 
 
 def secret_values(digest: RunDigest, har: Sequence[HAREntry]) -> set[str]:

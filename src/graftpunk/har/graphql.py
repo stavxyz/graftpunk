@@ -230,7 +230,8 @@ class _Definition:
 class _Document:
     definitions: tuple[_Definition, ...]
     literals: tuple[_Literal, ...]
-    # The name of every argument and input object field, whatever its value.
+    # The name of every argument and input object field, whatever its value, and of
+    # every variable with a default, which the document sends a value for.
     argument_names: tuple[str, ...]
 
 
@@ -371,6 +372,7 @@ class _Parser:
             span = None
             if self.is_punct("="):
                 self.take()
+                self.argument_names.append(variable)
                 self.value(variable, const=True, default_of=variable)
                 span = (type_end.end, self.tokens[self.at - 1].end)
             self.directives(const=True)
@@ -528,9 +530,9 @@ def document_definitions(document: str) -> tuple[tuple[str, str], ...] | Unparse
 
 
 def document_argument_names(document: str) -> tuple[str, ...]:
-    """The name of each argument and input object field written in *document*, each
-    once, whether its value is inline or a variable; none for text that is not an
-    executable GraphQL document."""
+    """The name of each argument and input object field written in *document*, whether
+    its value is inline or a variable, and of each variable declared with a default,
+    each once; none for text that is not an executable GraphQL document."""
     parsed = _parsed(document)
     return () if parsed is None else parsed.argument_names
 

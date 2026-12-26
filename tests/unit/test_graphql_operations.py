@@ -1212,14 +1212,15 @@ class TestALongDocument:
 
 def test_a_documents_argument_names_and_strings_are_read() -> None:
     document = """
-    query Q($id: ID = "a\\u0062c", $in: In = {code: 1}) {
+    query Q($bare: Int, $id: ID = "a\\u0062c", $in: In = {code: 1}) {
       one(token: $id, first: null) @include(if: true)
       two(input: {list: [{key: "x", kind: OPEN}]}, text: \"\"\"two "words\"\"\")
       two(input: 3, odd: "\\u{61}")
     }
     """
     assert document_argument_names(document) == (
-        *("code", "token", "first", "if", "input", "list", "key", "kind", "text", "odd"),
+        *("id", "in", "code", "token", "first", "if"),
+        *("input", "list", "key", "kind", "text", "odd"),
     )
     assert document_strings(document) == ("abc", "x", 'two "words', "\\u{61}")
     assert document_argument_names("red (key: 1)") == document_strings('red "shoes"') == ()

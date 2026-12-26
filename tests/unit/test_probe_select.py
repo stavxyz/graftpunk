@@ -19,6 +19,7 @@ from graftpunk.har.probe_select import (
     MissingUserAgentError,
     ProbePlan,
     describe_plan,
+    describe_request,
     select,
 )
 from graftpunk.har.probe_url import UNSAFE_SEGMENTS, holds_a_jwt
@@ -1606,3 +1607,103 @@ def test_a_long_header_value_is_read_in_linear_time(tmp_path: Path) -> None:
     assert value in _header_secrets(tmp_path, f"Bearer {value}")
     # Quadratic, this takes about 50 s; linear, a small part of one.
     assert time.monotonic() - started < 15
+
+
+@pytest.mark.parametrize(
+    ("password", "tail", "line"),
+    [
+        ("sesame", "/x?ref=open-sesame-now", "GET /x (query: ref={hidden})"),
+        ("sesame", "/x?opensesame=price&sort=price", "GET /x (query: {hidden}, sort=price)"),
+        ("sesame", "/find/opensesame/all", "GET /find/{hidden}/all"),
+        ("sesame", "/find/opens%65same", "GET /find/{hidden}"),
+        ("sesame", "/x?ref=Sesame", "GET /x (query: ref=Sesame)"),
+        ("open", "/x?ref=reopen", "GET /x (query: ref={hidden})"),
+        # Three letters are in ordinary words by chance.
+        ("ope", "/x?ref=reopen", "GET /x (query: ref=reopen)"),
+    ],
+)
+def test_the_plan_and_the_progress_hide_a_recorded_secret(
+    tmp_path: Path, password: str, tail: str, line: str
+) -> None:
+    login = _password_post(password, "json")
+    plan = plan_for(*_own_run(tmp_path, *login, _get(f"{_SITE}{tail}")))
+    assert f"  {line}" in describe_plan(plan)
+    (item,) = plan.items
+    assert describe_request(plan, 1, item) == f"[1/1] {line.partition(' (query')[0]}"
+    # The key is the digest's own, by which an answer finds its row.
+    assert "{hidden}" not in item.recording.endpoint_key
+
+
+def test_a_skipped_line_hides_a_recorded_secret_too(tmp_path: Path) -> None:
+    login = _password_post("sesame", "json")
+    query = {"operationName": "OpenSesame", "query": "mutation OpenSesame { a }"}
+    opened = {"operationName": "Opensesame", "query": "mutation Opensesame { a }"}
+    posts = [_get(f"{_SITE}/graphql", body=body, method="POST") for body in (query, opened)]
+    recorded = _own_run(tmp_path, *login, _get(f"{_SITE}/find/sesame"), *posts)
+    lines = describe_plan(plan_for(*recorded))
+    assert "  GET /find/{hidden}: secret_value" in lines
+    assert "  POST /graphql ({hidden}): not_a_query" in lines
+    assert "  POST /graphql (OpenSesame): not_a_query" in lines
+
+
+def test_a_secret_across_segments_hides_the_path(run: Run) -> None:
+    d, entries = run
+    plan = select(d, entries, {"/api/catalog"})
+    assert "  GET /{hidden}: secret_value" in describe_plan(plan)
+
+
+def test_the_plans_repr_holds_no_secret(run: Run) -> None:
+    d, entries = run
+    assert "Zebra-secret-1" not in repr(select(d, entries, {"Zebra-secret-1"}))
+
+
+@pytest.mark.parametrize("value", ["true", "False", "on", "OFF", "yes", "no", "0", "1"])
+def test_a_flag_under_a_passwords_name_is_no_password(tmp_path: Path, value: str) -> None:
+    flag = _get(f"{_SITE}/settings", body={"password": value}, method="POST")
+    assert value not in secret_values(*_own_run(tmp_path / "flag", flag))
+    # What was typed into a login form's password field is one, whatever it is.
+    assert value in secret_values(*_own_run(tmp_path / "form", *_password_post(value, "form")))
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        ({"query": 'query Viewer($pw: String = "x") { viewer(p: $pw) { id } }'}, "secret_value"),
+        ({"query": "query Viewer($pw: String) { viewer(p: $pw) { id } }"}, None),
+        ({**_QUERY, "variables": json.dumps({"pw": "x9"})}, "secret_value"),
+        ({**_QUERY, "variables": json.dumps({"q": "hunter2"})}, "secret_value"),
+        ({**_QUERY, "variables": json.dumps({"id": "u1"})}, None),
+        ({**_QUERY, "variables": "{not json"}, None),
+        ({"query": 'query Viewer { user(login: "ada") { id } }'}, None),
+        ({**_QUERY, "variables": {"login": "ada"}}, None),
+        ({**_QUERY, "variables": {"loginToken": "x"}}, "secret_value"),
+        ({**_QUERY, "variables": {"next": "/cb?login=x"}}, "secret_value"),
+    ],
+)
+def test_what_a_graphql_body_declares_and_carries_is_judged(
+    tmp_path: Path, body: dict, reason: str | None
+) -> None:
+    d, har = _own_run(tmp_path, _get(f"{_SITE}/graphql", body=body, method="POST"))
+    plan = select(d, har, set(), passwords={"hunter2"})
+    assert [s.reason for s in plan.skipped] == ([reason] if reason else [])
+
+
+@pytest.mark.parametrize(
+    ("name", "withheld"),
+    [
+        ("X-Requested-With", ("X-Requested-With",)),
+        ("x-requested-with", ("x-requested-with",)),
+        ("Referer", ()),
+        ("Origin", ()),
+    ],
+)
+def test_x_requested_with_is_a_withheld_header(tmp_path: Path, name: str, withheld: tuple) -> None:
+    sent = _get(f"{_SITE}/api/me", headers=((name, "XMLHttpRequest"),))
+    (item,) = plan_for(*_own_run(tmp_path, sent)).items
+    assert item.recording.withheld_headers == withheld
+
+
+def test_the_withheld_headers_are_sorted_with_the_custom_ones(tmp_path: Path) -> None:
+    headers = (("X-Requested-With", "XMLHttpRequest"), ("X-Store", "a"), ("X-Zone", "b"))
+    (item,) = plan_for(*_own_run(tmp_path, _get(f"{_SITE}/api/me", headers=headers))).items
+    assert item.recording.withheld_headers == ("X-Requested-With", "X-Store", "X-Zone")

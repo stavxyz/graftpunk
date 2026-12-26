@@ -77,9 +77,9 @@ _EXTENSION_RE = re.compile(r"(?<=[^/])\.[^/]*")
 _NESTED_QUERY_RE = re.compile(r"[?&;#]")
 _BATCH_NAMES = frozenset({"batch", "queries", "operations"})
 _DOCUMENT_NAMES = frozenset({"query", "document", "doc"})
-# Credential names in a URL, and in GraphQL the ordinary names of a setting or a country:
-# metafield(key: "color"), country(code: "US").
-_ORDINARY_GRAPHQL_NAMES = frozenset({"key", "code"})
+# Credential names in a URL, and in GraphQL the ordinary names of a setting, a country,
+# or an account: metafield(key: "color"), country(code: "US"), user(login: "ada").
+_ORDINARY_GRAPHQL_NAMES = frozenset({"key", "code", "login"})
 
 
 def decoded_forms(text: str) -> tuple[str, ...]:
@@ -330,23 +330,26 @@ def _pieces(path: str, query: str) -> Iterator[str]:
 
 def _carried(value: object) -> tuple[list[str], list[str], list[str]]:
     """What a GraphQL request carries in *value*, a parsed JSON value or a text: its own
-    names (every key at any depth, and the argument names of a document), the parameter
-    names of a query inside a string, and its strings, a document's inline ones too."""
+    names (every key at any depth, those of ``variables`` sent as a JSON string too, and
+    the argument names of a document), the parameter names of a query inside a string,
+    and its strings, a document's inline ones too."""
     names: list[str] = []
     nested: list[str] = []
     strings: list[str] = []
-    for text in _strings_in(value):
-        strings += (text, *document_strings(text))
-        if _is_document(text):
-            names += document_argument_names(text)
-        else:
-            nested += (name for form in decoded_forms(text) for name in _nested_names(form))
     nodes = [value]
     while nodes:
         node = nodes.pop()
-        if isinstance(node, dict):
+        if isinstance(node, str):
+            strings += (node, *document_strings(node))
+            if _is_document(node):
+                names += document_argument_names(node)
+            else:
+                nested += (name for form in decoded_forms(node) for name in _nested_names(form))
+        elif isinstance(node, dict):
             names += node
-            nodes += node.values()
+            nodes += [*node, *node.values()]
+            if isinstance(variables := node.get("variables"), str):
+                nodes.append(_json(variables))
         elif isinstance(node, list):
             nodes += node
     return names, nested, strings
@@ -373,8 +376,8 @@ def body_reason(
 ) -> Literal["secret_value", "jwt"] | None:
     """Why a GraphQL request's *body* may not be sent, or None: judged as a URL is
     (:func:`holds_a_credential`, :func:`holds_a_jwt`), by the names of its variables and
-    of its document's arguments, but for one that is exactly ``key`` or ``code``, and by
-    every string in it."""
+    of its document's arguments, but for one that is exactly ``key``, ``code``, or
+    ``login``, and by every string in it."""
     names, nested, strings = _carried(_json(body))
     strings.append(body)
     names = [name for name in names if name not in _ORDINARY_GRAPHQL_NAMES]
@@ -405,7 +408,7 @@ def holds_a_credential(
     """True when a parameter's name reads as a credential's, or the URL holds one of
     *secrets* (every :func:`secret_forms` of each recorded secret): anywhere when it is
     12 characters or longer, else as a whole piece. The GraphQL in a URL is judged as a
-    body's is (:func:`body_reason`), ``key`` and ``code`` included."""
+    body's is (:func:`body_reason`), ``key``, ``code``, and ``login`` included."""
     if any(names_a_credential(name) for name in _parameter_names(path, query)):
         return True
     long = _long(secrets)
