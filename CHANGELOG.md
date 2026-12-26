@@ -7,13 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.47.1] - 2026-12-26
 
-This is a patch release of two fixes to the plugin tools. `gp plugin add-command` adds every `--command` it is given, where it added the last one and dropped the others without a word, and `gp plugin check` no longer counts a test that looks for `GP-FILL` as a marker left to fill in. The guide also says how to run a plugin beside graftpunk-lite, without the browser packages.
+This is a patch release of three fixes, two to the plugin tools and one to the headers graftpunk replays. `gp plugin add-command` adds every `--command` it is given, where it added the last one and dropped the others without a word, and `gp plugin check` no longer counts a test that looks for `GP-FILL` as a marker left to fill in. A header that belongs to one request, such as `traceparent`, is no longer asked for in a stub or kept in a header role. The guide also says how to run a plugin beside graftpunk-lite, without the browser packages.
 
 ### Upgrading
 
 1. **`gp plugin add-command` with several `--command` options adds them all.** A script that passed several and relied on the last one winning now gets every one. When one is refused, none is added. One `--command` works, and prints, as before.
 2. **`gp plugin check` may report fewer findings, never more.** A line in a file under `tests/` whose only `GP-FILL` is the string an `in` or `not in` looks for is no longer a finding.
-3. **A CLI install does not upgrade itself.** Run `uv tool upgrade graftpunk`, `pipx upgrade graftpunk`, or `pip install -U graftpunk`. On graftpunk-lite, use the same commands with `graftpunk-lite`. The `/graftpunk:graft` skill is unchanged (0.1.42).
+3. **Trace headers are no longer replayed.** A session captured with 1.47.1 leaves `traceparent`, `tracestate`, `baggage`, and `sentry-trace` out of its header roles. One captured earlier keeps what it holds until the next login. A digest and new stubs leave out those four, and `If-None-Match`, `Range`, and the other headers a browser adds for one cached, partial, or prefetched load. `gp observe probe` does not count them as withheld. A plugin that needs one passes it in `headers=`.
+4. **A CLI install does not upgrade itself.** Run `uv tool upgrade graftpunk`, `pipx upgrade graftpunk`, or `pip install -U graftpunk`. On graftpunk-lite, use the same commands with `graftpunk-lite`. The `/graftpunk:graft` skill is unchanged (0.1.42).
 
 ### Added
 
@@ -24,6 +25,7 @@ This is a patch release of two fixes to the plugin tools. `gp plugin add-command
 ### Fixed
 
 - **`gp plugin add-command` dropped every `--command` but the last**, and reported success for that one. The stubs now go in together, in the order given, with one `_graphql` helper and one set of imports.
+- **A stub asked for the value of a header that names one request, and a header role replayed it.** A page's monitoring script gives each request its own trace id, so the recorded one names a request that is over. `REQUEST_STATE_HEADERS` in `graftpunk.client_headers` now holds the W3C and Sentry names, and the digest reads it too.
 - `gp plugin check` reported a test such as `assert "GP-FILL" not in source` as a marker left to fill in.
 
 ## [1.47.0] - 2026-12-26

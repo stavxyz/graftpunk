@@ -20,7 +20,7 @@ from typing import Any, Literal, get_args
 from urllib.parse import parse_qs, unquote, unquote_plus, urljoin, urlparse, urlunparse
 from urllib.parse import quote as percent_encode
 
-from graftpunk.client_headers import client_sets_header
+from graftpunk.client_headers import REQUEST_STATE_HEADERS, client_sets_header
 from graftpunk.har.documents import (
     PASSWORD_NAME_HINTS,
     LoginForm,
@@ -1387,10 +1387,12 @@ def _inline_json_of(media_type: str, text: str) -> InlineJson | None:
 
 def is_custom_header(name: str) -> bool:
     """True when request header *name* is one a site's own code sends: neither a
-    standard one of any browser request nor one the HTTP client sets."""
+    standard one of any browser request, nor one that belongs to a single request,
+    nor one the HTTP client sets."""
     lowered = name.lower()
     return not (
         lowered in _STANDARD_REQUEST_HEADERS
+        or lowered in REQUEST_STATE_HEADERS
         or client_sets_header(name)
         or lowered.startswith(_STANDARD_REQUEST_HEADER_PREFIXES)
     )

@@ -1,6 +1,6 @@
 """The request headers a recording holds that neither plugin source nor a replayed
 header profile ever sends: the HTTP client or the transport supplies them, or
-Chrome added them for the state of one request.
+they belong to one request.
 
 Its own module, importing nothing, so the digest, the scaffold, gp observe's
 header profiles and ``GraftpunkSession`` all read one rule without the session
@@ -26,8 +26,10 @@ CLIENT_SET_HEADERS: frozenset[str] = frozenset(
     {"host", "connection", "accept-encoding", "content-length", "priority"}
 )
 
-# What Chrome's network stack adds for one request's state: the conditional and range
-# headers of a cached or partial load, and the marks of a prefetch.
+# What belongs to one request: the conditional and range headers of a cached or partial
+# load and the marks of a prefetch, which Chrome's network stack adds, and the trace ids
+# a page's monitoring script gives each request (W3C Trace Context and Baggage, and
+# Sentry's own), of which a replayed one names a request that is over.
 REQUEST_STATE_HEADERS: frozenset[str] = frozenset(
     {
         "if-none-match",
@@ -38,6 +40,10 @@ REQUEST_STATE_HEADERS: frozenset[str] = frozenset(
         "range",
         "sec-purpose",
         "purpose",
+        "traceparent",
+        "tracestate",
+        "baggage",
+        "sentry-trace",
     }
 )
 

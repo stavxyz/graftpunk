@@ -1723,6 +1723,7 @@ def test_the_withheld_headers_are_sorted_with_the_custom_ones(tmp_path: Path) ->
     [
         *("If-None-Match", "if-modified-since", "If-Match", "If-Unmodified-Since", "If-Range"),
         *("Range", "Purpose", "Sec-Purpose", "DNT", "Sec-GPC", "Save-Data"),
+        *("traceparent", "tracestate", "baggage", "sentry-trace"),
         *("DPR", "Device-Memory", "Downlink", "ECT", "RTT", "Viewport-Width", "Width"),
         *("TE", "Service-Worker", "Service-Worker-Navigation-Preload"),
         *("X-Client-Data", "Available-Dictionary"),

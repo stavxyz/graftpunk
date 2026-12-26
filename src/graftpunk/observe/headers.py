@@ -9,7 +9,7 @@ from graftpunk.public_suffix import Origin, origin, same_site, serialized_origin
 
 # Headers excluded from roles, since a role is replayed on every later request:
 # request-specific (cookie, referer, origin, content-type), ephemeral security
-# tokens (x-csrf-token), and what Chrome's network stack adds for one request's
+# tokens (x-csrf-token), and what belongs to one request's
 # state (graftpunk.client_headers.REQUEST_STATE_HEADERS, cache-control and
 # pragma on a reload, the access-control-request pair on a CORS preflight), or as a
 # credential for another party (proxy-authorization, for a proxy). The ones the
