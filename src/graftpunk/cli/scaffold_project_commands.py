@@ -17,7 +17,7 @@ from typing import Annotated
 import typer
 from rich.markup import escape
 
-from graftpunk.cli.observe_commands import resolve_run
+from graftpunk.cli.observe_commands import print_ignored_probe, resolve_run
 from graftpunk.cli.scaffold_shared import (
     LOG,
     command_selections,
@@ -87,6 +87,7 @@ def plugin_add_command(
             soft_wrap=True,
         )
         raise typer.Exit(1) from None
+    print_ignored_probe(run_digest)
     try:
         added = add_command(dir_, plugin, run_digest, selection)
     except DevtoolsRefusal as exc:

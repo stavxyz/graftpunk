@@ -489,6 +489,45 @@ def test_an_ignored_file_prints_its_line_on_plugin_new(
     assert ignored.line in output.splitlines()
 
 
+@pytest.mark.parametrize("text", ["{cut", '{"schema": 99}'])
+@pytest.mark.parametrize("flag", ["--json", "--endpoints-json"])
+def test_an_ignored_file_is_said_on_stderr_beside_json(
+    probed: Path, monkeypatch: pytest.MonkeyPatch, flag: str, text: str
+) -> None:
+    monkeypatch.setattr("graftpunk.cli.observe_commands.OBSERVE_BASE_DIR", probed.parent.parent)
+    path = probed / "logged-out.json"
+    args = ["observe", "digest", "myshop", flag]
+    known = runner.invoke(_build_app(), args)
+    assert "logged-out.json" not in known.stderr
+    path.write_text(text)
+    ignored = runner.invoke(_build_app(), args)
+    line = _digest(probed).logged_out_ignored
+    assert line is not None
+    assert strip_ansi(ignored.stderr).splitlines() == [line.line]
+    path.unlink()
+    without = json.loads(runner.invoke(_build_app(), args).stdout)
+    printed = json.loads(ignored.stdout)
+    # --json names the file it was given; the run itself reads as an unprobed one.
+    printed["source"].pop("logged_out", None)
+    assert printed == without
+
+
+def test_an_ignored_file_is_said_on_stderr_by_add_command(
+    probed: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    out = tmp_path / "out"
+    _plugin_new(monkeypatch, probed, out)
+    (probed / "logged-out.json").write_text("{cut")
+    (project,) = [path.parent for path in out.rglob("pyproject.toml")]
+    args = ["plugin", "add-command", "myshop", "--from-run", "myshop", "--dir", str(project)]
+    result = runner.invoke(_build_app(), [*args, "--command", "again=GET /api/me"])
+    assert result.exit_code == 0, result.output
+    line = _digest(probed).logged_out_ignored
+    assert line is not None
+    assert line.line in strip_ansi(result.stderr).splitlines()
+    assert line.line not in strip_ansi(result.stdout)
+
+
 def test_plugin_new_on_an_unprobed_run_says_nothing_about_it(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

@@ -156,6 +156,13 @@ def _digest_source(session_name: str | None, run_id: str | None, har: Path | Non
     return DigestSource.from_run_dir(run_dir, session=session_name, run_id=run_dir.name)
 
 
+def print_ignored_probe(run_digest: RunDigest) -> None:
+    """Say on stderr that the run's ``logged-out.json`` was ignored, when it was."""
+    if run_digest.logged_out_ignored is not None:
+        line = escape(run_digest.logged_out_ignored.line)
+        err_console.print(line, soft_wrap=True, highlight=False)
+
+
 def digest_cmd(
     session: Annotated[str | None, typer.Argument(metavar="SESSION")] = None,
     run: Annotated[str | None, typer.Argument(metavar="RUN_ID")] = None,
@@ -194,6 +201,9 @@ def digest_cmd(
         result = digest(source, all_hosts=all_hosts)
     except (FileNotFoundError, HARParseError) as exc:
         _refuse_recording(exc)
+    if as_json or endpoints_json:
+        # The markdown form has the line in its text; JSON has no place for it.
+        print_ignored_probe(result)
     if endpoints_json:
         text = render_endpoints_json(result)
     elif as_json:

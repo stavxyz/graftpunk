@@ -245,3 +245,4 @@ Writing the plan (`docs/superpowers/plans/2026-11-27-logged-out-probe.md`, Rulin
 70. The note of a `graphql_error` says `GraphQL errors` only for a GraphQL operation, and `errors` for any other endpoint.
 71. A digest line gives each status its own redirect target: `301 to /start, then 302 to idp.example, redirect_offsite`. A target on another host of the site is printed with its host. The file stores `redirects` (how many were followed), `final_location` (the last answer's own target), and `host` (the request's), and the suggested check names the host when it is not the primary one.
 72. In place of amendment 22's last sentence: the line is `suggested session check: none chosen`.
+73. An ignored `logged-out.json` is also said in one line on stderr by `gp observe digest --json` and `--endpoints-json`, whose JSON does not change, and by `gp plugin add-command`.
