@@ -52,6 +52,7 @@ from graftpunk.plugins.formatters import (
     discover_formatters,
     write_rendered_to_file,
 )
+from graftpunk.plugins.login_engine import fill_field, wait_for_element
 from graftpunk.plugins.names import AliasConflict, conflict_log_fields, plugin_names
 from graftpunk.plugins.output_config import (
     ColumnDisplayConfig,
@@ -76,6 +77,8 @@ __all__ = [
     "SitePlugin",
     "cache_login_session",
     "command",
+    "fill_field",
+    "wait_for_element",
     "CLIPluginProtocol",
     "CommandContext",
     "CommandGroupMeta",
