@@ -203,7 +203,8 @@ in their own browser.
    whether it signs in with that plugin's credentials, and if so set
    `username_envvar` and `password_envvar` to that plugin's variables first.
    They cover fields named `username` and `password` only; any other field needs
-   its own variable saved.
+   its own variable saved. Skip the next line for a variable the user says is
+   already saved, which it would overwrite.
    Print the `gp config set` line of the "Run by the user" block in
    `references/commands.md` once per field, the field's variable in place of
    `<variable>` and, in place of `<value>`, a placeholder, never a real value,

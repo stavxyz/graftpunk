@@ -2909,7 +2909,7 @@ variables, because the names come from `site_name`. Set `username_envvar` and
 `password_envvar` on the second to the first one's variables, so that one saved
 credential serves both. The two cover fields named `username` and `password`; any
 other field, such as `email`, is always read from the variable named for its own
-plugin's `site_name`.
+plugin's `site_name`, so name the identifier field `username` in both.
 
 ```python
 from graftpunk.plugins import SitePlugin
