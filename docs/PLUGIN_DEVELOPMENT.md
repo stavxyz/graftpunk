@@ -1237,9 +1237,11 @@ endpoint it keeps:
 - `endpoint_key`, `entry_index`, `method`, `graphql`, and `host`, which say which
   endpoint it is.
 - `withheld_headers`, the custom headers and `X-Requested-With`, when the recording
-  sent them and the probe did not. `Referer` and `Origin` are withheld too and are not
-  listed: a browser sends them on nearly every request, so they would put every
-  refusal in doubt. A site that refuses for lack of one of them reads as `rejected`
+  sent them and the probe did not, and `withheld_unnamed`, how many more there are
+  whose name the digest does not print. The headers a browser adds by itself, such as
+  `If-None-Match`, `Range`, `Purpose`, and `DNT`, are not among them.
+  `Referer` and `Origin` are withheld too and are not listed: a browser sends them
+  on nearly every request, so they would put every refusal in doubt. A site that refuses for lack of one of them reads as `rejected`
   with no such doubt.
 - `recorded_status`, `recorded_media_type`, `recorded_size`, and
   `recorded_json` (whether the body parsed as JSON), which describe the baseline.
@@ -1252,6 +1254,7 @@ endpoint it keeps:
   `final_path`, and `final_location`, the same of the last answer; `offsite_host`,
   the host of a redirect to another site; `unfollowed`, true when the last answer
   is a redirect within the site that was not followed; `media_type`;
+  `holds_login_form`, whether the answer was a page with a password form;
   `body_length`; and `cut`.
 - `emptied_paths`, the fields that came back empty; `emptied_lists`, the lists
   that came back as `[]`; `emptied_count`, which also counts the fields whose
@@ -1344,8 +1347,8 @@ an endpoint whose baseline is JSON, chosen in this order:
    there. A list that came back as `[]` is never the check, because a live
    session may have nothing in it either.
 3. A GraphQL query that answers with `errors` and no `data`.
-4. A `GET` that answered 401 or 403 and that has `withheld_headers`. The
-   line ends with `the refusal may be for a header the probe left out`.
+4. A `GET` that answered 401 or 403 and whose recording sent a header counted in
+   `withheld_headers` or `withheld_unnamed`. The line ends with `the refusal may be for a header the probe left out`.
 
 The line names the endpoint's host when that is not the primary one.
 
@@ -1357,14 +1360,16 @@ suggested session check: none chosen
 
 A 401 or 403 does not always mean the missing session. A site can refuse a request
 that lacks a header such as `X-Api-Key` or `X-Requested-With`, which the probe never
-sends; the stub's comment then names the headers the recording had and the probe left out. A
-site with bot defence can refuse the probe itself, which is a plain HTTP client.
+sends; the stub's comment then names the headers the recording had and the
+probe left out, and says `a header whose name is not shown` for one the digest does
+not print. A site with bot defence can refuse the probe itself, which is a plain HTTP client.
 When every probed endpoint answered 401 or 403, a warning after these lines says
 so. Compare with what a logged-in command gets before you rely on the result.
 
 `gp plugin new` and `gp plugin add-command` write a comment in the stub of a
 probed endpoint. It says that the request call already raises
-`SessionRejectedError`, or it is a `GP-FILL` with the check to add, or it says
+`SessionRejectedError` (and, when the recorded page holds a login form too, that it
+raises on that page as well), or it is a `GP-FILL` with the check to add, or it says
 that the answer cannot tell a dead session:
 
 ```python
@@ -1374,14 +1379,15 @@ that the answer cannot tell a dead session:
 ```
 
 There is no comment when the endpoint was not probed or the answer gives nothing
-to act on: `redirect_offsite`, `other`, an HTML page that was cut (in a stub that
+to act on: `redirect_offsite`, `other` (unless it is a page with a password form and
+the stub calls `request_json`), an HTML page that was cut (in a stub that
 calls `request_json`), and any status of 400 or more except 401 and 403, since
 the request call raises for the status before it reads the body.
 
 In `--endpoints-json`, a row that got an answer carries `logged_out`, with
 `class`, `login_signal`, `final_status`, `media_type`, `emptied_paths`,
-`emptied_lists`, and `withheld_headers`. In `--json`, every row the file has an entry for carries
-`logged_out` with all the fields listed under [What is
+`emptied_lists`, `withheld_headers`, and `withheld_unnamed`. In `--json`, every row
+the file has an entry for carries `logged_out` with all the fields listed under [What is
 recorded](#what-is-recorded), where `class` is named `probe_class`, and
 `logged_out_summary` holds the counts and the suggested check.
 
