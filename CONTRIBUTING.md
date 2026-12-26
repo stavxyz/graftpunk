@@ -208,7 +208,7 @@ Run it after any change to `_ExtraInfoCorrelator` or `_request_headers_match` in
 
 ### Does a login fill its fields in this Chrome?
 
-`scripts/fill_field_probe.py` starts one headless Chrome on a temporary profile, opens six pages of its own (one replaces its field while it is typed into, one empties it on every key), and prints what `fill_field` left in each. Run it after a change to how a login finds or fills its fields, and after a nodriver upgrade. It contacts no site and takes about 10 seconds.
+`scripts/fill_field_probe.py` starts one headless Chrome on a temporary profile, opens six pages of its own (one replaces its field while it is typed into, one empties it on every key), and prints what `fill_field` left in each. It then has `wait_for_element` wait through five pages that each move on by script, from a server on 127.0.0.1. Run it after a change to how a login finds or fills its fields, and after a nodriver upgrade. It contacts no site and takes under a minute.
 
 ```bash
 python scripts/fill_field_probe.py

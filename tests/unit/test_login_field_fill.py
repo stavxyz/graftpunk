@@ -390,10 +390,17 @@ class TestPublicFillField:
         assert warning.kwargs["held"] == held
 
     @pytest.mark.asyncio
-    async def test_a_field_that_stays_disabled_gets_advice_without_a_step(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize(
+        "probe",
+        [
+            TargetProbe(count=1, visible=(True,), disabled=(True,)),
+            TargetProbe(count=2, visible=(False, False), disabled=(False, False)),
+        ],
+        ids=["disabled", "all-hidden"],
+    )
+    async def test_a_field_nobody_could_use_gets_advice_without_a_step(
+        self, probe: TargetProbe, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        probe = TargetProbe(count=1, visible=(True,), disabled=(True,))
         monkeypatch.setattr(login_engine, "_probe_target_nodriver", AsyncMock(return_value=probe))
         monkeypatch.setattr(login_engine, "_ELEMENT_WAIT_TIMEOUT", 0.01)
 

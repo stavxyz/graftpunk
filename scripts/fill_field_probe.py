@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Does ``graftpunk.plugins.fill_field`` fill a field in the Chrome installed here?
+"""Do ``fill_field`` and ``wait_for_element`` work in the Chrome installed here?
 
 Starts one headless Chrome on a temporary profile and opens pages of its own (no
 site is contacted): a plain field, a field already holding text, a field the page
 replaces the moment it is typed into, a field that upper-cases what it is given, a
 hidden copy ahead of the visible field, and a field that empties itself on every
-key, which must be refused. Run it after a change to how a login fills its fields
-or finds its elements, and after a nodriver upgrade.
+key, which must be refused. Then it waits, three times, for an element that appears
+only after five pages that each move on by script, served from 127.0.0.1. Run it
+after a change to how a login fills its fields or finds its elements, and after a
+nodriver upgrade.
 
 Usage: python scripts/fill_field_probe.py
 Exit 0 when every page ends as expected, 1 when one does not.
@@ -18,10 +20,12 @@ import asyncio
 import json
 import sys
 import tempfile
+import threading
 import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from graftpunk.exceptions import PluginError
-from graftpunk.plugins import fill_field
+from graftpunk.plugins import fill_field, wait_for_element
 
 TYPED = "alice"
 REFUSED = "refused"
@@ -55,10 +59,38 @@ async def outcome(tab: object, body: str) -> str:
     return json.loads(await page.evaluate(_HELD, return_by_value=True))
 
 
+class _Hops(BaseHTTPRequestHandler):
+    """``/5`` moves on by script to ``/4``, and so on to ``/0``, which has the element."""
+
+    def do_GET(self) -> None:
+        left = int(self.path.strip("/")) if self.path.strip("/").isdigit() else 0
+        body = f"<script>location.replace('/{left - 1}')</script>" if left else "<p id=done>in</p>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(f"<!doctype html>{body}".encode())
+
+    def log_message(self, format: str, *args: object) -> None:
+        """Quiet: the outcome lines are the output."""
+
+
+async def arrives(tab: object, origin: str) -> str:
+    """``arrived`` when the wait outlasts the pages in between, else what it raised."""
+    page = await tab.get("about:blank")  # type: ignore[attr-defined]
+    await page.evaluate(f"location.href = '{origin}/5'")
+    try:
+        await wait_for_element(page, "#done", timeout=15)
+    except Exception as exc:  # broad by design: any exception is the finding
+        return f"{type(exc).__name__}: {exc}"
+    return "arrived"
+
+
 async def main() -> int:
     import nodriver
 
     failed = 0
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Hops)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
         browser = await nodriver.start(
             headless=True,
@@ -70,7 +102,12 @@ async def main() -> int:
                 got = await outcome(browser, body)
                 failed += got != expected
                 print(f"{'ok  ' if got == expected else 'FAIL'} {name}: {got}")
+            for _ in range(3):
+                got = await arrives(browser, f"http://127.0.0.1:{server.server_port}")
+                failed += got != "arrived"
+                print(f"{'ok  ' if got == 'arrived' else 'FAIL'} wait through five pages: {got}")
         finally:
+            server.shutdown()
             browser.stop()
             await asyncio.sleep(1)
     return 1 if failed else 0
