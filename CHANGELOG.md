@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Upgrading
+
+1. **Nothing changes for a run that was not probed.** A run without `logged-out.json` digests and scaffolds byte for byte as before.
+2. **The `/graftpunk:graft` skill is 0.1.42.** At the understand step it asks whether to run the probe, which needs a graftpunk that has `gp observe probe`; with an older one it says so and goes on without it.
+3. **`urllib3>=2.0` is now a declared dependency.** requests already installs urllib3, so this matters only to an environment that holds urllib3 1.x.
+
+### Added
+
+- **`gp observe probe [SESSION] [RUN_ID]`** replays a recorded run's safe requests without the session and records what each endpoint answers logged out.
+  - It sends one request per endpoint: a `GET`, or a GraphQL `POST` whose every operation is a query. It skips mutations, persisted queries, login and logout paths, paths that name an action (`delete`, `unsubscribe`, and seven more), URLs that hold a username, a password, or a recorded secret, and other sites, and it lists each skipped endpoint with its reason.
+  - It sends the recorded `User-Agent`, `Accept`, and `Accept-Language`, and no cookie, credential, or custom header. URLs and GraphQL variables go out as recorded and may hold account ids. A recorded secret is caught only when it is a whole path segment or query value.
+  - It prints the plan and asks before it sends. `--dry-run` prints the plan and sends nothing, `--yes` skips the question, `--limit` caps the requests (50 by default), and `--delay` sets the seconds between two requests (1.0 by default, 0 to 3600). It stops at a 429, or a 503 with `Retry-After`.
+  - It writes `logged-out.json` (0600) into the run: a class for each answer, and no body, query value, or cookie. Ctrl+C writes nothing and exits 130.
+- **The digest shows a probed run's answers.** Each endpoint's block gains a `logged out` line, and a `## Logged out` section gives the counts, a suggested session check, and any warning. `--json` carries the same. In `--endpoints-json`, a row that got an answer carries `logged_out` (`class`, `login_signal`, `final_status`, `media_type`, and `emptied_paths`), an optional field within the current endpoints schemas.
+- **`gp plugin new` and `gp plugin add-command` write a session-check note in a probed endpoint's stub**: that the request call already raises `SessionRejectedError`, a `GP-FILL` with the check to add, or that the answer's shape cannot tell a dead session. `gp plugin new` also prints the digest's logged-out lines.
+- **New modules:** `graftpunk.har.logged_out` (the classes and the file's reader), `graftpunk.har.probe_select` (which requests are replayed), `graftpunk.har.model` (`ShapeNode` and `endpoint_key`, still importable from `graftpunk.har.digest`), `graftpunk.observe.probe` (the sender), and `graftpunk.devtools.probe_secrets`.
+- **New names:** `is_auth_path`, `is_logout_path`, `host_in_scope`, `scope_host`, `ip_literal`, `sent_host`, and `authority_problem` in `graftpunk.har.paths`; `in_primary_scope` and `primary_scope_root` in `graftpunk.har.digest`; `rejected_status` and `is_json_media_type` in `graftpunk.har.documents`; `document_definitions` in `graftpunk.har.graphql`; and the `logged_out` surface in `graftpunk.contracts`.
+
 ## [1.46.2] - 2026-12-25
 
 This is a patch release of five fixes: two to the `Content-Type` a `GraftpunkSession` request goes out with, and three to nodriver logins (a login types into a page whose window is hidden, generated or hand-written, and `gp --observe full` records a hand-written login). A request through `GraftpunkSession` that uploads a file (`files=`) or sends JSON (`json=` without `data=`) now goes out with the `Content-Type` requests computes for that body. Through 1.46.1 a header role's `Content-Type` replaced it: a file upload under the `form` role, which a POST with `data=` gets by default, was sent as `application/x-www-form-urlencoded` with a multipart body, and a Rails application answered every such upload HTTP 422; a `files=` upload under a role holding `Content-Type: application/json` was sent as JSON.

@@ -1,15 +1,13 @@
 # The commands each step runs
 
-Every command is written here, one block per step; `SKILL.md` and the references
-name a block by its step and never spell a templated command. Placeholders:
-`<name>` (the plugin's name), `<site-name>` and `<entry-point>` (`site_name` and
-`entry_point` in `gp plugin info --json`), `<command>` (an agreed command),
+Every command is written here; `SKILL.md` and the references name a block by its
+step. Placeholders: `<name>` (the plugin's name), `<site-name>` and
+`<entry-point>` (both in `gp plugin info --json`), `<command>` (an agreed one),
 `<session>` and `<run>` (chosen at capture), `<gate-command>` (each, in order),
-`<fixture>` (the plain-named capture `gp observe fixtures` wrote),
-`<fixtures-dir>` (the tests' `FIXTURES_DIR`), `<variable>` and `<value>`
-(`SKILL.md`, step 7), `<har>` (the run's HAR, by absolute path), `<url-part>`
-(a piece of a request URL's path), `<cookie>` (a cookie name already held),
-`<url>`, `<base-url>`, `<version>`, `<n>`, `<METHOD>`, and `<template>`. Only
+`<fixture>` (the plain-named `gp observe fixtures` capture), `<fixtures-dir>`
+(the tests' `FIXTURES_DIR`), `<variable>` and `<value>` (`SKILL.md`, step 7),
+`<har>` (the HAR's absolute path), `<url-part>` (a piece of a URL's path),
+`<cookie>` (a cookie name already held), and those that name themselves. Only
 preflight is pre-approved; the rules at the end cover "Run by the skill" alone.
 
 ## Run by preflight
@@ -55,6 +53,8 @@ gp observe list
 ```bash
 gp observe digest <session> <run> --endpoints-json
 gp observe digest <session> <run> --json
+gp observe probe <session> <run> --dry-run
+gp observe probe <session> <run> --yes
 uv run --no-project python -I ${CLAUDE_SKILL_DIR}/scripts/har-facts.py cookies '<har>' --name '<cookie>'
 uv run --no-project python -I ${CLAUDE_SKILL_DIR}/scripts/har-facts.py request '<har>' '<url-part>' --method <METHOD>
 uv run --no-project python -I ${CLAUDE_SKILL_DIR}/scripts/har-facts.py response '<har>' '<url-part>' --method <METHOD>
@@ -97,10 +97,10 @@ uv run --no-project --with-editable . gp <site-name> <command>
 ## Allow rules for a prompt-free run
 
 The rules the skill offers, all `gp` but its two read-only scripts, the leak
-check and the HAR reader, which prints no cookie, header, query, or body value
-(`references/har.md`); a file write still asks. The last two cover the plugin's
-help and login. None is offered for the live read-only command, which reads the
-account, or for reading a HAR by hand.
+check and the HAR reader, which prints no cookie, header, query, or body value;
+a file write still asks. The last two cover the plugin's help and login. None is
+offered for `gp observe probe`, which sends requests to the live site, for the
+live read-only command, which reads the account, or for reading a HAR by hand.
 
 ```text
 Bash(gp plugin info *)

@@ -397,7 +397,9 @@ not combinable with `--json`, and listing as the login's URLs only the login's
 own observations, never a logout or a cart redirect recorded beside it),
 `--all-hosts` models every host instead of only the primary host's domain,
 `--limit N` raises the cap on how many endpoints the markdown form lists (60 by
-default), and `--output PATH` writes to a file.
+default), and `--output PATH` writes to a file. To learn what each endpoint
+answers without the session, see [What a dead session
+answers](#what-a-dead-session-answers).
 Each endpoint in `--endpoints-json` carries the `host` it was recorded on,
 beside the run's one `primary_host`, so a program can see a site whose pages
 and JSON come from different hosts. Its `body_not_captured` is true when a
@@ -1020,6 +1022,139 @@ The fastest way to answer any of these is another recording aimed at one thing.
 Record a session where you do nothing but page to the end of the order list, and
 the digest of that run answers the pagination question with no other traffic in
 the way.
+
+### What a dead session answers
+
+A site can answer a request without a session with a 401, with a login page, or
+with a 200 whose data is empty. `gp observe probe` finds out which: it replays a
+run's safe requests without the session and records what each endpoint answers,
+so that your plugin can tell a dead session from a live one. The step is
+optional.
+
+```bash
+gp observe probe myshop --dry-run
+gp observe probe myshop
+```
+
+It takes the recording's name and, optionally, a run id; without one it reads
+the newest run. `--dry-run` prints the plan (the host, each request by method
+and templated path, and each skipped endpoint with its reason) and sends
+nothing. Without it, the command prints the same plan and asks before it sends;
+`--yes` sends without asking. `--limit N` caps how many endpoints it sends a
+request for (50 by default). `--delay SECONDS` is the wait between two requests,
+from 0 to 3600 (1.0 by default).
+
+The probe sends real requests to the live site from your machine. The site may
+log them or rate-limit your address. URLs and GraphQL variables go out as
+recorded and may hold account ids.
+
+One request is sent per endpoint, a recorded one: a `GET`, or a GraphQL `POST`
+whose every operation is a query. At most five redirects are followed, each
+after the same delay, and only to the primary host's domain; a redirect to
+another site is recorded and not requested. Every other endpoint is skipped,
+with one of these reasons:
+
+- `method`: it is neither a `GET` nor a GraphQL `POST`.
+- `not_a_query`: its GraphQL document holds a mutation or a subscription, alone
+  or beside a query. A `GET` that carries such a document in its `query`
+  parameter is skipped too.
+- `persisted_query`: the request, a `POST` or a `GET`, names a stored GraphQL
+  query instead of carrying its text, so what it does cannot be read.
+- `unparsed_document`: its GraphQL document cannot be parsed. For a `GET` this
+  applies only when the path contains `graphql`; elsewhere `query` is taken for
+  a search term.
+- `auth_url`, `logout_url`, and `login_flow`: a `GET` whose path names a login
+  (`/login`, `/session`, `/token`, and the like) or a logout, or that was part
+  of the recorded login.
+- `unsafe_segment`: a `GET` whose path has a segment that names an action:
+  `unsubscribe`, `confirm`, `verify`, `activate`, `delete`, `remove`, `cancel`,
+  `approve`, or `reset`. Case is ignored, percent-encoding is decoded first, and
+  a file extension does not hide the word (`/delete.json`).
+- `secret_value`: the URL holds a username or password, or a whole path segment
+  or query value equals a recorded value of a cookie or token the digest flags.
+- `jwt`: a whole path segment or query value is shaped like a JSON Web Token.
+- `off_scope_host`: the host is outside the primary host's domain, or two URL
+  parsers read a different host from the URL.
+- `no_recording`: the run holds no recording of it to replay.
+- `over_limit`: `--limit` was reached.
+
+The secret check is not complete. A recorded secret inside a longer value, or in
+a GraphQL variable, is not caught.
+
+A request carries the recorded `User-Agent`, and the recorded `Accept` and
+`Accept-Language` when there are any; `Accept-Encoding: gzip, deflate, br`;
+`Content-Type: application/json` on a GraphQL `POST`; and what the HTTP client
+adds itself, such as `Host`. It carries no cookie, neither a recorded one nor
+one the site sets along the way, and none of the recording's `Authorization`,
+`Proxy-Authorization`, `Referer`, `Origin`, or custom headers. `~/.netrc` is not
+used. Proxies come from the environment (`HTTP_PROXY`, `HTTPS_PROXY`,
+`NO_PROXY`) or, on macOS and Windows when none is set there, from the system
+settings, as requests chooses them. When a request it would send was recorded
+without a `User-Agent`, the command refuses the run before it sends anything.
+
+The probe stops sending when the site answers 429, or 503 with a `Retry-After`
+header, and marks the endpoints left `rate_limited`. A request that fails, or
+that waits more than 10 seconds to connect or for more data, is marked
+`request_failed`, and the run goes on. Ctrl+C stops the command with exit code
+130 and writes nothing, so an earlier probe's file stays as it was.
+
+The answers go to `logged-out.json` in the run's directory, readable only by you
+(0600), and a new probe replaces it. It holds no body, query value, or cookie,
+and no value of a header that was sent, only the names of those headers. What it
+keeps of an answer is the statuses, the media type, how much of the body was
+read, the names of the fields that came back empty (one that does not read as a
+name is only counted), and a redirect's scheme, host, and templated path. The
+probe reads at most 256 KiB of a body, so a longer JSON answer cannot be parsed
+and is classed `other`.
+
+Each answer gets the first of these eleven classes that fits:
+
+- `rejected`: 401 or 403.
+- `redirect_offsite`: a redirect the probe did not follow, to another site or to
+  a URL it may not send.
+- `login_page`: a page with a password form (`login_form`), or a page on a login
+  path without one (`auth_path`).
+- `rate_limited`: 429, or 503 with `Retry-After`.
+- `not_found`: 404.
+- `server_error`: any other status of 500 or more.
+- `graphql_error`: JSON with a list of `errors` and no `data`.
+- `empty_data`: a JSON object in which every field the recording filled is now
+  null, `[]`, `{}`, or missing. Fields are compared three levels deep.
+- `html_for_non_html`: some other HTML page where the recording held another
+  type.
+- `same_as_logged_in`: JSON of the same shape as the recording's. Only the shape
+  is compared, so the endpoint may be public, or a value in it may differ.
+- `other`: anything else.
+
+After a probe, the digest adds one line to each endpoint's block. Some examples:
+
+```text
+- logged out: 401 application/json, rejected
+- logged out: 302 to /login, then 200 text/html, login_page (login_form)
+- logged out: 200 application/json, empty_data (data.viewer, data.orders)
+- logged out: not probed (method)
+```
+
+It also adds a `## Logged out` section with the count of each class and reason
+and a suggested session check. That is a `GET` on which `ctx.request_json`
+already raises `SessionRejectedError` for a dead session, or else a GraphQL
+query whose data comes back empty. `gp observe probe` and `gp plugin new` print
+the same lines. In `--endpoints-json`, a row that got an answer carries
+`logged_out`, with `class`, `login_signal`, `final_status`, `media_type`, and
+`emptied_paths`.
+
+`gp plugin new` and `gp plugin add-command` then write a comment in the stub of
+a probed endpoint. It says that the request call already raises
+`SessionRejectedError`, or it is a `GP-FILL` with the check to add, or it says
+that the shape cannot tell a dead session. There is no comment when the answer
+gives nothing to act on: `redirect_offsite`, `other`, and any status of 400 or
+more except 401 and 403, since the request call raises for the status before it
+reads the body.
+
+A 401 or 403 does not always mean the missing session. A site with bot defence
+can refuse the probe itself, which is a plain HTTP client. When every probed
+endpoint answered 401 or 403, the digest prints a warning that says so. Compare
+with what a logged-in command gets before you rely on the result.
 
 ## Scaffold
 

@@ -429,10 +429,16 @@ the options and the rules, is in
 [Capture](https://github.com/stavxyz/graftpunk/blob/main/docs/PLUGIN_DEVELOPMENT.md#capture),
 [Understand](https://github.com/stavxyz/graftpunk/blob/main/docs/PLUGIN_DEVELOPMENT.md#understand), and
 [Scaffold](https://github.com/stavxyz/graftpunk/blob/main/docs/PLUGIN_DEVELOPMENT.md#scaffold).
+`gp observe probe` is optional: it replays the run's safe requests without the
+session, and `gp plugin new` writes what it learned as session-check notes in the
+stubs ([What a dead session
+answers](https://github.com/stavxyz/graftpunk/blob/main/docs/PLUGIN_DEVELOPMENT.md#what-a-dead-session-answers)).
+`--dry-run` prints what it would send; run it without that option to send.
 
 ```bash
 gp observe --session mybank --no-session interactive https://mybank.example/dashboard
 gp observe digest mybank
+gp observe probe mybank --dry-run
 gp plugin new mybank --from-run mybank
 ```
 

@@ -64,7 +64,8 @@ host and any port as `<base-url>`, with no path and no trailing slash.
    answer. A want with no endpoint goes back to the capture step for that flow.
 
 The stub's request call is the generator's decision; the table reports
-`content_type` and `shape`, never the call.
+`content_type` and `shape`, never the call. After a probe, a row's
+`logged_out.class` says what a dead session gets; show it as a column.
 
 The `login` summary tells a plain form from a redirect. `auth_urls` lists only
 the login's own observations, each of kind `form_page`, `credential_post`,
@@ -91,9 +92,8 @@ implement step fills from the login page's field names the HAR reader prints
 
 ## A worked example
 
-On the guide's example recording of `myshop`, the projection would hold, among
-others (the guide elides the three non-JSON endpoints; the three rows below are
-the ones its Login section implies):
+On the guide's `myshop` recording, the projection would hold, among others (the
+guide elides the three non-JSON rows, which its Login section implies):
 
 | method | template | login_flow | shape |
 | --- | --- | --- | --- |
