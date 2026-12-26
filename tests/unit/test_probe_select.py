@@ -11,6 +11,7 @@ from urllib.parse import quote
 import pytest
 
 from graftpunk.devtools.probe_secrets import plan_for, secret_values
+from graftpunk.har import probe_select
 from graftpunk.har.digest import RunDigest, flagged_values_of
 from graftpunk.har.graphql import UNPARSED
 from graftpunk.har.parser import HAREntry
@@ -363,12 +364,14 @@ def test_a_host_off_the_primary_scope_is_skipped(run: Run) -> None:
     assert plan.host == "elsewhere.example"
 
 
-def test_a_recording_whose_url_left_the_scope_is_skipped(run: Run) -> None:
+def test_a_recording_on_another_host_than_its_rows_is_never_sent(run: Run) -> None:
     d, entries = run
     entries = list(entries)
     request = replace(entries[CATALOG].request, url="https://elsewhere.example/api/catalog")
     entries[CATALOG] = replace(entries[CATALOG], request=request)
-    assert _reasons(select(d, entries, set()))[CATALOG] == "off_scope_host"
+    plan = select(d, entries, set())
+    assert _reasons(plan)[CATALOG] == "no_recording"
+    assert all("elsewhere" not in i.url for i in plan.items)
 
 
 @pytest.mark.parametrize(
@@ -540,10 +543,11 @@ def test_describe_plan(run: Run) -> None:
     assert "skipped: 11" in lines
     assert "  GET /api/search: secret_value" in lines
     assert any(line.endswith(": secret_value") for line in lines)
-    assert lines[-4:] == [
+    assert lines[-5:] == [
         "These requests go to the live site from this machine.",
-        "No cookies or credentials are sent.",
-        "URLs and GraphQL variables are sent as recorded and may hold account ids.",
+        "No cookies or credential headers are sent.",
+        "URLs and GraphQL bodies are sent as recorded and may hold account ids.",
+        "A redirect within the site is followed.",
         "The site may log them or rate-limit this address.",
     ]
     assert SESSION_VALUE not in "\n".join(lines) and JWT not in "\n".join(lines)
@@ -846,10 +850,39 @@ def test_describe_plan_names_every_host_and_marks_the_other_ones(tmp_path: Path)
     ]
 
 
-def test_describe_plan_names_the_one_host_requests_go_to(run: Run) -> None:
+@pytest.mark.parametrize(
+    ("query", "shown"),
+    [
+        ("do=purge_account&uid=77", " (query: do=purge_account, uid)"),
+        ("page=2", " (query: page)"),
+        ("%64o=purge%5Faccount", " (query: do=purge_account)"),
+        ("a=&b", " (query: a, b)"),
+        ("note=two+words&sort=price", " (query: note, sort=price)"),
+        ("a=1&b=2&c=3&d=4&e=5&f=6&g=7", " (query: a, b, c, d, e, 2 more)"),
+        ("a=1&aB3xK9qLm2Zt7=1", " (query: a, 1 more)"),
+        ("aB3xK9qLm2Zt7=1&q%0A=1", " (query: 2 not shown)"),
+        ("do=x%0Ay", " (query: do)"),
+        ("", ""),
+    ],
+)
+def test_the_plan_shows_what_a_sent_url_does(run: Run, query: str, shown: str) -> None:
     d, entries = run
-    entries = _with_url(entries, ME, "https://api.myshop.example/api/me")
-    lines = describe_plan(select(d, entries, set(), limit=1))
+    entries = _with_url(entries, CATALOG, f"{_SITE}/api/catalog?{query}")
+    lines = describe_plan(select(d, entries, set()))
+    assert f"  GET /api/catalog{shown}" in lines
+
+
+def test_the_plan_shows_the_query_of_a_graphql_post(run: Run) -> None:
+    d, entries = run
+    entries = _with_url(entries, VIEWER, f"{_SITE}/graphql?op=Viewer")
+    lines = describe_plan(select(d, entries, set()))
+    assert "  POST /graphql (Viewer) (query: op=Viewer)" in lines
+
+
+def test_describe_plan_names_the_one_host_requests_go_to(tmp_path: Path) -> None:
+    pages = (_get(f"https://myshop.example/{path}") for path in ("login", "logout"))
+    run = _own_run(tmp_path, _get("https://api.myshop.example/api/me"), *pages)
+    lines = describe_plan(plan_for(*run))
     assert lines[:3] == [
         "host: api.myshop.example",
         "requests: 1, one at a time",
@@ -1051,6 +1084,63 @@ def test_a_batch_is_never_the_recording_replayed(tmp_path: Path) -> None:
     batch = _get(f"{_SITE}/graphql", body=[_QUERY, _QUERY], method="POST")
     (item,) = plan_for(*_own_run(tmp_path, alone, batch)).items
     assert item.body == json.dumps(_QUERY)
+
+
+_API = "https://api.myshop.example"
+
+
+def _items_on(host: str, answer: object, *, query: str = "") -> dict:
+    return _answering(_get(f"{host}/items{query}"), answer)
+
+
+def test_a_row_is_described_by_the_recordings_of_its_own_host(tmp_path: Path) -> None:
+    """One template on two hosts of the site is one row, kept under the first host."""
+    recorded = (_items_on(_SITE, {"on": "shop"}), _items_on(_API, {"on": "api"}))
+    for name, order in (("first", recorded), ("last", recorded[::-1])):
+        d, har = _own_run(tmp_path / name, *order)
+        (row,) = d.endpoints
+        plan = plan_for(d, har)
+        (item,) = plan.items
+        assert item.host == row.host
+        assert json.loads(item.recording.body or "")["on"] == ("shop" if name == "first" else "api")
+
+
+def test_a_row_is_not_sent_as_another_hosts_safe_recording(tmp_path: Path) -> None:
+    unsafe = _items_on(_SITE, {"on": "shop"}, query="?token=v1")
+    plan = plan_for(*_own_run(tmp_path, unsafe, _items_on(_API, {"on": "api"})))
+    assert plan.items == ()
+    assert [(s.host, s.reason) for s in plan.skipped] == [("myshop.example", "secret_value")]
+
+
+def test_a_row_whose_fixture_is_on_another_host_is_read_from_its_own(tmp_path: Path) -> None:
+    d, har = _own_run(
+        tmp_path,
+        _items_on(_SITE, {"on": "shop"}),
+        _answering(_get(f"{_API}/items"), {"on": "api"}, status=500),
+    )
+    (row,) = d.endpoints
+    d = replace(d, endpoints=(replace(row, fixture_entry_index=1),))
+    (item,) = select(d, har, set()).items
+    assert item.url == f"{_SITE}/items"
+    # With no recording on its own host at all, there is nothing to send for the row.
+    d = replace(d, endpoints=(replace(row, recording_indices=(1,), fixture_entry_index=1),))
+    assert [s.reason for s in select(d, har, set()).skipped] == ["no_recording"]
+
+
+def test_only_the_recordings_before_the_one_sent_are_judged(tmp_path: Path, monkeypatch) -> None:
+    judged: list[str] = []
+    reason = probe_select._reason
+
+    def counted(row, entry, *args):  # noqa: ANN001, ANN002, ANN202
+        judged.append(entry.request.url)
+        return reason(row, entry, *args)
+
+    monkeypatch.setattr(probe_select, "_reason", counted)
+    recorded = [_me("ada", query=f"?v={n}") for n in range(20)]
+    recorded.append(_me("ada", query="?token=v1"))
+    (item,) = plan_for(*_own_run(tmp_path, *recorded)).items
+    assert item.url == f"{_SITE}/api/me?v=19"
+    assert judged == [f"{_SITE}/api/me?token=v1", f"{_SITE}/api/me?v=19"]
 
 
 def _reason_for(run: Run, tail: str, secrets: set[str] | None = None) -> str | None:

@@ -1056,8 +1056,9 @@ skipped: 6
   GET /export: secret_value
   GET /logout: logout_url
 These requests go to the live site from this machine.
-No cookies or credentials are sent.
-URLs and GraphQL variables are sent as recorded and may hold account ids.
+No cookies or credential headers are sent.
+URLs and GraphQL bodies are sent as recorded and may hold account ids.
+A redirect within the site is followed.
 The site may log them or rate-limit this address.
 Send these requests? [y/N]: y
 [1/4] GET /account

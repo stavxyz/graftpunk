@@ -14,9 +14,11 @@ is the one it sends, which is also the one the answer is compared with
 
 from __future__ import annotations
 
+import itertools
+import re
 from collections.abc import Sequence, Set
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from graftpunk.har.digest import (
     Endpoint,
@@ -33,6 +35,7 @@ from graftpunk.har.paths import (
     authority_problem,
     host_in_scope,
     normal_host,
+    printable_name,
 )
 from graftpunk.har.probe_url import (
     body_reason,
@@ -59,11 +62,14 @@ __all__ = [
 ]
 
 _SENT_HEADERS = ("User-Agent", "Accept", "Accept-Language")
+_MAX_SHOWN_PARAMETERS = 5
+_PLAIN_WORD_RE = re.compile(r"[A-Za-z]+(?:[_-][A-Za-z]+)*")
 _JSON_BODY = ("Content-Type", "application/json")
 _WARNING = (
     "These requests go to the live site from this machine.",
-    "No cookies or credentials are sent.",
-    "URLs and GraphQL variables are sent as recorded and may hold account ids.",
+    "No cookies or credential headers are sent.",
+    "URLs and GraphQL bodies are sent as recorded and may hold account ids.",
+    "A redirect within the site is followed.",
     "The site may log them or rate-limit this address.",
 )
 
@@ -207,18 +213,27 @@ def _candidates(
     """The recordings of *row* that may be sent, the preferred one first, and whether
     they are baselines: those that answered 2xx in the *logged_in* part of the run,
     from the last to the first, the ones recorded with a body before the others; else
-    the row's fixture recording alone, which shows no logged-in answer. Empty for a row
-    with no fixture recording."""
+    one recording alone, the row's fixture recording when it can be, which shows no
+    logged-in answer. Empty for a row with no fixture recording.
+
+    A row holds one template of every host of the site, and is named by one of them.
+    Only the recordings of that host describe it: another's may be another service."""
     fixture = row.fixture_entry_index
     if fixture is None or not 0 <= fixture < len(har):
         return [], False
+    own = [
+        index
+        for index in row.recording_indices
+        if index < len(har) and _host_of(har[index].request.url) == row.host
+    ]
     answered = [
         har[index]
-        for index in reversed(row.recording_indices)
+        for index in reversed(own)
         if index in logged_in and 200 <= har[index].response.status < 300
     ]
     if not answered:
-        return [har[fixture]], False
+        alone = [fixture] if fixture in own else own[:1]
+        return [har[index] for index in alone], False
     return sorted(answered, key=lambda entry: not entry.response.body), True
 
 
@@ -226,7 +241,7 @@ def _recording(row: Endpoint, entry: HAREntry | None, *, baseline: bool) -> Logg
     if entry is None or not baseline:
         return LoggedInRecording(
             endpoint_key=row.key,
-            entry_index=None if entry is None else row.fixture_entry_index,
+            entry_index=row.fixture_entry_index,
             method="/".join(row.methods) if entry is None else entry.request.method.upper(),
             graphql=bool(row.operation),
             status=None,
@@ -306,8 +321,7 @@ def _reason(
 ) -> NotProbedReason | None:
     """Why *entry* is not sent, or None."""
     url = entry.request.url
-    # The recorded URL is what is sent, so its host is checked as well as the row's.
-    if not host_in_scope(row.host, scope_root) or not host_in_scope(_host_of(url), scope_root):
+    if not host_in_scope(row.host, scope_root):
         return "off_scope_host"
     # send refuses the same URLs, so --dry-run lists exactly what is sent.
     problem = authority_problem(url)
@@ -328,12 +342,16 @@ def _chosen(
 ) -> tuple[HAREntry, NotProbedReason | None]:
     """The first of *candidates* that passes every rule and was recorded with a
     ``User-Agent``, else the first that passes, else the first of all and the reason it
-    is not sent."""
+    is not sent. No recording after the chosen one is judged: a row may have thousands."""
     passed = (entry for entry in candidates if _reason(row, entry, scope_root, secrets) is None)
     first = next(passed, None)
     if first is None:
         return candidates[0], _reason(row, candidates[0], scope_root, secrets)
-    with_agent = (entry for entry in (first, *passed) if _header(entry, "User-Agent") is not None)
+    with_agent = (
+        entry
+        for entry in itertools.chain((first,), passed)
+        if _header(entry, "User-Agent") is not None
+    )
     return next(with_agent, first), None
 
 
@@ -397,9 +415,7 @@ def select(
         if reason is None and len(items) >= limit:
             reason = "over_limit"
         if reason is not None:
-            skipped.append(
-                Skip(recording=recording, reason=reason, host=_host_of(entry.request.url))
-            )
+            skipped.append(Skip(recording=recording, reason=reason, host=row.host))
             continue
         items.append(_item(recording, row, entry))
     return ProbePlan(
@@ -418,6 +434,23 @@ def _label(plan: ProbePlan, recording: LoggedInRecording, host: str) -> str:
     return f"{method} {host}{rest}"
 
 
+def _shown_query(url: str) -> str:
+    """What *url*'s query does, as ``(query: do=purge_account, uid)`` after a space, or
+    empty: the names that may be printed, at most five, each with its value when that is
+    a plain word, then how many parameters are left. A path alone hides that a request
+    is an action, and any other value may be the account's."""
+    parameters = parse_qsl(urlsplit(url).query, keep_blank_values=True)
+    shown = [
+        f"{name}={value}" if _PLAIN_WORD_RE.fullmatch(value) and printable_name(value) else name
+        for name, value in parameters
+        if printable_name(name)
+    ][:_MAX_SHOWN_PARAMETERS]
+    left = len(parameters) - len(shown)
+    if left:
+        shown.append(f"{left} more" if shown else f"{left} not shown")
+    return f" (query: {', '.join(shown)})" if shown else ""
+
+
 def describe_request(plan: ProbePlan, number: int, item: ProbeItem) -> str:
     """The line printed before *item*, the plan's *number*-th from 1, is sent:
     ``[2/4] GET /account``."""
@@ -426,13 +459,17 @@ def describe_request(plan: ProbePlan, number: int, item: ProbeItem) -> str:
 
 def describe_plan(plan: ProbePlan) -> list[str]:
     """The lines ``--dry-run`` and the confirmation prompt print: every host
-    requests go to, each request by its endpoint key, each skip with its reason,
-    and what sending means. No URL, header value, or body."""
+    requests go to, each request by its endpoint key and its query's parameters
+    (:func:`_shown_query`), each skip with its reason, and what sending means. No whole
+    URL, header value, or body."""
     hosts = list(dict.fromkeys(item.host for item in plan.items)) or [plan.host]
     return [
         f"{'host' if len(hosts) == 1 else 'hosts'}: {', '.join(hosts)}",
         f"requests: {len(plan.items)}, one at a time",
-        *(f"  {_label(plan, item.recording, item.host)}" for item in plan.items),
+        *(
+            f"  {_label(plan, item.recording, item.host)}{_shown_query(item.url)}"
+            for item in plan.items
+        ),
         f"skipped: {len(plan.skipped)}",
         *(f"  {_label(plan, s.recording, s.host)}: {s.reason}" for s in plan.skipped),
         *_WARNING,
