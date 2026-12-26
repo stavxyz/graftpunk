@@ -219,6 +219,14 @@ class TestOfferedAllowRules:
         assert _LIVE_READ_ONLY in _skill_run_commands()
         assert not any(_matches(pattern, _LIVE_READ_ONLY) for pattern in _offered_rules())
 
+    def test_no_rule_covers_the_logged_out_probe(self) -> None:
+        """It sends requests to the live site: declared, and covered by no offered rule,
+        the dry run included, since a rule that matches one line matches the other."""
+        probes = [c for c in _skill_run_commands() if c.startswith("gp observe probe")]
+        assert {c.split()[-1] for c in probes} == {"--dry-run", "--yes"}
+        for command in (*probes, "gp observe probe", "gp observe probe <session>"):
+            assert not any(_matches(pattern, command) for pattern in _offered_rules()), command
+
     def test_the_gates_gp_commands_have_rules_and_commands_md_says_the_rest_do_not(
         self,
     ) -> None:

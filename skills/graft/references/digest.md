@@ -64,8 +64,8 @@ host and any port as `<base-url>`, with no path and no trailing slash.
    answer. A want with no endpoint goes back to the capture step for that flow.
 
 The stub's request call is the generator's decision; the table reports
-`content_type` and `shape`, never the call. After a probe, a row's
-`logged_out.class` says what a dead session gets; show it as a column.
+`content_type` and `shape`, never the call. After a probe, show as a column what
+a dead session gets, `logged_out.class`; a row without it got no answer.
 
 The `login` summary tells a plain form from a redirect. `auth_urls` lists only
 the login's own observations, each of kind `form_page`, `credential_post`,

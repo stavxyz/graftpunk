@@ -99,7 +99,7 @@ uv run --no-project --with-editable . gp <site-name> <command>
 The rules the skill offers, all `gp` but its two read-only scripts, the leak
 check and the HAR reader, which prints no cookie, header, query, or body value;
 a file write still asks. The last two cover the plugin's help and login. None is
-offered for `gp observe probe`, which sends requests to the live site, for the
+offered for `gp observe probe`, whose `--yes` line sends to the live site, for the
 live read-only command, which reads the account, or for reading a HAR by hand.
 
 ```text

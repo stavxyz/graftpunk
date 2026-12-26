@@ -130,16 +130,18 @@ in their own browser.
    ("The base host"). A row whose `host` differs from the base host shows its
    host, so the user sees which commands call another host; the generator
    targets each endpoint's own host. The user keeps, renames, or drops rows in
-   one answer. After that answer, and before scaffolding, ask in words, whatever
-   the user's settings allow: "send the recording's safe requests to the live
-   site, one per endpoint, without cookies or credentials, to learn what a dead
-   session gets?" Say that this covers every endpoint the plan lists, not only
-   the kept rows, and that recorded URLs and GraphQL variables may hold account
-   ids. On yes, run the probe's `--dry-run` line of the Understand block, show
-   its plan, then run its `--yes` line, and run the `--endpoints-json` line again
-   to show each kept row with what it answered. On no, skip the probe; the later
-   steps work without it. When `gp` says it has no `probe` command, it is older
-   than the probe: say so and go on without it.
+   one answer. After that answer, and before scaffolding, run the probe's
+   `--dry-run` line of the Understand block, which sends nothing, and show the
+   user its plan. When `gp` says it has no `probe` command, it is older than the
+   probe: say so and go on to the next step without it. Then ask in words,
+   whatever the user's settings allow: "send the requests in this plan to the
+   live site from this machine, without cookies or credential headers, to learn
+   what a dead session gets?" Say that the plan covers every recorded endpoint
+   the probe's rules allow, including rows the user dropped, and that URLs and
+   GraphQL bodies go out as recorded and may hold account ids. On yes, run its
+   `--yes` line, then the `--endpoints-json` line again, and show each kept row
+   with what it answered. On no, go on without the probe; the later steps work
+   without it.
 4. **Scaffold** (guide: Scaffold). Run the `gp plugin new` line of the Scaffold
    block in `references/commands.md` without `--url`, or the one with it when
    the user chose the site URL's host at the understand step, with the chosen
