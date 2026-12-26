@@ -65,7 +65,7 @@ host and any port as `<base-url>`, with no path and no trailing slash.
 
 The table reports `content_type` and `shape`, never the request call, which the
 generator picks. After a probe, add a column of what a dead session gets,
-`logged_out.class` (none: no answer; `rejected` with `withheld_headers`: maybe for those).
+`logged_out.class` (none: no answer; `rejected` with any `withheld_*`: maybe for those headers).
 
 The `login` summary tells a plain form from a redirect. `auth_urls` lists only
 the login's own observations, each of kind `form_page`, `credential_post`,

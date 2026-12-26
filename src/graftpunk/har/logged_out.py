@@ -68,6 +68,7 @@ __all__ = [
     "runtime_raises",
     "summarize",
     "to_json",
+    "withheld_names",
 ]
 
 ProbeClass = Literal[
@@ -147,7 +148,8 @@ class LoggedInRecording:
     ``har.naming.declared_media_type`` spells it, empty when the answer named none, and
     *body* is the recorded response text, None when the recording has none. *host* is
     the one the request goes to, and *withheld_headers* names the custom headers, and
-    ``X-Requested-With``, that the recording sent and the probe does not send."""
+    ``X-Requested-With``, that the recording sent and the probe does not send;
+    *withheld_unnamed* counts those whose name the digest prints nowhere."""
 
     endpoint_key: str
     entry_index: int | None
@@ -159,6 +161,7 @@ class LoggedInRecording:
     body_size: int
     host: str = ""
     withheld_headers: tuple[str, ...] = ()
+    withheld_unnamed: int = 0
 
 
 @dataclass(frozen=True)
@@ -213,7 +216,9 @@ class LoggedOutEntry:
     templated path of the first redirect (*location*) and of the last answer's own
     (*final_location*). *recorded_json* is True when the baseline's body parsed as
     JSON. *final_path* is the path of the URL that answered last, templated the same
-    way. *host* and *withheld_headers* are :class:`LoggedInRecording`'s; *cut*,
+    way. *holds_login_form* is True when the answer was a page with a password form,
+    whatever its class: ``request_json`` reads such a page as a dead session's. *host*,
+    *withheld_headers*, and *withheld_unnamed* are :class:`LoggedInRecording`'s; *cut*,
     *redirects*, and *unfollowed* are :class:`ProbeResponse`'s; and *error* is
     :class:`NotProbed`'s. Construction raises ``ValueError`` when the record's rules
     fail, so a hand-edited file that breaks one is refused by whoever reads it."""
@@ -228,6 +233,7 @@ class LoggedOutEntry:
     recorded_json: bool = False
     host: str = ""
     withheld_headers: tuple[str, ...] = ()
+    withheld_unnamed: int = 0
     probe_class: ProbeClass | None = None
     login_signal: LoginSignal | None = None
     not_probed: NotProbedReason | None = None
@@ -240,6 +246,7 @@ class LoggedOutEntry:
     final_status: int | None = None
     final_path: str = ""
     media_type: str = ""
+    holds_login_form: bool = False
     cut: bool = False
     body_length: int | None = None
     offsite_host: str = ""
@@ -272,6 +279,7 @@ class LoggedOutEntry:
             or self.final_status is not None
             or self.final_path
             or self.media_type
+            or self.holds_login_form
             or self.cut
             or self.body_length is not None
             or self.offsite_host
@@ -417,6 +425,10 @@ def _json_class(text: str, recorded: LoggedInRecording) -> tuple[ProbeClass, lis
     return ("same_as_logged_in" if _same_shape(out, recorded_json) else "other"), []
 
 
+def _holds_login_form(response: ProbeResponse) -> bool:
+    return not is_json_media_type(response.media_type) and is_login_document(response.text)
+
+
 def _is_login_recording(recorded: LoggedInRecording) -> bool:
     """True when the logged-in page holds a login form itself (a login modal on every
     page), so that form logged out shows nothing."""
@@ -437,7 +449,7 @@ def _classify_response(
         return "other", None, []
     is_json = is_json_media_type(response.media_type)
     if status < 400 and not is_json:
-        if is_login_document(response.text) and not _is_login_recording(recorded):
+        if _holds_login_form(response) and not _is_login_recording(recorded):
             return "login_page", "login_form", []
         if is_auth_path(bare_path(urlsplit(response.final_url).path)):
             return "login_page", "auth_path", []
@@ -471,6 +483,7 @@ def classify(response: ProbeOutcome, recorded: LoggedInRecording) -> LoggedOutEn
             recorded_json,
             recorded.host,
             recorded.withheld_headers,
+            recorded.withheld_unnamed,
             not_probed=response.reason,
             error=response.error,
         )
@@ -496,6 +509,7 @@ def classify(response: ProbeOutcome, recorded: LoggedInRecording) -> LoggedOutEn
         recorded_json,
         recorded.host,
         recorded.withheld_headers,
+        recorded.withheld_unnamed,
         probe_class=probe_class,
         login_signal=login_signal,
         first_status=response.first_status,
@@ -506,6 +520,7 @@ def classify(response: ProbeOutcome, recorded: LoggedInRecording) -> LoggedOutEn
         final_status=response.final_status,
         final_path=template_path(urlsplit(response.final_url).path)[0],
         media_type=response.media_type,
+        holds_login_form=_holds_login_form(response),
         cut=response.cut,
         body_length=response.body_length,
         offsite_host=response.offsite_host,
@@ -550,14 +565,17 @@ def runtime_raises(entry: LoggedOutEntry, call: RuntimeCall) -> RuntimeErrorName
     the status decides without it. Decided by class first, so an entry without
     response facts still answers.
 
-    Two known gaps. An ``other`` answer that declares JSON but does not parse
+    One known gap. An ``other`` answer that declares JSON but does not parse
     gets None, while ``request_json`` raises ``UnexpectedResponseError`` on a
-    malformed body: the entry does not say whether the body parsed. And an answer
-    whose login form the recording held too is not classed by that form, while
-    ``request_json`` raises ``SessionRejectedError`` on both."""
+    malformed body: the entry does not say whether the body parsed."""
     if entry.probe_class == "rejected":
         return "SessionRejectedError"
-    if call != "request_json" or entry.unfollowed:
+    # The runtime follows a redirect the probe refused, so its body decides nothing.
+    if (
+        call != "request_json"
+        or entry.unfollowed
+        or entry.probe_class in (None, "redirect_offsite")
+    ):
         return None
     # SiteRequests checks the status before it reads the body, so any other
     # 4xx or 5xx raises a status error, never one about the body.
@@ -567,13 +585,9 @@ def runtime_raises(entry: LoggedOutEntry, call: RuntimeCall) -> RuntimeErrorName
         entry.media_type in _HTML_MEDIA_TYPES or is_json_media_type(entry.media_type)
     ):
         return None
-    if entry.probe_class == "login_page":
-        if entry.login_signal == "login_form":
-            return "SessionRejectedError"
-        if entry.login_signal == "auth_path":
-            return "UnexpectedResponseError"
-        return None
-    if entry.probe_class == "html_for_non_html":
+    if entry.holds_login_form or entry.login_signal == "login_form":
+        return "SessionRejectedError"
+    if entry.probe_class in ("login_page", "html_for_non_html"):
         return "UnexpectedResponseError"
     if (
         entry.probe_class == "other"
@@ -639,7 +653,17 @@ def _reaches_the_body(entry: LoggedOutEntry) -> bool:
 def may_be_for_a_header(entry: LoggedOutEntry) -> bool:
     """True when *entry* was refused and the recording sent a custom header the probe
     did not: the site may have missed that, not the session."""
-    return entry.probe_class == "rejected" and bool(entry.withheld_headers)
+    return entry.probe_class == "rejected" and bool(withheld_names(entry))
+
+
+def withheld_names(entry: LoggedOutEntry) -> str:
+    """The headers the recording sent and the probe did not, as a sentence names them:
+    at most five names, then those whose name is not shown; empty when there are none."""
+    n = entry.withheld_unnamed
+    unnamed = (
+        "a header whose name is not shown" if n == 1 else f"{n} headers whose names are not shown"
+    )
+    return " and ".join(filter(None, (listed(entry.withheld_headers), unnamed if n else "")))
 
 
 def _suggest(entries: Sequence[LoggedOutEntry]) -> LoggedOutEntry | None:
@@ -865,6 +889,7 @@ def _entry_json(entry: LoggedOutEntry) -> dict[str, Any]:
         "recorded_json": entry.recorded_json,
         "host": entry.host,
         "withheld_headers": list(entry.withheld_headers),
+        "withheld_unnamed": entry.withheld_unnamed,
         "class": entry.probe_class,
         "login_signal": entry.login_signal,
         "not_probed": entry.not_probed,
@@ -877,6 +902,7 @@ def _entry_json(entry: LoggedOutEntry) -> dict[str, Any]:
         "final_status": entry.final_status,
         "final_path": entry.final_path,
         "media_type": entry.media_type,
+        "holds_login_form": entry.holds_login_form,
         "cut": entry.cut,
         "body_length": entry.body_length,
         "offsite_host": entry.offsite_host,
@@ -959,6 +985,7 @@ def _parse_entry(value: object) -> LoggedOutEntry:
         _flag(value["recorded_json"]),
         _text(value["host"]),
         _texts(value["withheld_headers"]),
+        _number(value["withheld_unnamed"]),
         probe_class=_maybe_member(value["class"], PROBE_CLASSES),
         login_signal=_maybe_member(value["login_signal"], get_args(LoginSignal)),
         not_probed=_maybe_member(value["not_probed"], NOT_PROBED_REASONS),
@@ -971,6 +998,7 @@ def _parse_entry(value: object) -> LoggedOutEntry:
         final_status=_maybe_number(value["final_status"]),
         final_path=_text(value["final_path"]),
         media_type=_text(value["media_type"]),
+        holds_login_form=_flag(value["holds_login_form"]),
         cut=_flag(value["cut"]),
         body_length=_maybe_number(value["body_length"]),
         offsite_host=_text(value["offsite_host"]),

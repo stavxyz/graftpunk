@@ -393,8 +393,13 @@ def test_a_graphql_error_that_proves_nothing_is_not_suggested(kw: dict[str, Any]
     assert summarize(_out(_errors(**kw))).suggested is None
 
 
-def test_a_refusal_that_may_be_for_a_withheld_header_is_suggested_last() -> None:
-    doubtful = _e("rejected", entry_index=0, recorded_size=1, withheld_headers=("X-Api-Key",))
+@pytest.mark.parametrize(
+    "withheld", [{"withheld_headers": ("X-Api-Key",)}, {"withheld_unnamed": 1}]
+)
+def test_a_refusal_that_may_be_for_a_withheld_header_is_suggested_last(
+    withheld: dict[str, Any],
+) -> None:
+    doubtful = _e("rejected", entry_index=0, recorded_size=1, **withheld)
     others = (
         _e("rejected", entry_index=1, recorded_size=500),
         # A login page is no refusal of a header.

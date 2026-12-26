@@ -279,6 +279,7 @@ def test_runtime_catches(probe_class: ProbeClass, signal: LoginSignal | None, ca
 
 
 _REJECTED = ("SessionRejectedError", "SessionRejectedError")
+_FORM = {"final_status": 200, "media_type": "text/html", "holds_login_form": True}
 _CUT_HTML = {"final_status": 200, "media_type": "text/html", "cut": True}
 
 
@@ -309,6 +310,17 @@ _CUT_HTML = {"final_status": 200, "media_type": "text/html", "cut": True}
         ({"probe_class": "redirect_offsite", "offsite_host": "elsewhere.example"}, None, None),
         ({"probe_class": "same_as_logged_in"}, None, None),
         ({"not_probed": "request_failed"}, None, None),
+        ({"probe_class": "other", **_FORM}, "SessionRejectedError", None),
+        ({"probe_class": "html_for_non_html", **_FORM}, "SessionRejectedError", None),
+        (
+            {"probe_class": "login_page", "login_signal": "auth_path", **_FORM},
+            "SessionRejectedError",
+            None,
+        ),
+        ({"probe_class": "other", **_FORM, "cut": True}, None, None),
+        ({"probe_class": "server_error", **_FORM, "final_status": 500}, None, None),
+        ({"probe_class": "redirect_offsite", **_FORM, "final_status": 302}, None, None),
+        ({"probe_class": "other", **_FORM, "final_status": 302, "unfollowed": True}, None, None),
         ({"probe_class": "rejected", "media_type": "text/html", "cut": True}, *_REJECTED),
         ({"probe_class": "login_page", "login_signal": "login_form", **_CUT_HTML}, None, None),
         ({"probe_class": "login_page", "login_signal": "auth_path", **_CUT_HTML}, None, None),
@@ -353,6 +365,8 @@ def test_an_entry_with_a_class_and_a_reason_is_refused() -> None:
         LoggedOutEntry("GET /a", 0, "GET", False, 1)
     with pytest.raises(ValueError):
         LoggedOutEntry("GET /a", 0, "GET", False, 1, not_probed="method", redirects=1)
+    with pytest.raises(ValueError):
+        LoggedOutEntry("GET /a", 0, "GET", False, 1, not_probed="method", holds_login_form=True)
     with pytest.raises(ValueError):
         LoggedOutEntry("GET /a", 0, "GET", False, 1, probe_class="rejected", unfollowed=True)
 
@@ -507,7 +521,10 @@ def test_the_entry_keeps_the_request_and_the_last_redirect() -> None:
         redirects=1,
         unfollowed=True,
     )
-    entry = classify(answer, _rec(host="myshop.example", withheld_headers=("X-Shop-Client",)))
+    rec = _rec(host="myshop.example", withheld_headers=("X-Shop-Client",), withheld_unnamed=2)
+    entry = classify(answer, rec)
+    assert entry.withheld_unnamed == 2
+    assert classify(NotProbed("over_limit"), rec).withheld_unnamed == 2
     assert entry.final_location == Location("https", "api.myshop.example", "/orders/{order_id}")
     assert (entry.redirects, entry.host, entry.withheld_headers) == (
         1,
@@ -528,7 +545,9 @@ def test_a_key_past_the_twelfth_is_compared() -> None:
 def test_a_login_form_the_recording_holds_too_is_no_login_page() -> None:
     page = _resp(media_type="text/html", text=f"<h1>Hi</h1>{LOGIN_FORM}")
     with_modal = _rec(media_type="text/html", body=f"<h1>Hello Ada</h1>{LOGIN_FORM}")
-    assert classify(page, with_modal).probe_class == "other"
+    entry = classify(page, with_modal)
+    assert (entry.probe_class, entry.login_signal, entry.holds_login_form) == ("other", None, True)
+    assert runtime_raises(entry, "request_json") == "SessionRejectedError"
     without = _rec(media_type="text/html", body="<h1>Hello Ada</h1>")
     assert classify(page, without).login_signal == "login_form"
     # A redirect to the login page still says so.
@@ -571,3 +590,20 @@ def test_the_entry_keeps_the_final_path_templated() -> None:
 @pytest.mark.parametrize("cut", [True, False])
 def test_the_entry_says_whether_the_answer_was_cut(cut: bool) -> None:
     assert classify(_resp(cut=cut), _rec()).cut is cut
+
+
+@pytest.mark.parametrize(
+    ("kw", "holds"),
+    [
+        ({"media_type": "text/html", "text": LOGIN_FORM}, True),
+        ({"media_type": "text/html", "text": LOGIN_FORM, "final_status": 403}, True),
+        ({"media_type": "", "text": LOGIN_FORM}, True),
+        ({"media_type": "text/html", "text": "<p>Hi</p>"}, False),
+        # request_json reads this one as JSON, never as a page.
+        ({"media_type": "application/json", "text": json.dumps(LOGIN_FORM)}, False),
+    ],
+)
+def test_the_entry_says_whether_the_answer_held_a_login_form(
+    kw: dict[str, Any], holds: bool
+) -> None:
+    assert classify(_resp(**kw), _rec()).holds_login_form is holds

@@ -137,6 +137,7 @@ __all__ = [
     "in_primary_scope",
     "is_credential_body",
     "is_credential_post",
+    "is_custom_header",
     "is_static_entry",
     "login_form_targets",
     "multipart_delimiter",
@@ -1384,16 +1385,24 @@ def _inline_json_of(media_type: str, text: str) -> InlineJson | None:
     return InlineJson(target=state.target, shape=shape_of(state.value))
 
 
+def is_custom_header(name: str) -> bool:
+    """True when request header *name* is one a site's own code sends: neither a
+    standard one of any browser request nor one the HTTP client sets."""
+    lowered = name.lower()
+    return not (
+        lowered in _STANDARD_REQUEST_HEADERS
+        or client_sets_header(name)
+        or lowered.startswith(_STANDARD_REQUEST_HEADER_PREFIXES)
+    )
+
+
 def _custom_headers(entry: HAREntry) -> tuple[tuple[str, ...], set[str]]:
     """*entry*'s non-standard request header names, and the ones dropped because
     the name holds an id (:func:`graftpunk.har.paths.holds_an_id`)."""
     names: list[str] = []
     dropped: set[str] = set()
     for name in entry.request.headers:
-        lowered = name.lower()
-        if lowered in _STANDARD_REQUEST_HEADERS or client_sets_header(name):
-            continue
-        if any(lowered.startswith(p) for p in _STANDARD_REQUEST_HEADER_PREFIXES):
+        if not is_custom_header(name):
             continue
         if holds_an_id(name):
             dropped.add(name)

@@ -98,6 +98,7 @@ def test_endpoints_json_carries_logged_out_on_probed_entries_only(probed: Path) 
         "emptied_paths": [],
         "emptied_lists": [],
         "withheld_headers": ["X-Shop-Client"],
+        "withheld_unnamed": 0,
     }
     viewer = next(e for e in projected["endpoints"] if e.get("operation") == "Viewer")
     assert viewer["logged_out"]["emptied_paths"] == ["data.viewer"]

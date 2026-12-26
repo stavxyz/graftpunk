@@ -88,6 +88,7 @@ def test_logged_out_imports_only_its_leaves() -> None:
 
 _PROBE_SELECT_ALLOWED = frozenset(
     {
+        "graftpunk.client_headers",
         "graftpunk.har.digest",
         "graftpunk.har.graphql",
         "graftpunk.har.logged_out",

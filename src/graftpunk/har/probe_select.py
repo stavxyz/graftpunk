@@ -20,14 +20,15 @@ from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from urllib.parse import parse_qsl, urlsplit
 
+from graftpunk.client_headers import REQUEST_STATE_HEADERS
 from graftpunk.har.digest import (
     Endpoint,
     RunDigest,
     entry_operations,
     header_spellings,
+    is_custom_header,
     is_static_entry,
     primary_scope_root,
-    printable_custom_headers,
 )
 from graftpunk.har.graphql import UNPARSED, GraphQLOperation, document_definitions
 from graftpunk.har.logged_out import LoggedInRecording, NotProbedReason, endpoint_label
@@ -65,6 +66,12 @@ __all__ = [
 ]
 
 _SENT_HEADERS = ("User-Agent", "Accept", "Accept-Language")
+# Custom to the digest and no doubt about a refusal: the session itself, and what the
+# browser adds for a request's state or for a setting of its user's.
+_NOT_COUNTED_AS_WITHHELD = REQUEST_STATE_HEADERS | {
+    *("authorization", "proxy-authorization"),
+    *("dnt", "sec-gpc", "save-data"),
+}
 _MAX_SHOWN_PARAMETERS = 5
 _PLAIN_WORD_RE = re.compile(r"[A-Za-z]+(?:[_-][A-Za-z]+)*")
 _HIDDEN = "{hidden}"
@@ -245,23 +252,31 @@ def _candidates(
     return sorted(answered, key=lambda entry: not entry.response.body), True
 
 
-def _withheld(row: Endpoint, entry: HAREntry, spellings: Mapping[str, str]) -> tuple[str, ...]:
-    """The custom headers *entry* sent, which the probe never sends, as the digest prints
-    them; without ``Authorization``, since the probe is meant to go without a session.
+def _withheld(entry: HAREntry, spellings: Mapping[str, str]) -> tuple[tuple[str, ...], int]:
+    """The custom headers *entry* sent, which the probe never sends: their names as the
+    digest prints them, and how many have a name it does not print.
     ``X-Requested-With`` counts though the digest calls it standard: sites refuse a
     request without it. ``Referer`` and ``Origin`` do not: a browser sends them on nearly
     every request, so they would put every refusal in doubt."""
-    sent = {name.lower() for name in entry.request.headers}
-    sent -= {"authorization", "proxy-authorization", "cookie"}
-    names = [name for name in printable_custom_headers(row, spellings) if name.lower() in sent]
-    names += [name for name in entry.request.headers if name.lower() == "x-requested-with"][:1]
-    return tuple(sorted(names))
+    names: set[str] = set()
+    unnamed: set[str] = set()
+    for name in entry.request.headers:
+        lowered = name.lower()
+        if lowered == "x-requested-with":
+            names.add(name)
+        elif lowered in _NOT_COUNTED_AS_WITHHELD or not is_custom_header(name):
+            continue
+        elif lowered in spellings:
+            names.add(spellings[lowered])
+        else:
+            unnamed.add(lowered)
+    return tuple(sorted(names)), len(unnamed)
 
 
 def _recording(
     row: Endpoint, entry: HAREntry | None, spellings: Mapping[str, str], *, baseline: bool
 ) -> LoggedInRecording:
-    withheld = _withheld(row, entry, spellings) if entry is not None else ()
+    withheld, unnamed = _withheld(entry, spellings) if entry is not None else ((), 0)
     if entry is None or not baseline:
         return LoggedInRecording(
             endpoint_key=row.key,
@@ -274,6 +289,7 @@ def _recording(
             body_size=0,
             host=row.host,
             withheld_headers=withheld,
+            withheld_unnamed=unnamed,
         )
     body = entry.response.body
     size = entry.response.body_size
@@ -288,6 +304,7 @@ def _recording(
         body_size=size if size > 0 else len((body or "").encode("utf-8")),
         host=row.host,
         withheld_headers=withheld,
+        withheld_unnamed=unnamed,
     )
 
 

@@ -1707,3 +1707,31 @@ def test_the_withheld_headers_are_sorted_with_the_custom_ones(tmp_path: Path) ->
     headers = (("X-Requested-With", "XMLHttpRequest"), ("X-Store", "a"), ("X-Zone", "b"))
     (item,) = plan_for(*_own_run(tmp_path, _get(f"{_SITE}/api/me", headers=headers))).items
     assert item.recording.withheld_headers == ("X-Requested-With", "X-Store", "X-Zone")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        *("If-None-Match", "if-modified-since", "If-Match", "If-Unmodified-Since", "If-Range"),
+        *("Range", "Purpose", "Sec-Purpose", "DNT", "Sec-GPC", "Save-Data"),
+    ],
+)
+def test_a_header_the_browser_adds_by_itself_is_not_withheld(tmp_path: Path, name: str) -> None:
+    refused = _get(f"{_SITE}/api/me", headers=((name, "1"),))
+    (item,) = plan_for(*_own_run(tmp_path, refused)).items
+    assert (item.recording.withheld_headers, item.recording.withheld_unnamed) == ((), 0)
+
+
+def test_a_csrf_header_is_withheld(tmp_path: Path) -> None:
+    sent = _get(f"{_SITE}/api/me", headers=(("X-CSRF-Token", "c1"), ("If-None-Match", "e1")))
+    (item,) = plan_for(*_own_run(tmp_path, sent)).items
+    assert item.recording.withheld_headers == ("X-CSRF-Token",)
+
+
+def test_a_withheld_header_whose_name_is_not_shown_is_counted(tmp_path: Path) -> None:
+    # The digest drops the first, which holds an id, and prints the second nowhere.
+    hidden = (("X-Acct-48213377", "a"), ("x-acct-48213377", "a"), ("X-Kq7ZpWm3Rt9Lx2", "b"))
+    recorded = _get(f"{_SITE}/api/me", headers=(*hidden, ("X-Store", "c")))
+    (item,) = plan_for(*_own_run(tmp_path, recorded)).items
+    assert item.recording.withheld_headers == ("X-Store",)
+    assert item.recording.withheld_unnamed == 2

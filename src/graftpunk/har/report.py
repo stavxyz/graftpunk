@@ -607,6 +607,7 @@ def _projected_endpoint(
             "emptied_paths": list(logged_out.emptied_paths),
             "emptied_lists": list(logged_out.emptied_lists),
             "withheld_headers": list(logged_out.withheld_headers),
+            "withheld_unnamed": logged_out.withheld_unnamed,
         }
     return projected
 
@@ -654,9 +655,10 @@ def endpoints_projection(d: RunDigest) -> dict[str, Any]:
     ``emptied_paths`` (the dotted paths that held a value in the logged-in JSON
     answer, GraphQL or not, and are empty logged out, less those whose names are not
     printed), ``emptied_lists`` (the same for a list answered ``[]``, which a
-    live session may answer too), and ``withheld_headers`` (the custom headers, and
+    live session may answer too), ``withheld_headers`` (the custom headers, and
     ``X-Requested-With``, that the recording sent and the probe did not, for whose lack
-    a site may answer 401 or 403).
+    a site may answer 401 or 403), and ``withheld_unnamed`` (how many more have a name
+    that is not printed).
     Added within schemas 1 and 2, on probed entries only,
     so a run that was not probed, or a row the probe skipped, prints what it
     printed before.

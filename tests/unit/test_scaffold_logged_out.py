@@ -107,31 +107,37 @@ def test_a_caught_endpoint_needs_no_check(probed: Path) -> None:
 
 
 _WITHHELD = (
-    "The probe did not send {}, which the recording did, so the refusal may be for the missing "
+    "The probe did not send {}, which the recording did, so {} may be for the missing "
     "header rather than the missing session"
 )
 
 
 @pytest.mark.parametrize(
-    ("names", "shown"),
+    ("names", "unnamed", "shown"),
     [
-        (["X-Api-Key"], "X-Api-Key"),
+        (["X-Api-Key"], 0, "X-Api-Key"),
+        ([], 1, "a header whose name is not shown"),
+        (["X-Api-Key"], 1, "X-Api-Key and a header whose name is not shown"),
+        (["X-Api-Key"], 2, "X-Api-Key and 2 headers whose names are not shown"),
         (
             [f"X-Part-{c}" for c in "ABCDEFG"],
+            0,
             "X-Part-A, X-Part-B, X-Part-C, X-Part-D, X-Part-E, 2 more",
         ),
     ],
 )
 def test_a_refusal_names_the_headers_the_probe_left_out(
-    probed: Path, names: list[str], shown: str
+    probed: Path, names: list[str], unnamed: int, shown: str
 ) -> None:
     for key in ("GET /api/me", "GET /print/1", "GET /api/export"):
-        _edit_entry(probed, key, withheld_headers=names)
+        _edit_entry(probed, key, withheld_headers=names, withheld_unnamed=unnamed)
     me = _note(probed, "api_me")
     assert "answered HTTP 401: request_json raises SessionRejectedError then" in me
     assert "needs no session check" not in me
-    for stub in (me, _note(probed, "print_1"), _note(probed, "api_export")):
-        assert _WITHHELD.format(shown) in stub
+    assert _WITHHELD.format(shown, "the refusal") in me
+    # A page answered with a 200 refused nothing.
+    for name in ("print_1", "api_export"):
+        assert _WITHHELD.format(shown, "this answer") in _note(probed, name)
 
 
 def test_other_answers_say_nothing_of_a_withheld_header(probed: Path) -> None:
@@ -204,6 +210,30 @@ def test_an_auth_path_note_without_a_final_path_names_none(
     _probe(run_dir, probe_site)
     _edit_entry(run_dir, "GET /orders", final_path="")
     assert "ends on an auth path with a page" in _note(run_dir, "orders")
+
+
+@pytest.mark.parametrize(("probe_class", "signal"), [("other", None), ("login_page", "auth_path")])
+def test_a_form_the_recorded_page_holds_too_is_said(
+    tmp_path: Path, probe_site: ProbeSite, probe_class: str, signal: str | None
+) -> None:
+    run_dir = write_probe_run(tmp_path)
+    _as_json(run_dir, "/orders")
+    _probe(run_dir, probe_site)
+    _edit_entry(
+        run_dir,
+        "GET /orders",
+        **{"class": probe_class},
+        login_signal=signal,
+        holds_login_form=True,
+        recorded_media_type="text/html",
+    )
+    stub = _note(run_dir, "orders")
+    assert (
+        "Logged out, this endpoint answered a login form: request_json raises "
+        "SessionRejectedError then (gp observe probe). The page recorded logged in holds a login "
+        "form too, so request_json raises it on that page as well."
+    ) in stub
+    assert "holds no password form" not in stub and "needs no session check" not in stub
 
 
 @pytest.mark.parametrize("name", ["orders", "account"])

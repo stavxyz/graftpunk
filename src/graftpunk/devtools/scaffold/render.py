@@ -83,10 +83,10 @@ from graftpunk.har.logged_out import (
     LoggedOutEntry,
     RuntimeCall,
     emptied_names,
-    listed,
     may_be_for_a_header,
     runtime_catches,
     runtime_raises,
+    withheld_names,
 )
 from graftpunk.har.naming import capture_filename, capture_slug
 from graftpunk.har.paths import (
@@ -2223,9 +2223,10 @@ def _logged_out_notes(endpoint: Endpoint, call: RuntimeCall) -> list[str]:
 
 
 def _withheld_sentence(entry: LoggedOutEntry) -> str:
-    names = _comment_safe(listed(entry.withheld_headers))
+    names = _comment_safe(withheld_names(entry))
+    answer = "the refusal" if entry.probe_class == "rejected" else "this answer"
     return (
-        f"The probe did not send {names}, which the recording did, so the refusal may be for "
+        f"The probe did not send {names}, which the recording did, so {answer} may be for "
         "the missing header rather than the missing session."
     )
 
@@ -2242,6 +2243,13 @@ def _logged_out_advice(entry: LoggedOutEntry, call: RuntimeCall) -> list[str]:
             return [
                 f"Logged out, this endpoint answered HTTP {status}: {call} raises "
                 f"SessionRejectedError then (gp observe probe). {_withheld_sentence(entry)}"
+            ]
+        # A page with a form that is not classed by it: the recorded page holds one too.
+        if entry.probe_class != "rejected" and entry.login_signal != "login_form":
+            return [
+                f"Logged out, this endpoint answered a login form: {call} raises "
+                "SessionRejectedError then (gp observe probe). The page recorded logged in "
+                f"holds a login form too, so {call} raises it on that page as well."
             ]
         answered = f"HTTP {status}" if entry.probe_class == "rejected" else "a login form"
         return [
@@ -2265,7 +2273,7 @@ def _logged_out_advice(entry: LoggedOutEntry, call: RuntimeCall) -> list[str]:
                 f"password form, so {call} raises {raised} there, not SessionRejectedError; "
                 "catch it and raise SessionRejectedError(...) for a dead session."
             ]
-    withheld = [_withheld_sentence(entry)] if entry.withheld_headers else []
+    withheld = [_withheld_sentence(entry)] if withheld_names(entry) else []
     # request_text hands a JSON answer back unparsed.
     as_text = "request_text returns as text, deciding by status alone; parse what it returns"
     if entry.probe_class == "empty_data":

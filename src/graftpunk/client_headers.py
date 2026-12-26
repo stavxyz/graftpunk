@@ -1,5 +1,6 @@
 """The request headers a recording holds that neither plugin source nor a replayed
-header profile ever sends: the HTTP client or the transport supplies them.
+header profile ever sends: the HTTP client or the transport supplies them, or
+Chrome added them for the state of one request.
 
 Its own module, importing nothing, so the digest, the scaffold, gp observe's
 header profiles and ``GraftpunkSession`` all read one rule without the session
@@ -8,7 +9,12 @@ importing ``graftpunk.har``.
 
 from __future__ import annotations
 
-__all__ = ["CLIENT_SET_HEADERS", "client_sets_header", "is_library_default"]
+__all__ = [
+    "CLIENT_SET_HEADERS",
+    "REQUEST_STATE_HEADERS",
+    "client_sets_header",
+    "is_library_default",
+]
 
 # GraftpunkSession's HTTP client sends Host, Connection, Accept-Encoding and
 # Content-Length on its own (read off the wire of a GET, a json= POST and a data=
@@ -18,6 +24,21 @@ __all__ = ["CLIENT_SET_HEADERS", "client_sets_header", "is_library_default"]
 # ":method", ...) are matched by their leading colon in client_sets_header.
 CLIENT_SET_HEADERS: frozenset[str] = frozenset(
     {"host", "connection", "accept-encoding", "content-length", "priority"}
+)
+
+# What Chrome's network stack adds for one request's state: the conditional and range
+# headers of a cached or partial load, and the marks of a prefetch.
+REQUEST_STATE_HEADERS: frozenset[str] = frozenset(
+    {
+        "if-none-match",
+        "if-modified-since",
+        "if-match",
+        "if-unmodified-since",
+        "if-range",
+        "range",
+        "sec-purpose",
+        "purpose",
+    }
 )
 
 
