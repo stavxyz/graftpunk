@@ -25,6 +25,9 @@ from graftpunk.plugins.cli_plugin import cache_login_session
 # (_start_login_capture, _store_header_roles); _start_login_capture now calls
 # login_capture.header_only_capture and logs through login_capture.LOG.
 from graftpunk.plugins.login_capture import (
+    emulate_focus,
+)
+from graftpunk.plugins.login_capture import (
     header_only_capture as _header_only_capture,  # noqa: F401
 )
 from graftpunk.plugins.login_capture import (
@@ -791,6 +794,8 @@ def _generate_nodriver_login(plugin: SitePlugin) -> Any:
                     f"The site may be unreachable or blocked by a WAF. "
                     f"URL: {login_target}"
                 ) from None
+
+            await emulate_focus(tab, plugin.site_name)
 
             # Header capture for role extraction; a full observe run when requested.
             _header_capture, observe_storage = _start_login_capture(

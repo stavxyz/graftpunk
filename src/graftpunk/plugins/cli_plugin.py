@@ -1120,6 +1120,12 @@ class SitePlugin:
     api_version: int = 1
     username_envvar: str = ""
     password_envvar: str = ""
+    # What ``--observe`` was set to for this run, so a hand-written ``login()``
+    # through :meth:`browser_session` records a run like a generated one does
+    # (#411). The login command sets it; it is NOT passed to ``login()`` as a
+    # keyword, because a hand-written signature does not declare it (see
+    # ``_accepted_login_kwargs``).
+    observe_mode: str = "off"
     # More names the CLI runs this plugin by (`gp <alias> ...`), each the same
     # plugin, session slot and credential variables as site_name. Read from the
     # class's own body, as the rest of the configuration is: never inherited.
@@ -1403,21 +1409,45 @@ class SitePlugin:
                 # ... custom login logic ...
         """
         from graftpunk import BrowserSession
-        from graftpunk.plugins.login_capture import header_only_capture
+        from graftpunk.plugins.login_capture import emulate_focus, start_login_capture
 
         session = BrowserSession(backend="nodriver", headless=False)
         await session.start_async()
         tab = await session.driver.get(f"{self.base_url}/")
+        observe_storage = None
         try:
+            # Chrome drops the key events a login types into a hidden page, so
+            # the same call a generated login makes is made here: a hand-written
+            # login types into the same page (#411, and the hidden-page fix).
+            await emulate_focus(tab, self.site_name)
             # Started after the first navigation, on that tab, as the generated
             # nodriver login starts its capture; inside the try, so an interrupt
-            # during its DevTools calls still stops Chrome.
-            header_capture = await _start_header_capture_async(
-                self,
-                lambda: header_only_capture(
-                    "nodriver", session.driver, lambda: tab, record_console=False
-                ),
-            )
+            # during its DevTools calls still stops Chrome. Under
+            # ``--observe full`` this is the FULL capture, whose HAR, bodies,
+            # screenshot and page source are written by the save below; with
+            # observe off it is the header-only capture this path always used,
+            # which records no console (the roles do not need it).
+            # Built INSIDE the factory, not before it: _start_header_capture_async
+            # guards construction as well as the start, and an opt-in capture
+            # that cannot be built must not fail the login.
+            made: dict[str, Any] = {}
+
+            def _make_capture() -> Any:
+                capture, made["storage"] = start_login_capture(
+                    self,
+                    "nodriver",
+                    session.driver,
+                    self.observe_mode,
+                    get_tab=lambda: tab,
+                    session_name=self.session_name,
+                    record_console=False,
+                )
+                return capture
+
+            header_capture = await _start_header_capture_async(self, _make_capture)
+            # None means it never started, so there is nothing to write and
+            # ``save_observe_run`` would be handed a dead backend.
+            observe_storage = made.get("storage") if header_capture is not None else None
             yield session, tab
             # Capture current URL before caching: the session's recorded domain
             # comes from it. nodriver's Tab.url is a copy that may predate the
@@ -1433,6 +1463,36 @@ class SitePlugin:
             # the login command around the login callable, IS this path's input.
             cache_login_session(self, session)
         finally:
+            # Before the quit: the save stops the capture and fetches late
+            # bodies, which needs Chrome alive. In the finally so a login that
+            # RAISED is recorded too, which is the run worth reading.
+            if observe_storage is not None:
+                from graftpunk import console as gp_console
+                from graftpunk.observe.run import save_observe_run
+
+                try:
+                    await save_observe_run(
+                        observe_storage,
+                        header_capture,
+                        "login",
+                        console=gp_console.err_console,
+                        # This path is not handed the credentials -- they go to
+                        # the plugin's own ``login()`` -- so the values cannot
+                        # be scrubbed by equality the way a generated login
+                        # scrubs them. The structural scrub is what covers it:
+                        # it finds each credential post by its shape and
+                        # overwrites the value. Without this the HAR would
+                        # carry the typed password in plaintext.
+                        scrub_credential_posts=True,
+                    )
+                except Exception as exc:  # broad by design: diagnostics are best-effort
+                    LOG.error(
+                        "browser_session_observe_save_failed",
+                        plugin=self.site_name,
+                        run_dir=str(observe_storage.run_dir),
+                        error=str(exc),
+                        exc_type=type(exc).__name__,
+                    )
             try:
                 # The backend's stop, as ``async with BrowserSession`` uses: it waits
                 # for Chrome to exit and closes its subprocess transport while this

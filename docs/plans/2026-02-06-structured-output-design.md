@@ -112,19 +112,19 @@ class OutputConfig:
 
 ```bash
 # Single view with column selection
-gp unfi item search oil --view items:id,name,brand,price
+gp myshop item search oil --view items:id,name,brand,price
 
 # Multiple views
-gp unfi item search oil --view items:id,name --view facets:name,count
+gp myshop item search oil --view items:id,name --view facets:name,count
 
 # Column exclusion
-gp unfi item search oil --columns id,name,brand --exclude description
+gp myshop item search oil --columns id,name,brand --exclude description
 
 # Shorthand for default view
-gp unfi item search oil --columns id,name,brand
+gp myshop item search oil --columns id,name,brand
 
 # Bypass all filtering
-gp unfi item search oil --raw
+gp myshop item search oil --raw
 ```
 
 ### Parsing `--view`
@@ -385,7 +385,7 @@ OutputConfig(views=[
 
 User runs:
 ```bash
-gp unfi item search oil --view items:id,name --exclude stock
+gp myshop item search oil --view items:id,name --exclude stock
 ```
 
 Result:
@@ -395,7 +395,7 @@ Result:
 
 User runs:
 ```bash
-gp unfi item search oil --exclude price
+gp myshop item search oil --exclude price
 ```
 
 Result:
@@ -447,14 +447,14 @@ src/graftpunk/plugins/
 ### Before (Current)
 
 ```bash
-$ gp unfi item search oil -f table
+$ gp myshop item search oil -f table
 # 30+ columns, JSON blobs in cells, unusable
 ```
 
 ### After (With OutputConfig)
 
 ```bash
-$ gp unfi item search oil -f table
+$ gp myshop item search oil -f table
 
 ## Items (48 results)
 id       name                    brand        price
@@ -472,7 +472,7 @@ page  totalPages  totalItems
 ### After (With CLI Override)
 
 ```bash
-$ gp unfi item search oil -f table --view items:id,name --exclude brand
+$ gp myshop item search oil -f table --view items:id,name --exclude brand
 
 ## Items (48 results)
 id       name

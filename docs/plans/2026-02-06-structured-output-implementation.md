@@ -1183,13 +1183,13 @@ Only commit if there were linting fixes.
 
 ---
 
-## Task 17: Create integration test with UNFI plugin
+## Task 17: Create integration test with MyShop plugin
 
 **Files:**
-- Modify: `/Users/stavxyz/src/graftpunk-plugins-2/src/graftpunk_unfi/plugin.py`
-- Modify: `/Users/stavxyz/src/graftpunk-plugins-2/tests/test_unfi_plugin.py`
+- Modify: `<your plugin repo>/src/graftpunk_myshop/plugin.py`
+- Modify: `<your plugin repo>/tests/test_myshop_plugin.py`
 
-**Step 1: Update UNFI search command to use OutputConfig**
+**Step 1: Update MyShop search command to use OutputConfig**
 
 Add OutputConfig to the search command return:
 
@@ -1223,15 +1223,15 @@ def search(self, ctx, query, customer_number="", dept=0, page=1, size=48, items_
 
 **Step 2: Test the plugin**
 
-Run: `cd /Users/stavxyz/src/graftpunk-plugins-2 && python -m pytest tests/ -v`
+Run: `cd <your plugin repo> && python -m pytest tests/ -v`
 Expected: All PASS
 
 **Step 3: Commit**
 
 ```bash
-cd /Users/stavxyz/src/graftpunk-plugins-2
-git add src/graftpunk_unfi/plugin.py
-git commit -m "feat: add OutputConfig to UNFI item search for clean table output"
+cd <your plugin repo>
+git add src/graftpunk_myshop/plugin.py
+git commit -m "feat: add OutputConfig to MyShop item search for clean table output"
 ```
 
 ---
@@ -1245,6 +1245,6 @@ This plan implements the Structured Output System in 17 tasks:
 3. **Task 11**: Extend CommandResult with output_config field
 4. **Tasks 12-15**: Update formatters to use OutputConfig
 5. **Task 16**: Validate with full test suite
-6. **Task 17**: Integration test with UNFI plugin
+6. **Task 17**: Integration test with MyShop plugin
 
 Each task follows TDD: write failing test, implement, verify pass, commit.
