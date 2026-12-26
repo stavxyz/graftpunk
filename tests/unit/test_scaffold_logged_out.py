@@ -219,6 +219,7 @@ def test_empty_data_on_a_text_stub_parses_first(probed: Path) -> None:
         login_signal=None,
         final_status=200,
         emptied_paths=["data.viewer"],
+        emptied_check="empty",
         emptied_count=1,
     )
     stub = _note(probed, "orders")

@@ -59,6 +59,7 @@ _FULL = LoggedOutEntry(
     80,
     recorded_status=200,
     recorded_media_type="application/json",
+    recorded_json=True,
     probe_class="empty_data",
     first_status=302,
     location=Location("https", "myshop.example", "/login"),
@@ -69,6 +70,7 @@ _FULL = LoggedOutEntry(
     body_length=40,
     offsite_host="elsewhere.example",
     emptied_paths=("data.viewer",),
+    emptied_check="null",
     emptied_lists=("data.orders",),
     emptied_count=2,
 )
@@ -105,6 +107,7 @@ def test_every_entry_key_is_always_present(tmp_path: Path) -> None:
         "recorded_size",
         "recorded_status",
         "recorded_media_type",
+        "recorded_json",
         "class",
         "login_signal",
         "not_probed",
@@ -117,6 +120,7 @@ def test_every_entry_key_is_always_present(tmp_path: Path) -> None:
         "body_length",
         "offsite_host",
         "emptied_paths",
+        "emptied_check",
         "emptied_lists",
         "emptied_count",
     }
@@ -197,6 +201,8 @@ def _entry_document(tmp_path: Path, **changes: object) -> dict[str, object]:
         {"emptied_paths": "data.viewer"},
         {"first_status": "401"},
         {"cut": 1},
+        {"recorded_json": None},
+        {"emptied_check": "sometimes"},
         {"class": None, "not_probed": "method", "cut": True},
     ],
     ids=[
@@ -211,6 +217,8 @@ def _entry_document(tmp_path: Path, **changes: object) -> dict[str, object]:
         "paths text",
         "status text",
         "cut number",
+        "json null",
+        "unknown check",
         "cut and not probed",
     ],
 )

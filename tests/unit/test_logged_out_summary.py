@@ -25,6 +25,8 @@ def _e(probe_class: Any = None, **kw: Any) -> LoggedOutEntry:
         "recorded_size": 100,
         "recorded_status": 200,
         "recorded_media_type": "application/json",
+        "recorded_json": True,
+        "emptied_check": "empty" if kw.get("emptied_paths") else None,
     }
     values.update(kw)
     return LoggedOutEntry(probe_class=probe_class, **values)
@@ -64,7 +66,7 @@ def test_the_suggested_check_is_the_smallest_caught_get() -> None:
             _e("rejected", entry_index=8, recorded_size=20, recorded_media_type="text/html"),
             _e("rejected", entry_index=9, recorded_size=20, recorded_status=None),
             _e("rejected", entry_index=10, recorded_size=20, recorded_status=403),
-            _e("rejected", entry_index=11, recorded_size=0),
+            _e("rejected", entry_index=11, recorded_size=20, recorded_json=False),
         )
     )
     assert s.suggested == small
@@ -99,6 +101,12 @@ def test_without_a_caught_get_the_graphql_empty_data_with_fewest_paths_wins() ->
         )
     )
     assert s.suggested == fewest
+
+
+@pytest.mark.parametrize("kw", [{"recorded_json": False}, {"emptied_check": None}])
+def test_an_emptied_path_that_proves_nothing_is_not_suggested(kw: dict[str, Any]) -> None:
+    entry = _e("empty_data", graphql=True, emptied_paths=("data.count",), emptied_count=1, **kw)
+    assert summarize(_out(entry)).suggested is None
 
 
 def test_no_candidate_means_no_suggestion() -> None:
@@ -311,7 +319,9 @@ def test_a_graphql_error_is_suggested_when_nothing_better_is() -> None:
     assert summarize(_out(small, emptied)).suggested == emptied
 
 
-@pytest.mark.parametrize("kw", [{"final_status": 400}, {"recorded_status": None}])
+@pytest.mark.parametrize(
+    "kw", [{"final_status": 400}, {"recorded_status": None}, {"recorded_json": False}]
+)
 def test_a_graphql_error_that_proves_nothing_is_not_suggested(kw: dict[str, Any]) -> None:
     assert summarize(_out(_errors(**kw))).suggested is None
 

@@ -10,14 +10,17 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import requests
 
 from graftpunk.devtools.scaffold.render import render_command
 from graftpunk.devtools.scaffold.selection import CommandSelection, planned_commands
+from graftpunk.exceptions import SessionRejectedError
 from graftpunk.har.digest import DigestSource, Endpoint, RunDigest, digest
 from graftpunk.har.logged_out import ProbeResponse, describe, describe_summary
 from graftpunk.har.parser import parse_har_file
 from graftpunk.har.probe_select import select
 from graftpunk.observe.probe import finish, write_logged_out
+from graftpunk.plugins.site_requests import SiteRequests
 
 _SITE = "https://myshop.example"
 _JSON = "application/json"
@@ -265,7 +268,136 @@ def test_an_endpoint_recorded_with_no_body_is_not_suggested(tmp_path: Path) -> N
     assert said.suggested.startswith("suggested session check: GET /api/me, rejected: ")
 
 
+def _check(note: str) -> str | None:
+    """The condition of the check a stub's note writes, None when it writes none."""
+    match = re.search(r"for example: (?:.*?then )?if (.+?): raise SessionRejectedError", note)
+    return match and match[1]
+
+
+def _raises(condition: str, body: object) -> bool:
+    return bool(eval(condition, {"body": body}))  # noqa: S307 - the generator's own expression
+
+
 _USER = {"id": "u1"}
+_ERRORS = {"errors": [{"message": "no"}]}
+
+# The logged-in answer, the logged-out one, and the condition the stub writes.
+_CHECKS: list[tuple[object, object, str | None]] = [
+    ({"data": {"viewer": _USER}}, {"data": {"viewer": None}}, 'not body["data"].get("viewer")'),
+    ({"data": {"viewer": _USER}}, {"data": {}}, 'not body.get("data")'),
+    ({"data": {"viewer": _USER}}, {"data": None}, 'not body.get("data")'),
+    ({"viewer": _USER}, {"viewer": []}, 'not body.get("viewer")'),
+    ({"viewer": _USER}, {"viewer": {}}, 'not body.get("viewer")'),
+    ({"name": "Ada"}, {"name": None}, 'not body.get("name")'),
+    ({"cartCount": 0}, {"cartCount": None}, 'body.get("cartCount") is None'),
+    ({"admin": False}, {"error": "login"}, 'body.get("admin") is None'),
+    ({"total": 1.5}, {}, 'body.get("total") is None'),
+    ({"orders": [_USER]}, {"orders": None}, 'body.get("orders") is None'),
+    ({"data": {"orders": [1]}}, {"data": {"error": 1}}, 'body["data"].get("orders") is None'),
+    ({"orders": [_USER]}, {"orders": []}, None),
+    # No simple check tells these from a live answer.
+    ({"cartCount": 0}, {"cartCount": []}, None),
+    ({"orders": [_USER]}, {"orders": {}}, None),
+    # The kind that tells most comes first, whatever the recorded order.
+    (
+        {"orders": [1], "admin": False, "count": 0, "name": "Ada", "user": _USER},
+        {},
+        'not body.get("user")',
+    ),
+    ({"orders": [1], "count": 0, "name": "Ada"}, {}, 'not body.get("name")'),
+    ({"orders": [1], "count": 0}, {}, 'body.get("count") is None'),
+    ({"count": 0, "orders": [1]}, {"count": []}, 'body.get("orders") is None'),
+    ({"data": {"viewer": _USER}}, {**_ERRORS, "data": None}, "errors"),
+    ({"data": {"viewer": _USER}, **_ERRORS}, _ERRORS, "errors"),
+    # A live answer that is a list has no .get() to call.
+    ([_USER], _ERRORS, None),
+    ({**_ERRORS, "data": None}, _ERRORS, None),
+]
+
+
+@pytest.mark.parametrize("operation", ["", "Home"])
+@pytest.mark.parametrize(("live", "dead", "written"), _CHECKS)
+def test_every_check_passes_the_live_answer_and_raises_on_the_dead_one(
+    tmp_path: Path, live: object, dead: object, written: str | None, operation: str
+) -> None:
+    key = "POST /graphql (Home)" if operation else "GET /api/home"
+    path = "/graphql" if operation else "/api/home"
+    said = _probe(tmp_path, [_recorded(path, live, operation=operation)], {key: _answer(dead)})
+    condition = _check(said.notes[key])
+    if written == "errors":
+        written = 'body.get("errors") and body.get("data") is None'
+    assert condition == written
+    if condition is None:
+        assert said.suggested == _NONE_CHOSEN
+        return
+    assert not _raises(condition, live)
+    assert _raises(condition, dead)
+    if not operation:
+        assert said.suggested == _NONE_CHOSEN
+    elif written.startswith("not "):
+        assert said.suggested.endswith(" is not empty")
+    elif "errors" in written:
+        assert said.suggested.endswith(f"if {written}: raise SessionRejectedError(...)")
+    else:
+        assert said.suggested.endswith(" is missing or null")
+
+
+class _Fixed(requests.Session):
+    """A session that answers every request with one response, and sends nothing."""
+
+    def __init__(self, status: int, media_type: str, text: str) -> None:
+        super().__init__()
+        self._answer = (status, media_type, text)
+
+    def request(self, method: str, url: str, **_kwargs: Any) -> requests.Response:  # ty: ignore[invalid-method-override]
+        status, media_type, text = self._answer
+        response = requests.Response()
+        response.status_code = status
+        response.headers["Content-Type"] = media_type
+        response._content = text.encode("utf-8")
+        response.url = url
+        response.request = requests.Request(method, url).prepare()
+        return response
+
+
+def _request_json(status: int, media_type: str, text: str) -> object:
+    session = _Fixed(status, media_type, text)
+    return SiteRequests(session, "myshop", _SITE).json("GET", "/api/home")
+
+
+_LIVE_BODIES = [live for live, _, _ in _CHECKS] + [')]}\',\n{"a": 1}', "{cut", ""]
+
+
+@pytest.mark.parametrize("live", _LIVE_BODIES)
+@pytest.mark.parametrize("dead", [_REJECTED, _answer(_FORM, media_type=_HTML)])
+def test_a_request_json_suggestion_returns_the_live_answer_and_rejects_the_dead_one(
+    tmp_path: Path, live: object, dead: ProbeResponse
+) -> None:
+    said = _probe(tmp_path, [_recorded("/api/home", live)], {"GET /api/home": dead})
+    if isinstance(live, str):
+        # What request_json cannot parse it raises on, with a live session too.
+        assert said.suggested == _NONE_CHOSEN
+        return
+    assert "GET /api/home" in said.suggested and "request_json raises" in said.suggested
+    assert _request_json(200, _JSON, _text(live)) == live
+    with pytest.raises(SessionRejectedError):
+        _request_json(dead.final_status, dead.media_type, dead.text)
+
+
+def test_an_answer_whose_body_was_not_captured_is_not_suggested(tmp_path: Path) -> None:
+    said = _probe(
+        tmp_path,
+        [
+            _recorded("/graphql", {"data": 1}, operation="Home"),
+            _recorded("/graphql", {"data": 1}, operation="Other", captured=False),
+            _recorded("/graphql", "", operation="Other", status=304),
+        ],
+        {
+            "POST /graphql (Home)": _answer({"data": 2}),
+            "POST /graphql (Other)": _answer(_ERRORS),
+        },
+    )
+    assert said.suggested == _NONE_CHOSEN
 
 
 def _login(status: int = 200, path: str = "/api/login") -> dict:

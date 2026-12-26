@@ -2264,11 +2264,14 @@ def _logged_out_advice(entry: LoggedOutEntry, call: RuntimeCall) -> list[str]:
                 f"{'it' if one else 'they'} cannot tell a dead session (gp observe probe)."
             ]
         condition = ""
-        if paths:
+        if paths and entry.emptied_check:
             *parents, last = (quoted_literal(key) for key in paths[0].split("."))
             holder = "body" + "".join(f"[{key}]" for key in parents)
             # .get(), because a key the logged-out answer lacks is one it emptied.
-            condition = _comment_safe(f"not {holder}.get({last})")
+            value = f"{holder}.get({last})"
+            condition = _comment_safe(
+                f"{value} is None" if entry.emptied_check == "null" else f"not {value}"
+            )
         check = f"if {condition}: raise SessionRejectedError(...)"
         fallback = (
             "check the field that is empty logged out, unless it is a list, which may also be "

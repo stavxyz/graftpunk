@@ -16,7 +16,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Final, Literal, get_args
+from typing import Any, Final, Literal, NamedTuple, get_args
 from urllib.parse import urlsplit
 
 from graftpunk.contracts import UnknownSchemaError, current_schema, refuse_unknown_schema
@@ -31,10 +31,12 @@ from graftpunk.har.paths import (
 )
 
 __all__ = [
+    "EMPTIED_CHECKS",
     "GRAPHQL_ERROR_CHECK",
     "LOGGED_OUT_FILE",
     "NOT_PROBED_REASONS",
     "PROBE_CLASSES",
+    "EmptiedCheck",
     "Ignored",
     "Location",
     "LoggedInRecording",
@@ -99,6 +101,12 @@ NotProbedReason = Literal[
     "request_failed",
 ]
 NOT_PROBED_REASONS: tuple[NotProbedReason, ...] = get_args(NotProbedReason)
+
+EmptiedCheck = Literal["empty", "null"]
+"""How a check tells the first of an entry's emptied paths from a live answer:
+``empty`` by its truth, ``null`` only by its being null or missing, since a live
+session may answer ``0``, ``false`` or ``[]`` there."""
+EMPTIED_CHECKS: tuple[EmptiedCheck, ...] = get_args(EmptiedCheck)
 
 RuntimeCall = Literal["request_json", "request_text"]
 RuntimeErrorName = Literal["SessionRejectedError", "UnexpectedResponseError"]
@@ -182,10 +190,11 @@ ProbeOutcome = ProbeResponse | NotProbed
 class LoggedOutEntry:
     """One endpoint's logged-out record. Holds no body and no cookie or query value;
     of what the response headers said it keeps the media type and the first
-    redirect's scheme, host, and templated path. *final_path* is the path of the URL
-    that answered last, templated the same way, and *cut* is
-    :class:`ProbeResponse`'s. Construction raises ``ValueError`` when the record's rules fail, so a
-    hand-edited file that breaks one is refused by whoever reads it."""
+    redirect's scheme, host, and templated path. *recorded_json* is True when the
+    baseline's body parsed as JSON. *final_path* is the path of the URL that answered
+    last, templated the same way, and *cut* is :class:`ProbeResponse`'s. Construction
+    raises ``ValueError`` when the record's rules fail, so a hand-edited file that
+    breaks one is refused by whoever reads it."""
 
     endpoint_key: str
     entry_index: int | None
@@ -194,6 +203,7 @@ class LoggedOutEntry:
     recorded_size: int
     recorded_status: int | None = None
     recorded_media_type: str = ""
+    recorded_json: bool = False
     probe_class: ProbeClass | None = None
     login_signal: LoginSignal | None = None
     not_probed: NotProbedReason | None = None
@@ -208,7 +218,10 @@ class LoggedOutEntry:
     # Paths null, missing, or {} logged out (or [] where the recording held no list),
     # and apart from them the lists answered [], which a live session with nothing
     # in them answers too. emptied_count counts both, and the names not stored.
+    # The path that tells most comes first, and emptied_check says how to check it:
+    # None when no simple check tells it from a live answer.
     emptied_paths: tuple[str, ...] = ()
+    emptied_check: EmptiedCheck | None = None
     emptied_lists: tuple[str, ...] = ()
     emptied_count: int = 0
 
@@ -229,6 +242,7 @@ class LoggedOutEntry:
             or self.body_length is not None
             or self.offsite_host
             or self.emptied_paths
+            or self.emptied_check
             or self.emptied_lists
             or self.emptied_count
         ):
@@ -244,8 +258,22 @@ class RunFacts:
 
 
 _MISSING = object()
-# An emptied path, and whether it is a list answered [].
-_Emptied = tuple[tuple[str, ...], bool]
+
+
+class _Emptied(NamedTuple):
+    path: tuple[str, ...]
+    is_list: bool  # a list answered []
+    check: EmptiedCheck | None
+    kind: int  # what the recording held: an object 0, a string 1, a number or boolean 2, a list 3
+
+
+def _emptied(path: tuple[str, ...], recorded: object, out: object) -> _Emptied:
+    kinds = (dict, str, (int, float), list)
+    kind = next(n for n, held in enumerate(kinds) if isinstance(recorded, held))
+    gone = out is _MISSING or out is None
+    # A live answer is a filled object or string here, but may be 0, false or [].
+    check: EmptiedCheck | None = "empty" if kind < 2 else "null" if gone else None
+    return _Emptied(path, kind == 3 and out == [], check, kind)
 
 
 def _is_filled(value: object) -> bool:
@@ -276,7 +304,7 @@ def _walk(
         child = out.get(key, _MISSING) if isinstance(out, dict) else _MISSING
         here = (*path, str(key))
         if _is_emptied(child):
-            emptied.append((here, isinstance(value, list) and child == []))
+            emptied.append(_emptied(here, value, child))
         elif isinstance(value, dict) and isinstance(child, dict) and depth + 1 < _EMPTY_DATA_DEPTH:
             kept = _walk(value, child, here, depth + 1, emptied) or kept
         else:
@@ -327,8 +355,13 @@ def _json_class(text: str, recorded: LoggedInRecording) -> tuple[ProbeClass, lis
     if not parsed:
         return "other", []
     readable, recorded_json = _loads(recorded.body)
-    # An operation that answers with errors logged in too tells nothing by them.
-    if _is_graphql_error(out) and not _is_graphql_error(recorded_json):
+    # An operation that answers with errors logged in too tells nothing by them, and
+    # the check for them reads named keys, which a live list or scalar does not have.
+    if (
+        _is_graphql_error(out)
+        and not _is_graphql_error(recorded_json)
+        and (not readable or isinstance(recorded_json, dict))
+    ):
         return "graphql_error", []
     if not readable:
         return "other", []
@@ -381,6 +414,7 @@ def _classify_response(
 
 def classify(response: ProbeOutcome, recorded: LoggedInRecording) -> LoggedOutEntry:
     """*response* as a :class:`LoggedOutEntry` keyed by *recorded*'s identity."""
+    recorded_json = _loads(recorded.body)[0]
     if isinstance(response, NotProbed):
         return LoggedOutEntry(
             recorded.endpoint_key,
@@ -390,15 +424,20 @@ def classify(response: ProbeOutcome, recorded: LoggedInRecording) -> LoggedOutEn
             recorded.body_size,
             recorded.status,
             recorded.media_type,
+            recorded_json,
             not_probed=response.reason,
         )
     probe_class, login_signal, emptied = _classify_response(response, recorded)
     # Stored paths are dot-joined, so a key holding a dot cannot be named.
     named = [
-        (".".join(path), is_list)
-        for path, is_list in emptied
-        if all(printable_name(part) and "." not in part for part in path)
+        item
+        for item in emptied
+        if all(printable_name(part) and "." not in part for part in item.path)
     ]
+    paths = sorted(
+        (item for item in named if not item.is_list),
+        key=lambda item: (item.check is None, item.kind),
+    )
     return LoggedOutEntry(
         recorded.endpoint_key,
         recorded.entry_index,
@@ -407,6 +446,7 @@ def classify(response: ProbeOutcome, recorded: LoggedInRecording) -> LoggedOutEn
         recorded.body_size,
         recorded.status,
         recorded.media_type,
+        recorded_json,
         probe_class=probe_class,
         login_signal=login_signal,
         first_status=response.first_status,
@@ -417,8 +457,9 @@ def classify(response: ProbeOutcome, recorded: LoggedInRecording) -> LoggedOutEn
         cut=response.cut,
         body_length=response.body_length,
         offsite_host=response.offsite_host,
-        emptied_paths=tuple(name for name, is_list in named if not is_list),
-        emptied_lists=tuple(name for name, is_list in named if is_list),
+        emptied_paths=tuple(".".join(item.path) for item in paths),
+        emptied_check=paths[0].check if paths else None,
+        emptied_lists=tuple(".".join(item.path) for item in named if item.is_list),
         emptied_count=len(emptied),
     )
 
@@ -528,15 +569,11 @@ def _rank(entry: LoggedOutEntry, measure: int) -> tuple[int, int]:
 
 
 def _has_json_baseline(entry: LoggedOutEntry) -> bool:
-    """True when the endpoint answered a live session with JSON, so what a plugin
-    calls it with succeeds until the session dies."""
+    """True when the endpoint answered a live session with a body that parsed as JSON,
+    so what a plugin calls it with succeeds until the session dies. A body that was
+    not captured, or one behind an anti-hijacking prefix, shows no such thing."""
     status = entry.recorded_status
-    return (
-        status is not None
-        and 200 <= status < 300
-        and is_json_media_type(entry.recorded_media_type)
-        and entry.recorded_size > 0
-    )
+    return status is not None and 200 <= status < 300 and entry.recorded_json
 
 
 def _reaches_the_body(entry: LoggedOutEntry) -> bool:
@@ -555,22 +592,25 @@ def _suggest(entries: Sequence[LoggedOutEntry]) -> LoggedOutEntry | None:
         if entry.method == "GET"
         and entry.probe_class is not None
         and _has_json_baseline(entry)
+        and is_json_media_type(entry.recorded_media_type)
         and runtime_catches(entry, "request_json")
     ]
     if caught:
         return min(caught, key=lambda entry: _rank(entry, entry.recorded_size))
-    queries = [entry for entry in entries if entry.graphql and _reaches_the_body(entry)]
+    queries = [
+        entry
+        for entry in entries
+        if entry.graphql and _has_json_baseline(entry) and _reaches_the_body(entry)
+    ]
     # An emptied list is no check: a live session may have none of what it lists.
     emptied = [
-        entry for entry in queries if entry.probe_class == "empty_data" and entry.emptied_paths
+        entry
+        for entry in queries
+        if entry.probe_class == "empty_data" and entry.emptied_paths and entry.emptied_check
     ]
     if emptied:
         return min(emptied, key=lambda entry: _rank(entry, entry.emptied_count))
-    errors = [
-        entry
-        for entry in queries
-        if entry.probe_class == "graphql_error" and entry.recorded_status is not None
-    ]
+    errors = [entry for entry in queries if entry.probe_class == "graphql_error"]
     if errors:
         return min(errors, key=lambda entry: _rank(entry, entry.recorded_size))
     return None
@@ -665,7 +705,9 @@ def _suggestion_line(entry: LoggedOutEntry | None) -> str:
     if entry is None:
         return f"{prefix}none chosen; see the note on each endpoint"
     if entry.probe_class == "empty_data":
-        action = f"check that {entry.emptied_paths[0]} is not empty"
+        # The condition a live session meets, or the one a dead session does.
+        state = "is missing or null" if entry.emptied_check == "null" else "is not empty"
+        action = f"check that {entry.emptied_paths[0]} {state}"
         return f"{prefix}{entry.endpoint_key}, empty_data: {action}"
     if entry.probe_class == "graphql_error":
         return f"{prefix}{entry.endpoint_key}, graphql_error: {GRAPHQL_ERROR_CHECK}"
@@ -717,6 +759,7 @@ def _entry_json(entry: LoggedOutEntry) -> dict[str, Any]:
         "recorded_size": entry.recorded_size,
         "recorded_status": entry.recorded_status,
         "recorded_media_type": entry.recorded_media_type,
+        "recorded_json": entry.recorded_json,
         "class": entry.probe_class,
         "login_signal": entry.login_signal,
         "not_probed": entry.not_probed,
@@ -733,6 +776,7 @@ def _entry_json(entry: LoggedOutEntry) -> dict[str, Any]:
         "body_length": entry.body_length,
         "offsite_host": entry.offsite_host,
         "emptied_paths": list(entry.emptied_paths),
+        "emptied_check": entry.emptied_check,
         "emptied_lists": list(entry.emptied_lists),
         "emptied_count": entry.emptied_count,
     }
@@ -807,6 +851,7 @@ def _parse_entry(value: object) -> LoggedOutEntry:
         _number(value["recorded_size"]),
         _maybe_number(value["recorded_status"]),
         _text(value["recorded_media_type"]),
+        _flag(value["recorded_json"]),
         probe_class=_maybe_member(value["class"], PROBE_CLASSES),
         login_signal=_maybe_member(value["login_signal"], get_args(LoginSignal)),
         not_probed=_maybe_member(value["not_probed"], NOT_PROBED_REASONS),
@@ -819,6 +864,7 @@ def _parse_entry(value: object) -> LoggedOutEntry:
         body_length=_maybe_number(value["body_length"]),
         offsite_host=_text(value["offsite_host"]),
         emptied_paths=_texts(value["emptied_paths"]),
+        emptied_check=_maybe_member(value["emptied_check"], EMPTIED_CHECKS),
         emptied_lists=_texts(value["emptied_lists"]),
         emptied_count=_number(value["emptied_count"]),
     )
