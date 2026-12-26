@@ -12,7 +12,7 @@ This is a patch release of one fix: a failed login no longer replaces a good sav
 ### Upgrading
 
 1. **A hand-written login that fails after its `browser_session()` block no longer saves its session.** A plugin that counted on that must return `True`.
-2. **The session is written a moment later**, when `login()` returns and not when the block ends. A login that loads the session it just saved still finds it. Another process started by `login()` does not, and a `login()` that ends the program itself (`sys.exit(0)`) after the block saves nothing. A save that fails now fails the login after `login()` has returned, so an `except` around the block no longer sees it.
+2. **The session is written a moment later**, when `login()` returns and not when the block ends. A login that loads the session it just saved still finds it. Another process started by `login()` does not, and a `login()` that ends the program itself (`sys.exit(0)`) after the block saves nothing. A write to the store that fails now fails the login after `login()` has returned, so an `except` around the block no longer sees it. A session that cannot be encoded or encrypted still raises as the block ends.
 3. **A CLI install does not upgrade itself.** Run `uv tool upgrade graftpunk`, `pipx upgrade graftpunk`, or `pip install -U graftpunk`. On graftpunk-lite, use the same commands with `graftpunk-lite`. The `/graftpunk:graft` skill is 0.1.46, for the guide's change.
 
 ### Fixed

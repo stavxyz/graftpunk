@@ -245,7 +245,7 @@ def test_a_held_slot_reads_as_a_stored_one() -> None:
     with login_saves() as write:
         with hold_for_login():
             cache_session(_session("held"), "other")
-            cache_session(_session("held"), SLOT)
+            cache_session(_session("held"), SLOT, account_rule=None)
         assert list_sessions() == [SLOT, "other"]
         assert {m["name"] for m in list_sessions_with_metadata()} == {SLOT, "other"}
         assert _sid() == "held"
@@ -325,6 +325,22 @@ def test_a_slot_that_cannot_be_written_does_not_stop_the_others() -> None:
             cache_session(_session("b"), "second")
         write()
     assert list_sessions() == [SLOT, "second"]
+
+
+def test_a_held_clear_that_fails_says_so_and_keeps_the_stored_session() -> None:
+    backend = _get_session_storage_backend()
+    with (
+        patch.object(backend, "delete_session", side_effect=OSError("read-only")),
+        capture_logs() as logs,
+        pytest.raises(OSError, match="read-only"),
+        login_saves() as write,
+    ):
+        with hold_for_login():
+            cache_session(_session("bad"), SLOT)
+        clear_session_cache(SLOT)
+        write()
+    assert "failed_to_delete_session" in [e["event"] for e in logs]
+    assert _sid() == "good"
 
 
 def test_a_held_save_over_an_incomplete_slot_is_not_incomplete(isolated_config: Any) -> None:
