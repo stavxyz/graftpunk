@@ -1416,7 +1416,7 @@ class SitePlugin:
         tab = await session.driver.get(f"{self.base_url}/")
         observe_storage = None
         try:
-            # Chrome drops the key events a login types into a hidden page, so
+            # Chrome can drop the key events a login types into a hidden page, so
             # the same call a generated login makes is made here: a hand-written
             # login types into the same page (#411, and the hidden-page fix).
             await emulate_focus(tab, self.site_name)

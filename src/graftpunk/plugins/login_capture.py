@@ -23,10 +23,11 @@ LOG = get_logger(__name__)
 async def emulate_focus(tab: Any, site_name: str) -> None:
     """Make a login page act visible and focused, whatever its window is doing.
 
-    Chrome drops the key events ``send_keys`` dispatches when the page is hidden
+    Chrome can drop the key events ``send_keys`` dispatches when the page is hidden
     (``document.visibilityState`` is ``"hidden"``): the window is covered, on
-    another desktop, or was never shown. The field takes focus, every character
-    goes nowhere, and the read-back is empty on each attempt. Measured on Chrome
+    another desktop, or was never shown. The field then takes focus, every character
+    goes nowhere, and the read-back is empty on each attempt. Not every hidden page
+    does this, and what decides it is not known. Measured on Chrome
     159.0.8154.112 on macOS: a visible-mode login window whose page reported
     hidden refused all three fields of a form, and took them once
     ``Emulation.setFocusEmulationEnabled`` was on. ``Page.bringToFront`` and
