@@ -5,10 +5,11 @@
 and body it may carry, and every other row with the reason it is not sent. A
 request that could change state or carry a credential (a mutation, a non-GET,
 a logout, an action word, a credential's name, a recorded secret or a token in
-its URL) never gets into the plan; :mod:`graftpunk.har.probe_url` judges the URL.
-The recording it judges is the one it sends, which is also the one the answer is
-compared with (:func:`_replayed`). Pure: it sends nothing and imports nothing from
-``observe/`` or ``devtools/`` (logged-out probe spec, 2026-11-27).
+its URL, a recorded secret in its body) never gets into the plan;
+:mod:`graftpunk.har.probe_url` judges the URL and the body. The recording it judges
+is the one it sends, which is also the one the answer is compared with
+(:func:`_replayed`). Pure: it sends nothing and imports nothing from ``observe/`` or
+``devtools/`` (logged-out probe spec, 2026-11-27).
 """
 
 from __future__ import annotations
@@ -24,22 +25,24 @@ from graftpunk.har.digest import (
     is_static_entry,
     primary_scope_root,
 )
-from graftpunk.har.graphql import UNPARSED, document_definitions
+from graftpunk.har.graphql import UNPARSED, GraphQLOperation, document_definitions
 from graftpunk.har.logged_out import LoggedInRecording, NotProbedReason
 from graftpunk.har.naming import normalize_media_type
 from graftpunk.har.parser import HAREntry
 from graftpunk.har.paths import (
     authority_problem,
     host_in_scope,
-    is_logout_path,
     normal_host,
 )
 from graftpunk.har.probe_url import (
+    body_holds_a_secret,
     graphql_reason,
     holds_a_credential,
     holds_a_jwt,
     is_auth_url,
+    is_logout_name,
     is_logout_url,
+    is_the_logout,
     names_an_action,
     not_a_query,
     secret_forms,
@@ -131,57 +134,67 @@ def _header(entry: HAREntry, name: str) -> str | None:
     )
 
 
+def _is_known_query(operation: GraphQLOperation) -> bool:
+    """True when *operation*'s document defines it as a query. Without a document that
+    says so (a persisted one, say) it may be a mutation."""
+    definitions = document_definitions(operation.document or "")
+    return definitions != UNPARSED and (operation.name, "query") in definitions
+
+
 def _is_logout(entry: HAREntry) -> bool:
-    """True when *entry* logs out: by its URL, or by the name of a GraphQL
-    operation it carries. An image named for the logout button does not."""
+    """True when *entry* ended the session: the logout itself by its URL, a DELETE on
+    an auth path (``DELETE /api/session``), or a GraphQL mutation named for a logout.
+    An image named for the logout button does not."""
     if is_static_entry(entry):
         return False
     parts = urlsplit(entry.request.url)
-    return is_logout_url(parts.path, parts.query) or any(
-        is_logout_path(f"/{operation.name}") for operation in entry_operations(entry)
+    return (
+        is_the_logout(parts.path, parts.query)
+        or (entry.request.method.upper() == "DELETE" and is_auth_url(parts.path))
+        or any(
+            is_logout_name(operation.name) and not _is_known_query(operation)
+            for operation in entry_operations(entry)
+        )
     )
 
 
 def _logged_in_part(digest: RunDigest, har: Sequence[HAREntry], scope_root: str) -> set[int]:
     """The indices of *har* recorded with a live session, as far as the run shows.
 
-    Where the digest knows the login: what follows a login post, up to the next
-    logout. Of several posts with no logout between them the last one counts, and
-    when it failed (the user marked it, or it answered 400 or more) nothing after it
-    is logged in. Otherwise: everything before the first logout."""
+    Where the digest knows the login: what follows an accepted login post, up to the
+    next logout. A refused one (the user marked it failed, or it answered 400 or more)
+    changes nothing, so a wrong password typed later does not end the session.
+    Otherwise: everything before the first logout."""
     posts = {
         observation.entry_index
         for observation in digest.login
         if observation.kind == "credential_post" and observation.login_flow
     } - {None}
     logged_in: set[int] = set()
-    since_login: set[int] = set()
     live = not posts
     for index, entry in enumerate(har):
         if index in posts:
-            since_login = set()
-            live = not (entry.request.user_marked_failed or entry.response.status >= 400)
+            refused = entry.request.user_marked_failed or entry.response.status >= 400
+            live = live or not refused
             continue
         try:
             in_scope = host_in_scope(_host_of(entry.request.url), scope_root)
         except ValueError:  # the digest leaves out a URL that does not parse too
             continue
         if in_scope and _is_logout(entry):
-            logged_in |= since_login
-            since_login = set()
             live = False
         elif live:
-            since_login.add(index)
-    return logged_in | since_login
+            logged_in.add(index)
+    return logged_in
 
 
 def _replayed(
     row: Endpoint, har: Sequence[HAREntry], logged_in: Set[int]
 ) -> tuple[HAREntry | None, bool]:
-    """The recording of *row* to send, and whether it is a baseline: the last one
-    that answered 2xx in the *logged_in* part of the run, else the row's fixture
-    recording, which shows no logged-in answer. None for a row with no fixture
-    recording."""
+    """The recording of *row* to send, and whether it is a baseline: of those that
+    answered 2xx in the *logged_in* part of the run, the last one recorded with a body,
+    or the last one when none was; else the row's fixture recording, which shows no
+    logged-in answer. None for a row with no fixture recording."""
     fixture = row.fixture_entry_index
     if fixture is None or not 0 <= fixture < len(har):
         return None, False
@@ -190,7 +203,9 @@ def _replayed(
         for index in row.recording_indices
         if index in logged_in and 200 <= har[index].response.status < 300
     ]
-    return (har[answered[-1]], True) if answered else (har[fixture], False)
+    with_body = [index for index in answered if har[index].response.body]
+    chosen = with_body or answered
+    return (har[chosen[-1]], True) if chosen else (har[fixture], False)
 
 
 def _recording(row: Endpoint, entry: HAREntry | None, *, baseline: bool) -> LoggedInRecording:
@@ -262,7 +277,9 @@ def _url_reason(
         return reason
     if names_an_action("", query):
         return "unsafe_segment"
-    if holds_a_credential(path, query, secrets):
+    if holds_a_credential(path, query, secrets) or (
+        graphql_post and body_holds_a_secret(entry.request.post_data or "", secrets)
+    ):
         return "secret_value"
     return "jwt" if holds_a_jwt(path, query) else None
 

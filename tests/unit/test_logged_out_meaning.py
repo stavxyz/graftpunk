@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from graftpunk.devtools.scaffold.render import render_command
 from graftpunk.devtools.scaffold.selection import CommandSelection, planned_commands
 from graftpunk.har.digest import DigestSource, Endpoint, RunDigest, digest
@@ -29,19 +31,33 @@ def _text(body: object) -> str:
 
 
 def _recorded(
-    path: str, body: object, *, status: int = 200, media_type: str = _JSON, operation: str = ""
+    path: str,
+    body: object,
+    *,
+    status: int = 200,
+    media_type: str = _JSON,
+    operation: str = "",
+    method: str = "GET",
+    data: object = None,
+    captured: bool = True,
 ) -> dict:
+    """One recorded exchange. *operation* makes it a GraphQL query of that name, *data*
+    is its JSON body, and *captured* False leaves the answer's text out."""
     text = _text(body)
     request: dict = {
-        "method": "POST" if operation else "GET",
+        "method": "POST" if operation else method,
         "url": f"{_SITE}{path}",
         "headers": [{"name": "User-Agent", "value": "Mozilla/5.0 (probe test)"}],
         "cookies": [],
         "queryString": [],
     }
     if operation:
-        query = {"operationName": operation, "query": f"query {operation} {{ a }}"}
-        request["postData"] = {"mimeType": _JSON, "text": json.dumps(query)}
+        data = {"operationName": operation, "query": f"query {operation} {{ a }}"}
+    if data is not None:
+        request["postData"] = {"mimeType": _JSON, "text": json.dumps(data)}
+    content = {"mimeType": media_type, "size": len(text)}
+    if captured:
+        content["text"] = text
     return {
         "startedDateTime": "2026-11-27T10:00:00.000Z",
         "time": 1,
@@ -51,7 +67,7 @@ def _recorded(
             "statusText": "",
             "headers": [{"name": "Content-Type", "value": media_type}],
             "cookies": [],
-            "content": {"mimeType": media_type, "text": text, "size": len(text)},
+            "content": content,
         },
     }
 
@@ -114,7 +130,8 @@ def _probe(tmp_path: Path, recorded: list[dict], answers: dict[str, ProbeRespons
     return _Said(
         {e.key: describe(entry) for e, entry in rows},
         describe_summary(d.logged_out_summary),
-        {e.key: _stub(d, e) for e, _ in rows},
+        # A login post is no command, so only what was probed has a stub.
+        {e.key: _stub(d, e) for e, _ in rows if e.key in answers},
     )
 
 
@@ -246,3 +263,128 @@ def test_an_endpoint_recorded_with_no_body_is_not_suggested(tmp_path: Path) -> N
         {"GET /api/ping": _REJECTED, "GET /api/me": _REJECTED},
     )
     assert said.suggested.startswith("suggested session check: GET /api/me, rejected: ")
+
+
+_USER = {"id": "u1"}
+
+
+def _login(status: int = 200, path: str = "/api/login") -> dict:
+    data = {"email": "ada@myshop.example", "password": "hunter2x"}
+    return _recorded(path, {"ok": status < 400}, status=status, method="POST", data=data)
+
+
+_ANON = _recorded("/api/me", {"user": None})
+_ME = _recorded("/api/me", {"user": _USER})
+_X = _recorded("/api/x", {"a": 1})
+_NO_BASELINE = "The run holds no answer from this endpoint known to come from a live session"
+
+
+def _me_line(tmp_path: Path, *recorded: dict) -> str:
+    """What the digest says of GET /api/me when it answers ``{"user": null}``."""
+    keys = {f"GET {r['request']['url'].removeprefix(_SITE)}" for r in recorded} & {
+        "GET /api/me",
+        "GET /api/x",
+    }
+    said = _probe(tmp_path, list(recorded), dict.fromkeys(keys, _answer({"user": None})))
+    without = _NO_BASELINE in said.notes["GET /api/me"]
+    line = said.lines["GET /api/me"]
+    assert not (without and "empty_data" in line)
+    return line.rpartition("application/json, ")[2]
+
+
+@pytest.mark.parametrize("status", [400, 409])
+def test_a_refused_password_post_after_the_login_changes_nothing(
+    tmp_path: Path, status: int
+) -> None:
+    # A wrong confirm-password, and a double click on the login button.
+    assert _me_line(tmp_path, _login(), _ME, _login(status), _X) == "empty_data (user)"
+    assert _me_line(tmp_path / "click", _login(), _login(status), _ME) == "empty_data (user)"
+    # Before any login there is no live session to keep.
+    assert _me_line(tmp_path / "first", _login(status), _ANON) == "other"
+
+
+def test_a_second_accepted_login_keeps_the_answers_of_the_first(tmp_path: Path) -> None:
+    assert _me_line(tmp_path, _login(), _ME, _login(), _X) == "empty_data (user)"
+    # The one after the last login is preferred.
+    run = (_login(), _ANON, _login(), _ME)
+    assert _me_line(tmp_path / "both", *run) == "empty_data (user)"
+
+
+def test_a_note_without_a_live_answer_says_so(tmp_path: Path) -> None:
+    said = _probe(tmp_path, [_ME, _login()], {"GET /api/me": _REJECTED})
+    assert _NO_BASELINE in said.notes["GET /api/me"]
+
+
+@pytest.mark.parametrize(
+    "last",
+    [
+        _recorded("/api/me", {"user": _USER}, captured=False),
+        _recorded("/api/me", "", captured=False),
+        _recorded("/api/me", ""),
+        _recorded("/api/me", "", status=204),
+    ],
+    ids=["not captured", "not captured, no size", "empty", "204"],
+)
+def test_a_last_recording_without_a_body_does_not_hide_an_earlier_one(
+    tmp_path: Path, last: dict
+) -> None:
+    assert _me_line(tmp_path, _login(), _ME, last) == "empty_data (user)"
+
+
+def test_a_row_with_no_body_at_all_is_compared_with_its_last_answer(tmp_path: Path) -> None:
+    empty = [_recorded("/api/ping", "", status=status) for status in (200, 204)]
+    said = _probe(tmp_path, [_login(), *empty], {"GET /api/ping": _REJECTED})
+    assert _NO_BASELINE not in said.notes["GET /api/ping"]
+
+
+def _mutation(name: str, kind: str = "mutation") -> dict:
+    data = {"operationName": name, "query": f"{kind} {name} {{ a }}"}
+    return _recorded("/graphql", {"data": {"a": True}}, method="POST", data=data)
+
+
+@pytest.mark.parametrize(
+    "logout",
+    [
+        _recorded("/api/session", {"ok": 1}, method="DELETE"),
+        _recorded("/api/auth/token", {"ok": 1}, method="DELETE"),
+        *(_mutation(name) for name in ("Logout", "LogoutUser", "SignOutAll", "log_off")),
+        _recorded("/doLogout", "bye", media_type=_HTML),
+        _recorded("/account/sign-out/", "bye", media_type=_HTML),
+        _recorded("/logout.php;v=2?a=1", "bye", media_type=_HTML),
+        *(
+            _recorded(f"/index.php?{query}", "bye", media_type=_HTML)
+            for query in ("action=logout", "logout=1", "x=1&do=sign-off", "do=logOut", "%6Cogout")
+        ),
+    ],
+    ids=lambda recorded: recorded["request"]["url"].removeprefix(_SITE),
+)
+def test_an_answer_after_a_logout_is_not_a_logged_in_one(tmp_path: Path, logout: dict) -> None:
+    har = [_login(), _ME, logout, _ANON]
+    assert _baseline(tmp_path, har) == {"user": _USER}
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        _recorded("/help?returnUrl=/logout", {"a": 1}),
+        _recorded("/help?next=%2Flogout%3Fa%3D1", {"a": 1}),
+        _recorded("/collect?el=logout_button", {"a": 1}),
+        _recorded("/logout-help/articles", {"a": 1}),
+        _recorded("/api/cart/items/1", {"a": 1}, method="DELETE"),
+        _mutation("LogoutStatus", "query"),
+        _mutation("Blogout"),
+        _mutation("UpdateLogoutUrl"),
+    ],
+    ids=lambda recorded: recorded["request"]["url"].removeprefix(_SITE),
+)
+def test_what_only_mentions_a_logout_ends_nothing(tmp_path: Path, other: dict) -> None:
+    assert _baseline(tmp_path, [_login(), _ANON, other, _ME]) == {"user": _USER}
+
+
+def _baseline(tmp_path: Path, recorded: list[dict]) -> object:
+    """The logged-in answer GET /api/me is compared with."""
+    path = tmp_path / "network.har"
+    path.write_text(json.dumps({"log": {"version": "1.2", "entries": recorded}}))
+    plan = select(digest(DigestSource.from_har(path)), parse_har_file(path).entries, set())
+    (body,) = [i.recording.body for i in plan.items if i.recording.endpoint_key == "GET /api/me"]
+    return body and json.loads(body)

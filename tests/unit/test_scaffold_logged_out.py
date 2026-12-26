@@ -483,7 +483,7 @@ def test_an_empty_data_note_names_at_most_five_fields(probed: Path) -> None:
 
 
 _NO_BASELINE = (
-    "The run holds no successful logged-in answer from this endpoint to compare with, so a live "
+    "The run holds no answer from this endpoint known to come from a live session, so a live "
     "session may be answered the same way."
 )
 

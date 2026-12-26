@@ -1181,3 +1181,37 @@ def test_an_ordinary_shops_pages_are_still_sent(
     plan = plan_for(*_own_run(tmp_path, *recorded))
     assert plan.skipped == ()
     assert {i.url for i in plan.items} == {f"{_SITE}{path}" for path in _SHOP_SENT}
+
+
+_WITH_ESCAPES = 's3cr3t/"Zq9XkLm'
+
+
+@pytest.mark.parametrize(
+    ("variables", "reason"),
+    [
+        ({"id": "u1"}, None),
+        ({"session": SESSION_VALUE}, "secret_value"),
+        ({"deep": [{"x": f"Bearer {SESSION_VALUE}"}]}, "secret_value"),
+        ({SESSION_VALUE: 1}, "secret_value"),
+        # Escaped in the JSON text, so only the unescaped value shows it.
+        ({"session": _WITH_ESCAPES}, "secret_value"),
+        # Too short to be told from an ordinary value.
+        ({"city": "austin"}, None),
+    ],
+)
+def test_a_graphql_body_holding_a_recorded_secret_is_skipped(
+    tmp_path: Path, variables: dict, reason: str | None
+) -> None:
+    body = {**_QUERY, "variables": variables}
+    d, har = _own_run(tmp_path, _get(f"{_SITE}/graphql", body=body, method="POST"))
+    plan = select(d, har, {SESSION_VALUE, _WITH_ESCAPES, "austin"})
+    assert [s.reason for s in plan.skipped] == ([reason] if reason else [])
+
+
+def test_a_secret_escaped_another_way_in_a_graphql_body_is_found(tmp_path: Path) -> None:
+    d, har = _own_run(tmp_path, _get(f"{_SITE}/graphql", body=_QUERY, method="POST"))
+    text = json.dumps({**_QUERY, "variables": {"s": "PLACE"}})
+    escaped = "".join(f"\\u{ord(c):04x}" for c in SESSION_VALUE)
+    request = replace(har[0].request, post_data=text.replace("PLACE", escaped))
+    plan = select(d, [replace(har[0], request=request)], {SESSION_VALUE})
+    assert [s.reason for s in plan.skipped] == ["secret_value"]

@@ -137,6 +137,7 @@ __all__ = [
     "in_primary_scope",
     "is_credential_body",
     "is_credential_post",
+    "is_static_entry",
     "login_form_targets",
     "multipart_delimiter",
     "password_field_names",

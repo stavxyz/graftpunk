@@ -2214,7 +2214,7 @@ def _logged_out_notes(endpoint: Endpoint, call: RuntimeCall) -> list[str]:
     notes = _logged_out_advice(endpoint.logged_out, call)
     if notes and endpoint.logged_out.recorded_status is None:
         notes.append(
-            "The run holds no successful logged-in answer from this endpoint to compare with, "
+            "The run holds no answer from this endpoint known to come from a live session, "
             "so a live session may be answered the same way."
         )
     return notes

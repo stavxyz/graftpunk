@@ -1,5 +1,7 @@
 """What a recorded URL says about replaying it without the session: one function per
-reason ``gp observe probe`` skips a request for its URL.
+reason ``gp observe probe`` skips a request for its URL, one for a GraphQL body's
+secrets (:func:`body_holds_a_secret`), and one for the narrower question of which
+request ended the session (:func:`is_the_logout`).
 
 Each judges the path and the query as recorded and in every form up to three rounds
 of percent-decoding give (:func:`decoded_forms`), since the server, a proxy before
@@ -22,12 +24,15 @@ from graftpunk.har.paths import bare_path, is_auth_path
 
 __all__ = [
     "UNSAFE_SEGMENTS",
+    "body_holds_a_secret",
     "decoded_forms",
     "graphql_reason",
     "holds_a_credential",
     "holds_a_jwt",
     "is_auth_url",
+    "is_logout_name",
     "is_logout_url",
+    "is_the_logout",
     "names_an_action",
     "not_a_query",
     "secret_forms",
@@ -111,10 +116,34 @@ def is_logout_url(path: str, query: str) -> bool:
     """True when a word of the path, or of a query parameter's name or value, names a
     logout: ``/logout``, ``/logout.php``, ``/doLogout``, ``/sign-off``,
     ``?action=logout``, ``?logout=1``."""
+    return any(_names_a_logout(form) for form in _url_forms(path, query))
+
+
+def _names_a_logout(text: str) -> bool:
+    return any(_LOGOUT_RE.search(form) for form in (text, _CASE_CHANGE_RE.sub("-", text)))
+
+
+def is_logout_name(name: str) -> bool:
+    """True when *name* (a GraphQL mutation's) starts with a logout word:
+    ``Logout``, ``LogoutUser``, ``SignOutAll``."""
+    return any(_LOGOUT_RE.match(form) for form in (name, _CASE_CHANGE_RE.sub("-", name)))
+
+
+def is_the_logout(path: str, query: str) -> bool:
+    """True when the URL is the logout itself, not one that mentions it: a word of the
+    path's last segment names one (``/doLogout``, ``/logout.php``), or a query
+    parameter's whole name or value does (``?logout=1``, ``?action=logout``).
+
+    Narrower than :func:`is_logout_url`, which skips a doubtful request: a page that
+    links back to ``/logout`` would otherwise hide every later logged-in answer."""
+    for form in decoded_forms(path):
+        if _names_a_logout(bare_path(form).rstrip("/").rpartition("/")[2]):
+            return True
     return any(
-        _LOGOUT_RE.search(spelling)
-        for form in _url_forms(path, query)
-        for spelling in (form, _CASE_CHANGE_RE.sub("-", form))
+        _LOGOUT_RE.fullmatch(form)
+        for piece in _query_pieces(query)
+        for part in piece.partition("=")[::2]
+        for form in decoded_forms(part)
     )
 
 
@@ -239,6 +268,27 @@ def _pieces(path: str, query: str) -> Iterator[str]:
         for piece in _query_pieces(form):
             name, _, value = piece.partition("=")
             yield from (piece, name, value)
+
+
+def _strings_in(value: object) -> Iterator[str]:
+    """Every string of a parsed JSON *value*, keys included."""
+    nodes = [value]
+    while nodes:
+        node = nodes.pop()
+        if isinstance(node, str):
+            yield node
+        elif isinstance(node, dict):
+            nodes += [*node, *node.values()]
+        elif isinstance(node, list):
+            nodes += node
+
+
+def body_holds_a_secret(body: str, secrets: Set[str]) -> bool:
+    """True when a JSON *body* holds, as written or in one of its strings unescaped,
+    one of *secrets* of 12 characters or more. A shorter one is in ordinary variables
+    by chance, and variables are otherwise sent as recorded."""
+    long = [secret for secret in secrets if len(secret) >= _MIN_SUBSTRING_SECRET]
+    return any(secret in text for text in (body, *_strings_in(_json(body))) for secret in long)
 
 
 def holds_a_credential(path: str, query: str, secrets: Set[str]) -> bool:
