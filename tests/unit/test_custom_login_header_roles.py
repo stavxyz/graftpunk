@@ -703,7 +703,7 @@ class TestAHandWrittenLoginIsObserved:
 
     @pytest.mark.asyncio
     async def test_focus_is_emulated_before_the_login_types(self) -> None:
-        # Chrome drops key events sent to a hidden page, which is why a
+        # Chrome can drop key events sent to a hidden page, which is why a
         # generated login emulates focus; this login types into the same page.
         tab = _Tab()
 
