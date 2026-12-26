@@ -2852,11 +2852,11 @@ class MyShop(SitePlugin):
         return True
 ```
 
-When the sign-in did not work, raise, or return `False`. `gp myshop login` then
-puts back the session that was saved before, or saves none when there was none.
-Raising is better: the message says why. It is also the only one of the two that
-works when your own code calls `login()` without `gp`, because `browser_session()`
-saves the session of any block that ends without an exception.
+When the sign-in did not work, raise inside the `async with`, or return `False`.
+Either way `gp myshop login` leaves the session saved before as it was. Raising is
+better, because the message says why. It is also the only one of the two that works
+when your own code calls `login()` without `gp`: `browser_session()` then saves the
+session of any block that ends without an exception.
 
 `send_keys` raises nothing when the page has just replaced its form or Chrome
 drops the keys; the login goes on with an empty field. `fill_field` reads the

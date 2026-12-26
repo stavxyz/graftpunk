@@ -19,7 +19,7 @@ import contextlib
 import contextvars
 import hashlib
 import importlib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar, runtime_checkable
@@ -163,6 +163,64 @@ def _create_backend(backend_type: str) -> "SessionStorageBackend":
     return LocalSessionStorage(base_dir=config["base_dir"])
 
 
+@dataclass
+class LoginSaves:
+    """The session saves a running ``gp <plugin> login`` has not written yet."""
+
+    held: list[Callable[[], Any]] = field(default_factory=list)
+    holding: bool = False
+
+    def write(self) -> None:
+        """Write what is held."""
+        held, self.held = self.held, []
+        for save in held:
+            save()
+
+
+_LOGIN_SAVES: contextvars.ContextVar[LoginSaves | None] = contextvars.ContextVar(
+    "graftpunk_login_saves", default=None
+)
+
+
+@contextlib.contextmanager
+def login_saves() -> Iterator[LoginSaves]:
+    """Hold what ``browser_session()`` saves until the login says that it worked.
+
+    ``browser_session()`` saves as its own block ends, before the ``login()`` around it
+    has returned, so a failed login replaced a good saved session. Inside this block
+    such a save waits for ``write()``; one that is never written is dropped, and the
+    stored session is never touched.
+
+    Anything that goes to the session store writes what is held first, so a login that
+    loads the session it just saved, to check it, finds it as it always did.
+    """
+    saves = LoginSaves()
+    token = _LOGIN_SAVES.set(saves)
+    try:
+        yield saves
+    finally:
+        _LOGIN_SAVES.reset(token)
+        if saves.held:
+            LOG.info("failed_login_session_not_saved")
+
+
+@contextlib.contextmanager
+def hold_for_login() -> Iterator[None]:
+    """Hold the :func:`cache_session` calls of this block for :func:`login_saves`.
+
+    Outside a ``gp <plugin> login`` it does nothing, and they write at once.
+    """
+    saves = _LOGIN_SAVES.get()
+    if saves is None:
+        yield
+        return
+    saves.holding = True
+    try:
+        yield
+    finally:
+        saves.holding = False
+
+
 def _get_session_storage_backend(
     backend_override: str | None = None,
 ) -> "SessionStorageBackend":
@@ -181,6 +239,10 @@ def _get_session_storage_backend(
     Returns:
         A SessionStorageBackend instance.
     """
+    saves = _LOGIN_SAVES.get()
+    if saves is not None and not saves.holding:
+        saves.write()
+
     if backend_override is not None:
         return _create_backend(backend_override)
 
@@ -351,85 +413,6 @@ def _encode_as(session: Any) -> bytes:
     return encoded
 
 
-@dataclass
-class SlotWrites:
-    """What each slot held before the first write inside
-    :func:`undo_slot_writes_unless_kept`: its bytes and metadata, None for a slot
-    that held nothing usable, or the exception when that could not be read."""
-
-    before: dict[str, tuple[bytes, SessionMetadata] | Exception | None] = field(
-        default_factory=dict
-    )
-    kept: bool = False
-
-    def keep(self) -> None:
-        """Leave the writes in place when the block ends."""
-        self.kept = True
-
-
-_SLOT_WRITES: contextvars.ContextVar[SlotWrites | None] = contextvars.ContextVar(
-    "graftpunk_slot_writes", default=None
-)
-
-
-@contextlib.contextmanager
-def undo_slot_writes_unless_kept() -> Iterator[SlotWrites]:
-    """Put back every session slot written inside the block, unless it calls ``keep()``.
-
-    For a login: ``browser_session()`` saves the session as its own block ends, before
-    the ``login()`` around it has said whether the sign-in worked, so a failed one
-    replaced a good saved session. The write itself is not delayed, because a login may
-    load the session it just saved to check it.
-
-    A slot whose earlier content could not be read keeps the new write, with a warning,
-    since nothing tells whether there was a session to lose.
-    """
-    writes = SlotWrites()
-    token = _SLOT_WRITES.set(writes)
-    try:
-        yield writes
-    finally:
-        _SLOT_WRITES.reset(token)
-        if not writes.kept:
-            for name, before in writes.before.items():
-                _put_slot_back(name, before)
-
-
-def _note_slot_before_write(name: str) -> None:
-    """Record what *name* holds, when a block above may have to put it back."""
-    writes = _SLOT_WRITES.get()
-    if writes is None or name in writes.before:
-        return
-    try:
-        writes.before[name] = _get_session_storage_backend().load_session(name)
-    except (SessionNotFoundError, SessionExpiredError):
-        writes.before[name] = None
-    except Exception as exc:  # broad by design: never blocks the write
-        writes.before[name] = exc
-
-
-def _put_slot_back(name: str, before: tuple[bytes, SessionMetadata] | Exception | None) -> None:
-    """Undo a write to *name*. Never raises: the block it ends has its own outcome."""
-    backend = _get_session_storage_backend()
-    try:
-        if isinstance(before, Exception):
-            raise before
-        if before is None:
-            backend.delete_session(name)
-        else:
-            backend.save_session(name, *before)
-    except Exception as exc:  # broad by design: see the docstring
-        LOG.warning(
-            "failed_login_session_not_undone",
-            session=name,
-            error=str(exc),
-            exc_type=type(exc).__name__,
-            hint=f"The slot may hold the failed login's session; run: gp session clear {name}",
-        )
-        return
-    LOG.info("failed_login_session_undone", session=name, restored=before is not None)
-
-
 def _store(
     name: str,
     payload: bytes,
@@ -439,7 +422,8 @@ def _store(
     key: bytes | None,
     metadata: SessionMetadata | None = None,
 ) -> str:
-    """Checksum, encrypt and save *payload* under *name*; return the location.
+    """Checksum, encrypt and save *payload* under *name*; return the location, or
+    an empty string when the save is held for a login (:func:`login_saves`).
 
     With no *metadata*, new metadata is built from *session* (new times,
     status ``active``). A given *metadata* is saved as it is, with only its
@@ -466,8 +450,17 @@ def _store(
         )
     else:
         metadata = replace(metadata, checksum=checksum)
-    _note_slot_before_write(name)
-    return _get_session_storage_backend().save_session(name, encrypted, metadata)
+
+    def save() -> str:
+        return _get_session_storage_backend().save_session(name, encrypted, metadata)
+
+    saves = _LOGIN_SAVES.get()
+    if saves is not None and saves.holding:
+        # The bytes are final here: the browser the session came from is closed by
+        # the time a held save is written.
+        saves.held.append(save)
+        return ""
+    return save()
 
 
 def cache_session(
@@ -527,7 +520,8 @@ def cache_session(
         # the bytes, and the blob must stay free of it.
         _stamp_session_slot(session, session_name)
         _recheck_bare_slot_after_write(session_name)
-        LOG.info("wrote_session_to_backend", name=session_name, location=location)
+        if location:
+            LOG.info("wrote_session_to_backend", name=session_name, location=location)
         return location
 
     except (pickle.PickleError, RuntimeError, OSError) as exc:
