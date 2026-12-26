@@ -32,7 +32,8 @@ class HeldSaves:
                     location = backend.save_session(name, *held)
                     LOG.info("wrote_session_to_backend", name=name, location=location)
             except Exception as exc:  # noqa: BLE001 (raised below, after the other slots)
-                LOG.error("failed_to_cache_session", name=name, error=str(exc))
+                event = "failed_to_delete_session" if held is None else "failed_to_cache_session"
+                LOG.error(event, name=name, error=str(exc))
                 errors.append(exc)
             else:
                 del self.slots[name]
