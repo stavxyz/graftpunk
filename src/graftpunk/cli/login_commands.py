@@ -18,7 +18,7 @@ from rich.status import Status
 
 from graftpunk import _distribution, workstation_env
 from graftpunk import console as gp_console
-from graftpunk.cache import get_session_metadata, list_sessions
+from graftpunk.cache import get_session_metadata, list_sessions, undo_slot_writes_unless_kept
 from graftpunk.cli.errors import exit_missing_browser_stack
 from graftpunk.logging import get_logger
 from graftpunk.observe import OBSERVE_BASE_DIR
@@ -371,6 +371,7 @@ def make_login_body(
                 recording_login_verdict(verdict),
                 Status("Logging in...", console=gp_console.err_console),
                 operating_session(target_name, identifier),
+                undo_slot_writes_unless_kept() as slot_writes,
             ):
                 result = login_method(credentials, **login_kwargs)
                 # An awaitable back means an async login, whatever shape the callable
@@ -387,6 +388,8 @@ def make_login_body(
 
                     with suppress_asyncio_noise():
                         result = asyncio.run(_awaited(result))
+                if result is not False:
+                    slot_writes.keep()
 
             if result is False:
                 gp_console.error(

@@ -16,9 +16,11 @@ Thread Safety:
 """
 
 import contextlib
+import contextvars
 import hashlib
 import importlib
-from dataclasses import replace
+from collections.abc import Iterator
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar, runtime_checkable
 from urllib.parse import urlparse
@@ -349,6 +351,85 @@ def _encode_as(session: Any) -> bytes:
     return encoded
 
 
+@dataclass
+class SlotWrites:
+    """What each slot held before the first write inside
+    :func:`undo_slot_writes_unless_kept`: its bytes and metadata, None for a slot
+    that held nothing usable, or the exception when that could not be read."""
+
+    before: dict[str, tuple[bytes, SessionMetadata] | Exception | None] = field(
+        default_factory=dict
+    )
+    kept: bool = False
+
+    def keep(self) -> None:
+        """Leave the writes in place when the block ends."""
+        self.kept = True
+
+
+_SLOT_WRITES: contextvars.ContextVar[SlotWrites | None] = contextvars.ContextVar(
+    "graftpunk_slot_writes", default=None
+)
+
+
+@contextlib.contextmanager
+def undo_slot_writes_unless_kept() -> Iterator[SlotWrites]:
+    """Put back every session slot written inside the block, unless it calls ``keep()``.
+
+    For a login: ``browser_session()`` saves the session as its own block ends, before
+    the ``login()`` around it has said whether the sign-in worked, so a failed one
+    replaced a good saved session. The write itself is not delayed, because a login may
+    load the session it just saved to check it.
+
+    A slot whose earlier content could not be read keeps the new write, with a warning,
+    since nothing tells whether there was a session to lose.
+    """
+    writes = SlotWrites()
+    token = _SLOT_WRITES.set(writes)
+    try:
+        yield writes
+    finally:
+        _SLOT_WRITES.reset(token)
+        if not writes.kept:
+            for name, before in writes.before.items():
+                _put_slot_back(name, before)
+
+
+def _note_slot_before_write(name: str) -> None:
+    """Record what *name* holds, when a block above may have to put it back."""
+    writes = _SLOT_WRITES.get()
+    if writes is None or name in writes.before:
+        return
+    try:
+        writes.before[name] = _get_session_storage_backend().load_session(name)
+    except (SessionNotFoundError, SessionExpiredError):
+        writes.before[name] = None
+    except Exception as exc:  # broad by design: never blocks the write
+        writes.before[name] = exc
+
+
+def _put_slot_back(name: str, before: tuple[bytes, SessionMetadata] | Exception | None) -> None:
+    """Undo a write to *name*. Never raises: the block it ends has its own outcome."""
+    backend = _get_session_storage_backend()
+    try:
+        if isinstance(before, Exception):
+            raise before
+        if before is None:
+            backend.delete_session(name)
+        else:
+            backend.save_session(name, *before)
+    except Exception as exc:  # broad by design: see the docstring
+        LOG.warning(
+            "failed_login_session_not_undone",
+            session=name,
+            error=str(exc),
+            exc_type=type(exc).__name__,
+            hint=f"The slot may hold the failed login's session; run: gp session clear {name}",
+        )
+        return
+    LOG.info("failed_login_session_undone", session=name, restored=before is not None)
+
+
 def _store(
     name: str,
     payload: bytes,
@@ -385,6 +466,7 @@ def _store(
         )
     else:
         metadata = replace(metadata, checksum=checksum)
+    _note_slot_before_write(name)
     return _get_session_storage_backend().save_session(name, encrypted, metadata)
 
 

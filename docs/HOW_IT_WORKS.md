@@ -2044,7 +2044,7 @@ async def login(self, credentials: dict[str, str]) -> bool:
     return True
 ```
 
-Raise, as above, when the sign-in did not work: the context manager caches the session of any block that ends without an exception, one that returns `False` included.
+Raise, as above, when the sign-in did not work. The context manager saves the session of any block that ends without an exception, one that returns `False` included. `gp <plugin> login` undoes that when `login()` returns `False`, raises, or is interrupted: each slot written during the login gets back the session it held, or is removed when it held none. If the store could not be read before the write, the slot keeps the new session and `failed_login_session_not_undone` is logged. Code that calls `login()` without `gp` gets no undo.
 
 `fill_field` and `wait_for_element` are exported from `graftpunk.plugins`, for nodriver only. `fill_field` fills a field the way a generated login does: it types into the match a user could act on, reads the field back, and finds it again and retypes when the page replaced the form in between. It raises `PluginError` when the field is still empty after three attempts, and accepts a field holding something else with a warning, since a site may reformat what is typed. Typing with `send_keys` alone raises nothing when the characters go nowhere. Do not use it on a field whose page moves on by itself once the field is full, as some one-time-code boxes do: the read-back would find the field gone. `wait_for_element` goes on looking while the page navigates, where nodriver's `tab.select` can raise, and raises `PluginError` when nothing appears in time.
 
