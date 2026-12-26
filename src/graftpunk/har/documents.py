@@ -183,6 +183,9 @@ class LoginForm:
     # empty when it has none or the input has no name, so the digest can keep that
     # field's posted value out of a suggestion. Internal like the above.
     username_name: str = field(default="", metadata={"internal": True})
+    # The names of its password inputs, which may read as anything ("p"), so the
+    # logged-out probe can keep what was typed there. Internal like the above.
+    password_names: tuple[str, ...] = field(default=(), metadata={"internal": True})
     # The form's structure: its element id and each control's (tag, type, name,
     # element id) in order. The same form on several pages has one signature even
     # when its selectors differ by page, so the digest lists it once. Internal.
@@ -1880,6 +1883,7 @@ def _login_form(
         action_target=action_target,
         input_names=tuple(i.name for i in inputs if i.name),
         username_name=inputs[username_index].name if username_index is not None else "",
+        password_names=tuple(i.name for i in _password_inputs(inputs) if i.name),
         visible_names=tuple(i.name for i in inputs if i.name and i.input_type != "hidden"),
         signature=(
             element_id,

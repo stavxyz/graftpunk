@@ -1,6 +1,6 @@
 """What a recorded URL says about replaying it without the session: one function per
-reason ``gp observe probe`` skips a request for its URL, one for a GraphQL body's
-secrets (:func:`body_holds_a_secret`), and one for the narrower question of which
+reason ``gp observe probe`` skips a request for its URL, one for what a GraphQL body
+carries (:func:`body_reason`), and one for the narrower question of which
 request ended the session (:func:`is_the_logout`).
 
 Each judges the path and the query as recorded and in every form up to three rounds
@@ -20,12 +20,18 @@ from typing import Any, Final, Literal
 from urllib.parse import unquote, unquote_plus
 
 from graftpunk.har.digest import names_a_credential
-from graftpunk.har.graphql import UNPARSED, document_definitions, operations_in
+from graftpunk.har.graphql import (
+    UNPARSED,
+    document_argument_names,
+    document_definitions,
+    document_strings,
+    operations_in,
+)
 from graftpunk.har.paths import bare_path, is_auth_path
 
 __all__ = [
     "UNSAFE_SEGMENTS",
-    "body_holds_a_secret",
+    "body_reason",
     "decoded_forms",
     "graphql_reason",
     "holds_a_credential",
@@ -64,10 +70,13 @@ _JWT_RE = re.compile(r"eyJ[A-Za-z0-9_-]{2,}\.eyJ[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]
 _CHUNK_RE = re.compile(r"[^\W_]+")
 _WORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
 _CASE_CHANGE_RE = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
-_LOGOUT_RE = re.compile(r"(?<![a-z])(?:log|sign)[-_]?(?:out|off)(?![a-z])", re.IGNORECASE)
+# The end of a run of capitals before a word in lower case: APIdelete, XMLremoveItem.
+_AFTER_CAPITALS_RE = re.compile(r"(?<=[A-Z]{2})(?=[a-z])")
+_LOGOUT_RE = re.compile(r"(?<![a-z])(?:log|sign)[-_\s]?(?:out|off)(?![a-z])", re.IGNORECASE)
 _EXTENSION_RE = re.compile(r"(?<=[^/])\.[^/]*")
 _NESTED_QUERY_RE = re.compile(r"[?&;#]")
 _BATCH_NAMES = frozenset({"batch", "queries", "operations"})
+_DOCUMENT_NAMES = frozenset({"query", "document", "doc"})
 
 
 def decoded_forms(text: str) -> tuple[str, ...]:
@@ -115,19 +124,28 @@ def is_auth_url(path: str) -> bool:
 
 def is_logout_url(path: str, query: str) -> bool:
     """True when a word of the path, or of a query parameter's name or value, names a
-    logout: ``/logout``, ``/logout.php``, ``/doLogout``, ``/sign-off``,
-    ``?action=logout``, ``?logout=1``."""
+    logout: ``/logout``, ``/logout.php``, ``/doLogout``, ``/APIlogout``, ``/sign-off``,
+    ``?action=logout``, ``?logout=1``, ``?btn=Log+Out``."""
     return any(_names_a_logout(form) for form in _url_forms(path, query))
 
 
+def _split_at_case(text: str) -> tuple[str, ...]:
+    """*text*, and *text* with ``-`` where a word starts by a change of case. A run of
+    capitals ends before its last one (``XMLReset``) or after it (``XMLreset``), so
+    each reading is given."""
+    apart = _CASE_CHANGE_RE.sub("-", text)
+    after = re.sub("(?<=[a-z])(?=[A-Z])", "-", _AFTER_CAPITALS_RE.sub("-", text))
+    return text, apart, after
+
+
 def _names_a_logout(text: str) -> bool:
-    return any(_LOGOUT_RE.search(form) for form in (text, _CASE_CHANGE_RE.sub("-", text)))
+    return any(_LOGOUT_RE.search(form) for form in _split_at_case(text))
 
 
 def is_logout_name(name: str) -> bool:
     """True when *name* (a GraphQL mutation's) starts with a logout word:
     ``Logout``, ``LogoutUser``, ``SignOutAll``."""
-    return any(_LOGOUT_RE.match(form) for form in (name, _CASE_CHANGE_RE.sub("-", name)))
+    return any(_LOGOUT_RE.match(form) for form in _split_at_case(name))
 
 
 def is_the_logout(path: str, query: str) -> bool:
@@ -154,7 +172,8 @@ def names_an_action(path: str, query: str) -> bool:
         word.casefold() in UNSAFE_SEGMENTS
         for form in _url_forms(path, query)
         for chunk in _CHUNK_RE.findall(form)
-        for word in (chunk, *_WORD_RE.findall(chunk))
+        for part in _AFTER_CAPITALS_RE.split(chunk)
+        for word in (chunk, part, *_WORD_RE.findall(chunk), *_WORD_RE.findall(part))
     )
 
 
@@ -179,36 +198,65 @@ def _is_document(text: str) -> bool:
     return document_definitions(text) != UNPARSED
 
 
+def _strings_in(value: object) -> Iterator[str]:
+    """Every string of a parsed JSON *value*, keys included."""
+    nodes = [value]
+    while nodes:
+        node = nodes.pop()
+        if isinstance(node, str):
+            yield node
+        elif isinstance(node, dict):
+            nodes += [*node, *node.values()]
+        elif isinstance(node, list):
+            nodes += node
+
+
 def _holds_graphql(text: str, path: str) -> bool:
     """True when *text* is a GraphQL document, or JSON that is a GraphQL request or a
     batch of them, or that holds a document at any depth."""
     if _is_document(text):
         return True
     parsed = _json(text)
-    if operations_in(parsed, path=path):
-        return True
-    nodes = [parsed]
-    while nodes:
-        node = nodes.pop()
-        if isinstance(node, str) and _is_document(node):
-            return True
-        if isinstance(node, dict):
-            nodes += node.values()
-        elif isinstance(node, list):
-            nodes += node
-    return False
+    return bool(operations_in(parsed, path=path)) or any(
+        _is_document(value) for value in _strings_in(parsed)
+    )
 
 
-def _is_persisted(text: str) -> bool:
-    extensions = _json(text)
+def _names_a_persisted(extensions: object) -> bool:
     return isinstance(extensions, dict) and "persistedQuery" in extensions
 
 
+def _documents_in(text: str) -> tuple[list[str], bool]:
+    """The GraphQL documents of *text*, a JSON request, and whether it is a persisted
+    query's."""
+    parsed = _json(text)
+    documents = [value for value in _strings_in(parsed) if _is_document(value)]
+    return documents, isinstance(parsed, dict) and _names_a_persisted(parsed.get("extensions"))
+
+
+def _is_on_a_graphql_path(path: str) -> bool:
+    return any("graphql" in form.casefold() for form in decoded_forms(path))
+
+
+def _goes_past_graphql(path: str) -> bool:
+    """True when a segment follows the one that names GraphQL: ``/graphql/<hash>/Name``."""
+    for form in decoded_forms(path):
+        segments = [segment.casefold() for segment in form.split("/") if segment]
+        if any("graphql" in segment for segment in segments[:-1]):
+            return True
+    return False
+
+
 def graphql_reason(
-    path: str, query: str
+    path: str, query: str, *, method: str
 ) -> Literal["not_a_query", "persisted_query", "unparsed_document"] | None:
     """Why the GraphQL a URL carries may not be sent, or None. A batch in the URL is
-    never sent, whatever it holds."""
+    never sent, whatever it holds.
+
+    A GET on a GraphQL path has its whole request in the URL, and an operation stored
+    on the site is named in many ways (``documentId``, ``doc_id``, ``query_hash``, a
+    segment after ``graphql``), so one is sent only with its document, or when the URL
+    adds nothing to the path."""
     documents: list[list[str]] = []
     persisted = False
     for piece in _query_pieces(query):
@@ -217,18 +265,27 @@ def graphql_reason(
         values = decoded_forms(raw_value)
         if names & _BATCH_NAMES and any(_holds_graphql(value, path) for value in values):
             return "not_a_query"
-        if "query" in names:
+        if names & _DOCUMENT_NAMES:
             documents.append([value for value in values if _is_document(value)])
-        persisted = persisted or (
-            "extensions" in names and any(_is_persisted(value) for value in values)
-        )
+        if "body" in names:
+            if any(isinstance(_json(v), list) and _holds_graphql(v, path) for v in values):
+                return "not_a_query"
+            read = [_documents_in(value) for value in values]
+            persisted = persisted or any(by_hash for _, by_hash in read)
+            documents.append([document for found, _ in read for document in found])
+        if "extensions" in names:
+            persisted = persisted or any(_names_a_persisted(_json(value)) for value in values)
     if any(not_a_query(parsed) for parsed in documents):
         return "not_a_query"
     if persisted and not any(documents):
         return "persisted_query"
     # On any other path a query parameter is a search term, not a document.
-    on_graphql_path = any("graphql" in form.casefold() for form in decoded_forms(path))
-    return "unparsed_document" if on_graphql_path and not all(documents) else None
+    if not _is_on_a_graphql_path(path):
+        return None
+    if not all(documents):
+        return "unparsed_document"
+    stored = method == "GET" and not documents and (bool(query) or _goes_past_graphql(path))
+    return "persisted_query" if stored else None
 
 
 def _nested_names(text: str) -> Iterator[str]:
@@ -268,37 +325,95 @@ def _pieces(path: str, query: str) -> Iterator[str]:
             yield from (piece, name, value)
 
 
-def _strings_in(value: object) -> Iterator[str]:
-    """Every string of a parsed JSON *value*, keys included."""
+def _carried(value: object) -> tuple[list[str], list[str]]:
+    """The names and the strings a GraphQL request carries in *value*, a parsed JSON
+    value or a text: every key and string at any depth, the parameter names of a query
+    inside a string, and the argument names and inline strings of a document."""
+    names: list[str] = []
+    strings: list[str] = []
+    for text in _strings_in(value):
+        strings += (text, *document_strings(text))
+        if _is_document(text):
+            names += document_argument_names(text)
+        else:
+            names += (name for form in decoded_forms(text) for name in _nested_names(form))
     nodes = [value]
     while nodes:
         node = nodes.pop()
-        if isinstance(node, str):
-            yield node
-        elif isinstance(node, dict):
-            nodes += [*node, *node.values()]
+        if isinstance(node, dict):
+            names += node
+            nodes += node.values()
         elif isinstance(node, list):
             nodes += node
+    return names, strings
 
 
-def body_holds_a_secret(body: str, secrets: Set[str]) -> bool:
-    """True when a JSON *body* holds, as written or in one of its strings unescaped,
-    one of *secrets* of 12 characters or more. A shorter one is in ordinary variables
-    by chance, and variables are otherwise sent as recorded."""
-    long = [secret for secret in secrets if len(secret) >= _MIN_SUBSTRING_SECRET]
-    return any(secret in text for text in (body, *_strings_in(_json(body))) for secret in long)
+def _long(secrets: Set[str]) -> list[str]:
+    return [secret for secret in secrets if len(secret) >= _MIN_SUBSTRING_SECRET]
 
 
-def holds_a_credential(path: str, query: str, secrets: Set[str]) -> bool:
+def _strings_hold(strings: Iterable[str], secrets: Set[str], passwords: Set[str]) -> bool:
+    """True when one of *strings*, or a decoded form of it, holds one of *secrets* of 12
+    characters or more, or is one of *passwords*. Another short secret is an ordinary
+    variable's value by chance."""
+    long = _long(secrets)
+    return any(
+        any(secret in form for form in decoded_forms(text) for secret in long)
+        or not passwords.isdisjoint(secret_forms(text))
+        for text in strings
+    )
+
+
+def body_reason(
+    body: str, secrets: Set[str], passwords: Set[str] = frozenset()
+) -> Literal["secret_value", "jwt"] | None:
+    """Why a GraphQL request's *body* may not be sent, or None: judged as a URL is
+    (:func:`holds_a_credential`, :func:`holds_a_jwt`), by the names of its variables and
+    of its document's arguments and by every string in it."""
+    names, strings = _carried(_json(body))
+    strings.append(body)
+    if any(names_a_credential(name) for name in names) or _strings_hold(
+        strings, secrets, passwords
+    ):
+        return "secret_value"
+    held = any(_JWT_RE.search(form) for text in strings for form in decoded_forms(text))
+    return "jwt" if held else None
+
+
+def _graphql_in_a_url(path: str, query: str) -> Iterator[object]:
+    """The value of each parameter of a URL that carries GraphQL, in every decoded
+    form, parsed when it is a JSON object or array. A filter in JSON on another path
+    is not GraphQL, and its ``key`` is no credential."""
+    values = [
+        form for piece in _query_pieces(query) for form in decoded_forms(piece.partition("=")[2])
+    ]
+    if _is_on_a_graphql_path(path) or any(_holds_graphql(value, path) for value in values):
+        for value in values:
+            parsed = _json(value)
+            yield parsed if isinstance(parsed, dict | list) else value
+
+
+def holds_a_credential(
+    path: str, query: str, secrets: Set[str], passwords: Set[str] = frozenset()
+) -> bool:
     """True when a parameter's name reads as a credential's, or the URL holds one of
     *secrets* (every :func:`secret_forms` of each recorded secret): anywhere when it is
-    12 characters or longer, else as a whole piece."""
+    12 characters or longer, else as a whole piece. The GraphQL in a URL is judged as a
+    body's is (:func:`body_reason`)."""
     if any(names_a_credential(name) for name in _parameter_names(path, query)):
         return True
-    long = [secret for secret in secrets if len(secret) >= _MIN_SUBSTRING_SECRET]
+    long = _long(secrets)
     if any(secret in form for form in _url_forms(path, query) for secret in long):
         return True
-    return any(not secrets.isdisjoint(secret_forms(piece)) for piece in _pieces(path, query))
+    if any(not secrets.isdisjoint(secret_forms(piece)) for piece in _pieces(path, query)):
+        return True
+    for value in _graphql_in_a_url(path, query):
+        names, strings = _carried(value)
+        if any(names_a_credential(name) for name in names):
+            return True
+        if _strings_hold(strings, secrets, passwords):
+            return True
+    return False
 
 
 def holds_a_jwt(path: str, query: str) -> bool:

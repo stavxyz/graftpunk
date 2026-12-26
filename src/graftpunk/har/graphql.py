@@ -46,8 +46,10 @@ __all__ = [
     "DocumentFill",
     "FilledDocument",
     "GraphQLOperation",
+    "document_argument_names",
     "document_definitions",
     "document_operation",
+    "document_strings",
     "filled_document",
     "form_state_value",
     "operation_kind",
@@ -228,6 +230,8 @@ class _Definition:
 class _Document:
     definitions: tuple[_Definition, ...]
     literals: tuple[_Literal, ...]
+    # The name of every argument and input object field, whatever its value.
+    argument_names: tuple[str, ...]
 
 
 def _tokens(document: str) -> list[_Token] | None:
@@ -255,6 +259,7 @@ class _Parser:
         self.tokens = tokens
         self.at = 0
         self.literals: list[_Literal] = []
+        self.argument_names: list[str] = []
         self.definition = 0
         self.spreads: list[str] = []
         self.depth = 0
@@ -303,7 +308,9 @@ class _Parser:
         # The spec's Lone Anonymous Operation rule: "{brand} {color}" is no request.
         if not definitions or (len(operations) > 1 and any(not d.name for d in operations)):
             raise _NotADocumentError
-        return _Document(tuple(definitions), tuple(self.literals))
+        return _Document(
+            tuple(definitions), tuple(self.literals), tuple(dict.fromkeys(self.argument_names))
+        )
 
     def definition_(self) -> _Definition:
         first = self.peek()
@@ -397,6 +404,7 @@ class _Parser:
         count = 0
         while not self.is_punct(")"):
             name = self.name().text
+            self.argument_names.append(name)
             self.punct(":")
             self.value(name, const=const, default_of=None)
             count += 1
@@ -475,6 +483,7 @@ class _Parser:
             self.nest()
             while not self.is_punct("}"):
                 key = self.name().text
+                self.argument_names.append(key)
                 self.punct(":")
                 self.value(key, const=const, default_of=default_of)
             self.take()
@@ -516,6 +525,31 @@ def document_definitions(document: str) -> tuple[tuple[str, str], ...] | Unparse
         (definition.name if _usable_name(definition.name) else ANONYMOUS_OPERATION, definition.kind)
         for definition in parsed.definitions
     )
+
+
+def document_argument_names(document: str) -> tuple[str, ...]:
+    """The name of each argument and input object field written in *document*, each
+    once, whether its value is inline or a variable; none for text that is not an
+    executable GraphQL document."""
+    parsed = _parsed(document)
+    return () if parsed is None else parsed.argument_names
+
+
+def document_strings(document: str) -> tuple[str, ...]:
+    """Each string written inline in *document*, unescaped; none for text that is not
+    an executable GraphQL document."""
+    parsed = _parsed(document)
+    literals = () if parsed is None else parsed.literals
+    return tuple(_unescaped(v) for v in literals if v.kind in ("string", "block"))
+
+
+def _unescaped(literal: _Literal) -> str:
+    if literal.kind == "block":
+        return literal.text[3:-3].replace('\\"""', '"""')
+    try:
+        return json.loads(literal.text, strict=False)
+    except ValueError:  # an escape GraphQL does not have, or \u{...}
+        return literal.text[1:-1]
 
 
 def document_operation(document: str) -> tuple[str, str] | None:

@@ -163,6 +163,7 @@ __all__ = [
     "printable_token_pairs",
     "printable_tokens",
     "read_body_values",
+    "request_content_type",
     "BodyValue",
     "post_identifier_values",
     "posted_account_values",
@@ -997,7 +998,7 @@ def _plausible_field_name(name: str) -> bool:
     return _field_name_shaped(name) and not holds_an_id(name)
 
 
-def _request_content_type(entry: HAREntry) -> str:
+def request_content_type(entry: HAREntry) -> str:
     """The request's ``Content-Type`` header as sent, parameters included, or HAR's
     own ``postData.mimeType`` when the capture carries no such header. Empty when
     the request declared neither."""
@@ -1008,9 +1009,9 @@ def _request_content_type(entry: HAREntry) -> str:
 
 
 def _declared_request_content_type(entry: HAREntry) -> str:
-    """What the request said its body was (:func:`_request_content_type`), lowered
+    """What the request said its body was (:func:`request_content_type`), lowered
     and without parameters."""
-    return _request_content_type(entry).split(";")[0].strip().lower()
+    return request_content_type(entry).split(";")[0].strip().lower()
 
 
 def _json_body_types(parsed: Mapping[str, Any]) -> tuple[dict[str, str], set[str]]:
@@ -2553,7 +2554,7 @@ def _account_values(entry: HAREntry, username_names: frozenset[str]) -> list[str
     request = entry.request
     if request.post_data_not_captured or request.post_data_omitted or request.post_data_binary:
         return None
-    return post_account_values(request.post_data, _request_content_type(entry), username_names)
+    return post_account_values(request.post_data, request_content_type(entry), username_names)
 
 
 def post_account_values(
@@ -2823,9 +2824,7 @@ def _posted_needles(
     for entry in credential_entries:
         values = _account_values(entry, username_names)
         if values is None:
-            read, _by_names = read_body_values(
-                entry.request.post_data, _request_content_type(entry)
-            )
+            read, _by_names = read_body_values(entry.request.post_data, request_content_type(entry))
             values = [value for _names, value, _named in read]
         found.extend(values)
     return account_needles(found)
@@ -2882,7 +2881,7 @@ def _unique_forms(forms: list[LoginForm]) -> list[LoginForm]:
 
 def _has_password_field(entry: HAREntry) -> list[str]:
     """The password-like field names of a POST's body (:func:`password_field_names`)."""
-    return password_field_names(entry.request.post_data, _request_content_type(entry))
+    return password_field_names(entry.request.post_data, request_content_type(entry))
 
 
 def _password_like(names: Iterable[str]) -> list[str]:
@@ -3416,7 +3415,7 @@ def _held_values(
     token-named request header value the recording holds. In memory only."""
     held: set[str] = set()
     for entry in credential_entries:
-        values, _by_names = read_body_values(entry.request.post_data, _request_content_type(entry))
+        values, _by_names = read_body_values(entry.request.post_data, request_content_type(entry))
         # A GraphQL login's document, name and client extensions are the same
         # on every request of the site, not the account's.
         held.update(
@@ -4030,7 +4029,7 @@ def digest(source: DigestSource, *, all_hosts: bool = False) -> RunDigest:
                     *(
                         name
                         for names, _value in body_values(
-                            entry.request.post_data, _request_content_type(entry)
+                            entry.request.post_data, request_content_type(entry)
                         )
                         for name in names
                     ),
@@ -4118,7 +4117,7 @@ def digest(source: DigestSource, *, all_hosts: bool = False) -> RunDigest:
             kind = "form_page"
         elif method == "POST" and is_credential_post(
             entry.request.post_data,
-            _request_content_type(entry),
+            request_content_type(entry),
             entry.request.url,
             login_action_targets,
         ):
@@ -4518,7 +4517,7 @@ def digest(source: DigestSource, *, all_hosts: bool = False) -> RunDigest:
                 for entry in bodied_entries[:bodied_through_login]
                 for value in posted_account_values(
                     entry.request.post_data,
-                    _request_content_type(entry),
+                    request_content_type(entry),
                     entry.request.method,
                     username_names,
                 )
@@ -5024,7 +5023,14 @@ _CREDENTIAL_NAME_PARTS = frozenset(
     | {"sig", "signature", "hmac", "saml", "bearer", "oauth", "authorization", "otp"}
     | {"password", "passwd", "pwd", "passcode", "passphrase", "credential", "credentials"}
     | {"pass", "passkey", "pin", "ticket", "appkey", "authcode"}
+    | {"pw", "assertion", "samlresponse"}
 )
+# A key by which a site sorts, groups or caches: no credential, and sortKey is on most
+# shops' product queries. Matched once "_" is put at each change of case.
+_PLAIN_KEY_RE = re.compile(
+    r"(?<![a-z])(?:sort|order|group|cache)[_\-.\s]?key(?![a-z])", re.IGNORECASE
+)
+_CAMEL_CHANGE_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _CREDENTIAL_NAME_HINTS = ("token", "secret", *PASSWORD_NAME_HINTS)
 # Every parameter of a presigned storage URL is part of the credential.
 _SIGNED_URL_PREFIXES = ("x-amz-", "x-goog-")
@@ -5036,7 +5042,8 @@ def names_a_credential(name: str) -> bool:
     ``_CREDENTIAL_NAME_PARTS``, it holds a ``_CREDENTIAL_NAME_HINTS`` text, it is a
     parameter of a presigned storage URL, or it is ``code``, an OAuth code. Only the
     whole name, or a whole bracketed part of it (``user[code]``), counts for ``code``:
-    ``country_code`` and ``zipCode`` hold none.
+    ``country_code`` and ``zipCode`` hold none. The key of a sort, an order, a group,
+    or a cache (``sortKey``, ``cache_key``) is no credential.
 
     Wider than :func:`flagged_names_of` on purpose: it decides what must not be
     sent, so a doubtful name reads as a credential."""
@@ -5045,7 +5052,10 @@ def names_a_credential(name: str) -> bool:
         "code" in re.split(r"[\[\]]", lowered)
         or lowered.startswith(_SIGNED_URL_PREFIXES)
         or any(hint in lowered for hint in _CREDENTIAL_NAME_HINTS)
-        or _has_name_part(name, _SESSION_NAME_PARTS | _CREDENTIAL_NAME_PARTS)
+        or _names_a_session(name)
+        or _has_name_part(
+            _PLAIN_KEY_RE.sub("", _CAMEL_CHANGE_RE.sub("_", name)), _CREDENTIAL_NAME_PARTS
+        )
     )
 
 

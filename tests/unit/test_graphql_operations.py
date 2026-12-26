@@ -36,8 +36,10 @@ from graftpunk.har.digest import (
 from graftpunk.har.graphql import (
     ANONYMOUS_OPERATION,
     UNPARSED,
+    document_argument_names,
     document_definitions,
     document_operation,
+    document_strings,
     filled_document,
     form_state_value,
     operation_kind,
@@ -1206,3 +1208,18 @@ class TestALongDocument:
         row = _row(_digest(tmp_path, entries), "POST /graphql (LongOne)")
         assert row.graphql_document == document
         assert filled_document(document).text == document
+
+
+def test_a_documents_argument_names_and_strings_are_read() -> None:
+    document = """
+    query Q($id: ID = "a\\u0062c", $in: In = {code: 1}) {
+      one(token: $id, first: null) @include(if: true)
+      two(input: {list: [{key: "x", kind: OPEN}]}, text: \"\"\"two "words\"\"\")
+      two(input: 3, odd: "\\u{61}")
+    }
+    """
+    assert document_argument_names(document) == (
+        *("code", "token", "first", "if", "input", "list", "key", "kind", "text", "odd"),
+    )
+    assert document_strings(document) == ("abc", "x", 'two "words', "\\u{61}")
+    assert document_argument_names("red (key: 1)") == document_strings('red "shoes"') == ()

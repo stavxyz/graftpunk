@@ -193,8 +193,8 @@ def _with_url(entries: list[HAREntry], index: int, url: str) -> list[HAREntry]:
         ("?query=red%20shoes", "unparsed_document"),
         ("?query=query%20Q%20%7B%20a%20%7D&extensions=%7B%22persistedQuery%22%3A%7B%7D%7D", None),
         ("?extensions=%7B%22persistedQuery%22%3A%7B%7D%7D", "persisted_query"),
-        ("?extensions=%7B%22other%22%3A1%7D", None),
-        ("?extensions=not-json", None),
+        ("?extensions=%7B%22other%22%3A1%7D", "persisted_query"),
+        ("?extensions=not-json", "persisted_query"),
     ],
 )
 def test_a_get_on_a_graphql_path_is_read_as_graphql(
@@ -203,6 +203,55 @@ def test_a_get_on_a_graphql_path_is_read_as_graphql(
     d, entries = run
     entries = _with_url(entries, CATALOG, f"https://myshop.example/api/GraphQL{query}")
     assert _reasons(select(d, entries, set())).get(CATALOG) == reason
+
+
+_VIEWER_ARGUMENTS = "query=" + quote("query Q { a }")
+_DROP_BODY = quote(json.dumps({"query": "mutation Drop { drop }"}))
+
+
+@pytest.mark.parametrize(
+    ("tail", "reason"),
+    [
+        *(
+            (f"/graphql{tail}", "persisted_query")
+            for tail in (
+                *("?documentId=77", "?doc_id=77", "?query_hash=ab12", "?id=77", "?page=1"),
+                *("/a1b2c3/CreateTweet", "/a1b2c3/CreateTweet?variables=%7B%7D", "/a1b2c3"),
+                *("?variables=%7B%22id%22%3A1%7D", "?%64oc_id=77"),
+                "?body=" + quote(json.dumps({"extensions": {"persistedQuery": {}}})),
+            )
+        ),
+        ("/graphql", None),
+        ("/graphql/", None),
+        (f"/graphql?{_VIEWER_ARGUMENTS}&documentId=77", None),
+        ("/graphql?document=" + quote("query Q { a }"), None),
+        ("/graphql?body=" + quote(json.dumps({"query": "query Q { a }"})), None),
+        ("/graphql?doc=red", "unparsed_document"),
+        ("/graphql?body=red", "unparsed_document"),
+        *(
+            (f"{path}?{query}", "not_a_query")
+            for path in ("/graphql", "/a")
+            for query in (
+                *(f"{name}={quote('mutation Drop { drop }')}" for name in ("document", "Doc")),
+                f"body={_DROP_BODY}",
+                f"body={quote(_DROP_BODY)}",
+                f"body={quote(json.dumps([{'query': 'query Q { a }'}]))}",
+            )
+        ),
+        *((f"/a?{name}=red", None) for name in ("doc", "document", "body", "doc_id", "id")),
+    ],
+)
+def test_a_get_is_sent_only_with_a_query_document_in_its_url(
+    run: Run, tail: str, reason: str | None
+) -> None:
+    assert _reason_for(run, tail) == reason
+
+
+@pytest.mark.parametrize("tail", ["/graphql?opname=Viewer", "/graphql/Viewer"])
+def test_a_posts_document_is_in_its_body_whatever_its_url_adds(run: Run, tail: str) -> None:
+    d, entries = run
+    entries = _with_url(entries, VIEWER, f"{_SITE}{tail}")
+    assert VIEWER not in _reasons(select(d, entries, set()))
 
 
 def test_an_unparsed_query_parameter_off_a_graphql_path_is_a_search_term(run: Run) -> None:
@@ -740,6 +789,7 @@ def test_a_short_cookie_or_token_value_is_no_secret_whatever_its_name(tmp_path: 
         *("/DELETE-all", "/HTMLReset", "/x;do=delete", "/a%2Fremove-item"),
         *("?action=delete", "?do=cancelOrder", "?do=x%3Aremove", "?delete"),
         *("?delete=3", "?removeItem=1", "?page=1&cancel_order=7", "?%64elete=3"),
+        *("/APIdelete", "/XMLremoveItem", "?do=APIcancel"),
     ],
 )
 def test_an_action_word_inside_a_segment_or_a_query_value_is_skipped(run: Run, tail: str) -> None:
@@ -1094,6 +1144,8 @@ def test_every_decoding_round_is_judged(run: Run, tail: str, reason: str) -> Non
         *("/index.php?action=logout", "/a?route=account/logout", "/a?logout=1", "/a?logout"),
         *("/a?next=%2Flogout", "/a?cmd=log_out", "/a?do=signout", "/a?do=doLogOut"),
         *("/a?x=1;logout=1", "/a?%6Cogout=1", "/a?do=sign-off"),
+        *("/a?btn=Log+Out", "/a?btn=Sign%20Off", "/log%20out", "/a?log+out=1"),
+        *("/APIlogout", "/a?do=APIlogOut", "/XMLsignoff/x"),
         *("/logout_user", "/doLogout", "/signoff", "/logout,1", "/logout:now", "/api.logout"),
         *("/user.logout.json", "/api/logoutUser", "/userLogout.php", "/LOGOUT", "/sign_out/x"),
     ],
@@ -1107,7 +1159,10 @@ def test_a_longer_word_that_holds_a_logout_is_replayed(run: Run, tail: str) -> N
     assert _reason_for(run, tail) is None
 
 
-@pytest.mark.parametrize("path", ["/index.php?action=logout", "/doLogout"])
+@pytest.mark.parametrize(
+    "path",
+    ["/index.php?action=logout", "/doLogout", "/index.php?btn=Log+Out", "/APIlogout"],
+)
 def test_a_logout_named_in_the_query_or_by_a_word_ends_the_logged_in_part(
     tmp_path: Path, path: str
 ) -> None:
@@ -1165,6 +1220,9 @@ def test_a_url_parameter_that_holds_no_graphql_batch_is_replayed(run: Run, query
     [
         *("pass", "ticket", "pin", "passkey", "appkey", "app_key", "authcode", "loginTicket"),
         *("user[code]", "user%5Bcode%5D", "user[pin]", "code[]"),
+        *("pw", "PW", "user_pw", "userPw", "assertion", "client_assertion", "Assertion"),
+        *("SAMLResponse", "samlresponse", "SamlResponse", "SAMLRESPONSE"),
+        *("sort_key_token", "reorder_key", "sortKey[key]", "group_api_key"),
     ],
 )
 def test_the_added_credential_names_are_read(run: Run, name: str) -> None:
@@ -1172,7 +1230,13 @@ def test_the_added_credential_names_are_read(run: Run, name: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["passengers", "compass", "pinned", "tickets", "address[country_code]", "spinner"]
+    "name",
+    [
+        *("passengers", "compass", "pinned", "tickets", "address[country_code]", "spinner"),
+        *("sort_key", "sortKey", "SortKey", "SORT_KEY", "sort-key", "filter[sortKey]"),
+        *("order_key", "orderKey", "group_key", "groupKey", "cache_key", "cacheKey"),
+        "productSortKey",
+    ],
 )
 def test_a_name_that_only_holds_a_credential_word_is_replayed(run: Run, name: str) -> None:
     assert _reason_for(run, f"/a?{name}=v1") is None
@@ -1261,6 +1325,14 @@ _WITH_ESCAPES = 's3cr3t/"Zq9XkLm'
         ({"session": _WITH_ESCAPES}, "secret_value"),
         # Too short to be told from an ordinary value.
         ({"city": "austin"}, None),
+        ({"id": f"u%2D{SESSION_VALUE}"}, "secret_value"),
+        ({"id": _encoded(SESSION_VALUE, 2)}, "secret_value"),
+        ({"id": f"t:{JWT}"}, "jwt"),
+        ({"deep": [{"x": _encoded(JWT, 1)}]}, "jwt"),
+        ({"pw": "x"}, "secret_value"),
+        ({"input": [{"accessToken": None}]}, "secret_value"),
+        ({"next": "/cb?access_token=v1"}, "secret_value"),
+        ({"sortKey": "PRICE", "first": 10}, None),
     ],
 )
 def test_a_graphql_body_holding_a_recorded_secret_is_skipped(
@@ -1270,6 +1342,110 @@ def test_a_graphql_body_holding_a_recorded_secret_is_skipped(
     d, har = _own_run(tmp_path, _get(f"{_SITE}/graphql", body=body, method="POST"))
     plan = select(d, har, {SESSION_VALUE, _WITH_ESCAPES, "austin"})
     assert [s.reason for s in plan.skipped] == ([reason] if reason else [])
+
+
+@pytest.mark.parametrize(
+    ("arguments", "reason"),
+    [
+        ('(id: "u1", sortKey: PRICE)', None),
+        ('(password: "x")', "secret_value"),
+        ("(token: $t)", "secret_value"),
+        ('(input: {list: [{apiKey: "x"}]})', "secret_value"),
+        (f'(id: "{SESSION_VALUE}")', "secret_value"),
+        (f'(id: "\\u{ord(SESSION_VALUE[0]):04x}{SESSION_VALUE[1:]}")', "secret_value"),
+        (f'(id: "{JWT}")', "jwt"),
+    ],
+)
+@pytest.mark.parametrize("in_url", [False, True], ids=["body", "url"])
+def test_a_graphql_documents_own_arguments_are_judged(
+    run: Run, tmp_path: Path, arguments: str, reason: str | None, in_url: bool
+) -> None:
+    document = f"query Viewer($t: ID) {{ viewer{arguments} {{ id }} }}"
+    if in_url:
+        query = f"query={quote(document, safe='')}"
+        assert _reason_for(run, f"/graphql?{query}", {SESSION_VALUE}) == reason
+        return
+    body = {"operationName": "Viewer", "query": document}
+    d, har = _own_run(tmp_path / "body", _get(f"{_SITE}/graphql", body=body, method="POST"))
+    assert [s.reason for s in select(d, har, {SESSION_VALUE}).skipped] == (
+        [reason] if reason else []
+    )
+
+
+def test_the_variables_of_a_graphql_url_are_judged_by_name(run: Run) -> None:
+    for variables, reason in (({"a": {"password": "x"}}, "secret_value"), ({"a": 1}, None)):
+        tail = f"/graphql?{_VIEWER_ARGUMENTS}&variables={quote(json.dumps(variables))}"
+        assert _reason_for(run, tail) == reason
+
+
+_LOGIN_PAGE = (
+    '<form method="post" action="/enter"><input name="who">'
+    '<input type="password" name="p"><button>Go</button></form>'
+)
+
+
+def _password_post(password: str, how: str) -> list[dict]:
+    """The recorded requests of a login that posted *password*."""
+    if how == "json":
+        body = {"username": "ada", "password": password}
+        return [_get(f"{_SITE}/login", body=body, method="POST")]
+    if how == "refused":
+        body = {"username": "ada", "password": password}
+        return [_answering(_get(f"{_SITE}/login", body=body, method="POST"), {}, status=401)]
+    if how == "graphql":
+        body = {
+            "operationName": "SignIn",
+            "query": "mutation SignIn($password: String!) { signIn(password: $password) { id } }",
+            "variables": {"password": password},
+        }
+        return [_get(f"{_SITE}/graphql", body=body, method="POST")]
+    page = _get(f"{_SITE}/enter")
+    page["response"]["headers"] = [{"name": "Content-Type", "value": "text/html"}]
+    page["response"]["content"] = {"mimeType": "text/html", "text": _LOGIN_PAGE, "size": 100}
+    post = _get(f"{_SITE}/enter", method="POST")
+    post["request"]["postData"] = {
+        "mimeType": "application/x-www-form-urlencoded",
+        "text": f"who=ada&p={quote(password, safe='')}",
+    }
+    return [page, post]
+
+
+@pytest.mark.parametrize("how", ["json", "refused", "graphql", "form"])
+@pytest.mark.parametrize("password", ["pw:1", "hunter2 x", "correct horse battery"])
+def test_a_typed_password_is_a_secret_whatever_its_length(
+    tmp_path: Path, how: str, password: str
+) -> None:
+    login = _password_post(password, how)
+    recorded = _own_run(tmp_path, *login)
+    assert password in secret_values(*recorded)
+    assert "ada" not in secret_values(*recorded)
+
+    def viewer(value: object) -> dict:
+        body = {**_QUERY, "variables": {"q": value}}
+        return _get(f"{_SITE}/graphql", body=body, method="POST")
+
+    for name, unsafe in (
+        ("path", _get(f"{_SITE}/find/{quote(password, safe='')}")),
+        ("query", _get(f"{_SITE}/find?q={quote(password)}")),
+        ("body", viewer(password)),
+        ("encoded", viewer(quote(password, safe=""))),
+        ("inline", _inline(password)),
+    ):
+        plan = plan_for(*_own_run(tmp_path / name, *login, unsafe))
+        reasons = {s.recording.endpoint_key: s.reason for s in plan.skipped}
+        assert not any(i.recording.graphql or "/find" in i.url for i in plan.items), name
+        assert "secret_value" in reasons.values(), name
+    # Shorter than the substring length, it is matched only as a whole string.
+    kept = plan_for(*_own_run(tmp_path / "kept", *login, viewer(f"x{password[:4]}")))
+    assert [i.recording.endpoint_key for i in kept.items if i.recording.graphql] == [
+        "POST /graphql (Viewer)"
+    ]
+
+
+def _inline(value: str) -> dict:
+    query = f"query Viewer {{ viewer(q: {json.dumps(value)}) {{ id }} }}"
+    body = {"operationName": "Viewer", "query": query}
+    return _get(f"{_SITE}/graphql", body=body, method="POST")
 
 
 def test_a_secret_escaped_another_way_in_a_graphql_body_is_found(tmp_path: Path) -> None:

@@ -4,8 +4,8 @@
 :class:`ProbePlan`: the rows it may send logged out, each with the only headers
 and body it may carry, and every other row with the reason it is not sent. A
 request that could change state or carry a credential (a mutation, a non-GET,
-a logout, an action word, a credential's name, a recorded secret or a token in
-its URL, a recorded secret in its body) never gets into the plan;
+a logout, an action word, or a credential's name, a recorded secret or a token in
+its URL or its GraphQL body) never gets into the plan;
 :mod:`graftpunk.har.probe_url` judges the URL and the body. The recording it judges
 is the one it sends, which is also the one the answer is compared with
 (:func:`_candidates`). Pure: it sends nothing and imports nothing from ``observe/`` or
@@ -35,7 +35,7 @@ from graftpunk.har.paths import (
     normal_host,
 )
 from graftpunk.har.probe_url import (
-    body_holds_a_secret,
+    body_reason,
     graphql_reason,
     holds_a_credential,
     holds_a_jwt,
@@ -115,6 +115,19 @@ class ProbePlan:
 
     def in_scope(self, host: str) -> bool:
         return host_in_scope(host, self.scope_root)
+
+
+@dataclass(frozen=True)
+class _Secrets:
+    """Every form (:func:`~graftpunk.har.probe_url.secret_forms`) of each recorded
+    secret, and of those that are passwords, which count whatever their length."""
+
+    values: frozenset[str]
+    passwords: frozenset[str]
+
+
+def _forms_of(values: Set[str]) -> frozenset[str]:
+    return frozenset(form for value in values for form in secret_forms(value))
 
 
 def _host_of(url: str) -> str:
@@ -259,9 +272,10 @@ def _recorded_a_body(entry: HAREntry) -> bool:
     )
 
 
-def _url_reason(
-    row: Endpoint, entry: HAREntry, secrets: Set[str], *, graphql_post: bool
+def _content_reason(
+    row: Endpoint, entry: HAREntry, secrets: _Secrets, *, graphql_post: bool
 ) -> NotProbedReason | None:
+    """Why *entry*'s URL, or its body when it is a GraphQL POST, may not be sent."""
     parts = urlsplit(entry.request.url)
     path, query = parts.path, parts.query
     if is_auth_url(path):
@@ -274,22 +288,23 @@ def _url_reason(
         return "unsafe_segment"
     if graphql_post and (reason := _graphql_reason(entry)):
         return reason
-    if reason := graphql_reason(path, query):
+    if reason := graphql_reason(path, query, method=entry.request.method.upper()):
         return reason
     if names_an_action("", query):
         return "unsafe_segment"
-    if holds_a_credential(path, query, secrets) or (
-        graphql_post and body_holds_a_secret(entry.request.post_data or "", secrets)
-    ):
+    if holds_a_credential(path, query, secrets.values, secrets.passwords):
         return "secret_value"
+    if graphql_post and (
+        reason := body_reason(entry.request.post_data or "", secrets.values, secrets.passwords)
+    ):
+        return reason
     return "jwt" if holds_a_jwt(path, query) else None
 
 
 def _reason(
-    row: Endpoint, entry: HAREntry, scope_root: str, secrets: Set[str]
+    row: Endpoint, entry: HAREntry, scope_root: str, secrets: _Secrets
 ) -> NotProbedReason | None:
-    """Why *entry* is not sent, or None. *secrets* holds every form of each
-    recorded secret."""
+    """Why *entry* is not sent, or None."""
     url = entry.request.url
     # The recorded URL is what is sent, so its host is checked as well as the row's.
     if not host_in_scope(row.host, scope_root) or not host_in_scope(_host_of(url), scope_root):
@@ -305,11 +320,11 @@ def _reason(
     # A GET's body is never sent, and without it the request is not the recorded one.
     if not graphql_post and (method != "GET" or _recorded_a_body(entry)):
         return "method"
-    return _url_reason(row, entry, secrets, graphql_post=graphql_post)
+    return _content_reason(row, entry, secrets, graphql_post=graphql_post)
 
 
 def _chosen(
-    row: Endpoint, candidates: Sequence[HAREntry], scope_root: str, secrets: Set[str]
+    row: Endpoint, candidates: Sequence[HAREntry], scope_root: str, secrets: _Secrets
 ) -> tuple[HAREntry, NotProbedReason | None]:
     """The first of *candidates* that passes every rule and was recorded with a
     ``User-Agent``, else the first that passes, else the first of all and the reason it
@@ -338,10 +353,16 @@ def _item(recording: LoggedInRecording, row: Endpoint, entry: HAREntry) -> Probe
 
 
 def select(
-    digest: RunDigest, har: Sequence[HAREntry], secret_values: Set[str], *, limit: int = 50
+    digest: RunDigest,
+    har: Sequence[HAREntry],
+    secret_values: Set[str],
+    *,
+    passwords: Set[str] = frozenset(),
+    limit: int = 50,
 ) -> ProbePlan:
-    """The plan for probing the run *digest* reads, from its parsed entries *har*
-    and the recorded *secret_values* (``devtools.probe_secrets.secret_values``).
+    """The plan for probing the run *digest* reads, from its parsed entries *har*, the
+    recorded *secret_values*, and those of them that are *passwords*
+    (``devtools.probe_secrets``).
 
     Each row but a family row, in the order of their fixture recordings (a row with
     none last), is sent as the first of its :func:`_candidates` that passes every rule
@@ -357,7 +378,7 @@ def select(
     if limit < 0:
         raise ValueError(f"limit must be 0 or more, not {limit}")
     scope_root = primary_scope_root(digest)
-    secrets = {form for value in secret_values for form in secret_forms(value)}
+    secrets = _Secrets(_forms_of(secret_values | passwords), _forms_of(passwords))
     rows = sorted(
         (row for row in digest.endpoints if not row.family_members),
         key=lambda row: (row.fixture_entry_index is None, row.fixture_entry_index or 0),

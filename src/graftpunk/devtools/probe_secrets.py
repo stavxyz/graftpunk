@@ -14,12 +14,19 @@ import re
 from collections.abc import Sequence
 from urllib.parse import unquote
 
-from graftpunk.har.digest import RunDigest, flagged_values_of, names_a_credential
+from graftpunk.har.digest import (
+    RunDigest,
+    body_values,
+    flagged_values_of,
+    names_a_credential,
+    request_content_type,
+)
+from graftpunk.har.documents import names_a_password
 from graftpunk.har.parser import HAREntry
 from graftpunk.har.probe_select import ProbePlan, select
 from graftpunk.testing.recorded import read_run_har, recorded_values
 
-__all__ = ["plan_for", "secret_values"]
+__all__ = ["password_values", "plan_for", "secret_values"]
 
 
 # Shorter recorded values ("1", "true") are in ordinary paths and queries.
@@ -53,22 +60,45 @@ def _parts_of(credentials: str) -> set[str]:
     return kept | (set(_QUOTED_RE.findall(credentials)) - left_out)
 
 
+def _basic_pair(value: str) -> str:
+    """The ``user:password`` of a Basic ``Authorization`` *value*, or empty."""
+    scheme, _, credentials = value.strip().partition(" ")
+    if scheme.lower() != "basic":
+        return ""
+    try:
+        return base64.b64decode(credentials.strip(), validate=True).decode("utf-8", "replace")
+    except ValueError:
+        return ""
+
+
 def _authorization_secrets(value: str) -> set[str]:
     """A credential header's value: whole, without its scheme, and each part of it
-    (:func:`_parts_of`), and for Basic its user and its password. Each is kept when it
-    is long enough, the password whatever its length."""
-    scheme, _, credentials = value.strip().partition(" ")
-    credentials = credentials.strip()
-    found = {value, credentials, *_parts_of(value)}
-    password = ""
-    if scheme.lower() == "basic":
-        try:
-            decoded = base64.b64decode(credentials, validate=True).decode("utf-8", "replace")
-        except ValueError:
-            decoded = ""
-        user, _, password = decoded.partition(":")
-        found |= {decoded, user}
-    return {text for text in found if _long_enough(text)} | ({password} - {""})
+    (:func:`_parts_of`), and for Basic its pair and its user. Each is kept when it is
+    long enough."""
+    pair = _basic_pair(value)
+    credentials = value.strip().partition(" ")[2].strip()
+    found = {value, credentials, *_parts_of(value), pair, pair.partition(":")[0]}
+    return {text for text in found if _long_enough(text)}
+
+
+def password_values(digest: RunDigest, har: Sequence[HAREntry]) -> set[str]:
+    """Every password the run sent, whatever its length: a value of a request body under
+    a name that reads as a password's
+    (:func:`~graftpunk.har.documents.names_a_password`), one a login post sent under the
+    name of a recorded login form's password input, and that of a Basic header."""
+    by_form = {name for form in digest.login_forms for name in form.password_names}
+    posts = {seen.entry_index for seen in digest.login if seen.kind == "credential_post"}
+    found: set[str] = set()
+    for index, entry in enumerate(har):
+        for path, value in body_values(entry.request.post_data, request_content_type(entry)):
+            if any(map(names_a_password, path)) or (
+                index in posts and not by_form.isdisjoint(path)
+            ):
+                found.add(value)
+        for name, value in entry.request.headers.items():
+            if names_a_credential(name):
+                found.add(_basic_pair(value).partition(":")[2])
+    return found - {""}
 
 
 def secret_values(digest: RunDigest, har: Sequence[HAREntry]) -> set[str]:
@@ -79,10 +109,10 @@ def secret_values(digest: RunDigest, har: Sequence[HAREntry]) -> set[str]:
     response set), and every value of each request header whose name reads as a
     credential's, ``Authorization`` and ``X-Api-Key`` among them
     (:func:`~graftpunk.har.digest.names_a_credential`,
-    :func:`_authorization_secrets`). A value shorter than 6 characters is left
-    out whatever its name (``remember_me=1`` would otherwise skip every
-    ``/items/1``), unless it is a Basic password. The values never leave the
-    process.
+    :func:`_authorization_secrets`), and every password (:func:`password_values`).
+    Another value shorter than 6 characters is left out whatever its name
+    (``remember_me=1`` would otherwise skip every ``/items/1``). The values never
+    leave the process.
 
     Raises:
         RunUnreadableError: The run's HAR, or a file of the run it names, cannot
@@ -93,7 +123,7 @@ def secret_values(digest: RunDigest, har: Sequence[HAREntry]) -> set[str]:
     headers = {name for entry in har for name in entry.request.headers if names_a_credential(name)}
     run_dir = digest.source.har_path.parent
     recorded = recorded_values(read_run_har(run_dir), names | headers, run_dir)
-    found: set[str] = set()
+    found = password_values(digest, har)
     for name in names:
         values = recorded.get(name, set()) | (flagged.get(name) or frozenset())
         found.update(value for value in values if _long_enough(value))
@@ -105,10 +135,16 @@ def secret_values(digest: RunDigest, har: Sequence[HAREntry]) -> set[str]:
 
 def plan_for(digest: RunDigest, har: Sequence[HAREntry], *, limit: int = 50) -> ProbePlan:
     """:func:`~graftpunk.har.probe_select.select` against the run's
-    :func:`secret_values`.
+    :func:`secret_values` and :func:`password_values`.
 
     Raises:
         RunUnreadableError: As :func:`secret_values` does.
         MissingUserAgentError: As ``select`` does.
     """
-    return select(digest, har, secret_values(digest, har), limit=limit)
+    return select(
+        digest,
+        har,
+        secret_values(digest, har),
+        passwords=password_values(digest, har),
+        limit=limit,
+    )
