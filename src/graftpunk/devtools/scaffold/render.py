@@ -2244,8 +2244,7 @@ def _logged_out_advice(entry: LoggedOutEntry, call: RuntimeCall) -> list[str]:
                 "raise SessionRejectedError(...)."
             ]
         if entry.login_signal == "auth_path" and raised == "UnexpectedResponseError":
-            path = entry.location.path if entry.location else ""
-            where = f", {_comment_safe(path)}," if path else ""
+            where = f", {_comment_safe(entry.final_path)}," if entry.final_path else ""
             return [
                 f"{lead} this endpoint ends on an auth path{where} with a page that holds no "
                 f"password form, so {call} raises {raised} there, not SessionRejectedError; "

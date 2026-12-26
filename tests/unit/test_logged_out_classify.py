@@ -278,6 +278,10 @@ def test_runtime_catches(probe_class: ProbeClass, signal: LoginSignal | None, ca
     assert runtime_catches(entry, "request_text") is (probe_class == "rejected")
 
 
+_REJECTED = ("SessionRejectedError", "SessionRejectedError")
+_CUT_HTML = {"final_status": 200, "media_type": "text/html", "cut": True}
+
+
 @pytest.mark.parametrize(
     ("kw", "json_answer", "text_answer"),
     [
@@ -305,6 +309,16 @@ def test_runtime_catches(probe_class: ProbeClass, signal: LoginSignal | None, ca
         ({"probe_class": "redirect_offsite", "offsite_host": "elsewhere.example"}, None, None),
         ({"probe_class": "same_as_logged_in"}, None, None),
         ({"not_probed": "request_failed"}, None, None),
+        ({"probe_class": "rejected", "media_type": "text/html", "cut": True}, *_REJECTED),
+        ({"probe_class": "login_page", "login_signal": "login_form", **_CUT_HTML}, None, None),
+        ({"probe_class": "login_page", "login_signal": "auth_path", **_CUT_HTML}, None, None),
+        ({"probe_class": "html_for_non_html", **_CUT_HTML}, None, None),
+        ({"probe_class": "other", **_CUT_HTML}, None, None),
+        (
+            {"probe_class": "other", **_CUT_HTML, "media_type": "text/event-stream"},
+            "UnexpectedResponseError",
+            None,
+        ),
     ],
 )
 def test_runtime_raises(
@@ -478,3 +492,22 @@ def test_a_session_id_on_the_login_path_does_not_hide_it() -> None:
         _rec(),
     )
     assert (entry.probe_class, entry.login_signal) == ("login_page", "auth_path")
+
+
+def test_the_entry_keeps_the_final_path_templated() -> None:
+    entry = classify(
+        _resp(
+            first_status=302,
+            first_location="https://myshop.example/welcome",
+            final_url="https://myshop.example/login/12345678;jsessionid=AB12?next=/x",
+        ),
+        _rec(),
+    )
+    assert entry.location == Location("https", "myshop.example", "/welcome")
+    assert "12345678" not in entry.final_path and "AB12" not in entry.final_path
+    assert entry.final_path.startswith("/login/{") and "next" not in entry.final_path
+
+
+@pytest.mark.parametrize("cut", [True, False])
+def test_the_entry_says_whether_the_answer_was_cut(cut: bool) -> None:
+    assert classify(_resp(cut=cut), _rec()).cut is cut

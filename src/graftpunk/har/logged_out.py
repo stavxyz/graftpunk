@@ -180,8 +180,11 @@ ProbeOutcome = ProbeResponse | NotProbed
 
 @dataclass(frozen=True)
 class LoggedOutEntry:
-    """One endpoint's logged-out record. Holds no body, header value, or query
-    value. Construction raises ``ValueError`` when the record's rules fail, so a
+    """One endpoint's logged-out record. Holds no body and no cookie or query value;
+    of what the response headers said it keeps the media type and the first
+    redirect's scheme, host, and templated path. *final_path* is the path of the URL
+    that answered last, templated the same way, and *cut* is
+    :class:`ProbeResponse`'s. Construction raises ``ValueError`` when the record's rules fail, so a
     hand-edited file that breaks one is refused by whoever reads it."""
 
     endpoint_key: str
@@ -197,7 +200,9 @@ class LoggedOutEntry:
     first_status: int | None = None
     location: Location | None = None
     final_status: int | None = None
+    final_path: str = ""
     media_type: str = ""
+    cut: bool = False
     body_length: int | None = None
     offsite_host: str = ""
     # Paths null, missing, or {} logged out (or [] where the recording held no list),
@@ -218,7 +223,9 @@ class LoggedOutEntry:
             self.first_status is not None
             or self.location is not None
             or self.final_status is not None
+            or self.final_path
             or self.media_type
+            or self.cut
             or self.body_length is not None
             or self.offsite_host
             or self.emptied_paths
@@ -405,7 +412,9 @@ def classify(response: ProbeOutcome, recorded: LoggedInRecording) -> LoggedOutEn
         first_status=response.first_status,
         location=_location(response.first_location),
         final_status=response.final_status,
+        final_path=template_path(urlsplit(response.final_url).path)[0],
         media_type=response.media_type,
+        cut=response.cut,
         body_length=response.body_length,
         offsite_host=response.offsite_host,
         emptied_paths=tuple(name for name, is_list in named if not is_list),
@@ -442,15 +451,16 @@ def run_facts(outcomes: Sequence[ProbeOutcome]) -> RunFacts:
 def runtime_raises(entry: LoggedOutEntry, call: RuntimeCall) -> RuntimeErrorName | None:
     """The session-related exception *call* raises on *entry*'s final response,
     by class name, or None: a returned body, a status error unrelated to the
-    session, an answer never fetched, or a not-probed entry. Decided by class
-    first, so an entry without response facts still answers.
+    session, an answer never fetched, or a not-probed entry. An HTML or JSON answer
+    the probe cut short gets None too, since the rest of its body could decide;
+    the status decides without it. Decided by class first, so an entry without
+    response facts still answers.
 
-    One known gap: an ``other`` answer that declares JSON but does not parse
+    Two known gaps. An ``other`` answer that declares JSON but does not parse
     gets None, while ``request_json`` raises ``UnexpectedResponseError`` on a
-    malformed body. The probe stops reading at 256 KiB and cannot tell its own
-    cut from a body the site sent malformed, so it does not claim the error.
-    Another: an answer whose login form the recording held too is not classed by
-    that form, while ``request_json`` raises ``SessionRejectedError`` on both."""
+    malformed body: the entry does not say whether the body parsed. And an answer
+    whose login form the recording held too is not classed by that form, while
+    ``request_json`` raises ``SessionRejectedError`` on both."""
     if entry.probe_class == "rejected":
         return "SessionRejectedError"
     if call != "request_json":
@@ -458,6 +468,10 @@ def runtime_raises(entry: LoggedOutEntry, call: RuntimeCall) -> RuntimeErrorName
     # SiteRequests checks the status before it reads the body, so any other
     # 4xx or 5xx raises a status error, never one about the body.
     if entry.final_status is not None and entry.final_status >= 400:
+        return None
+    if entry.cut and (
+        entry.media_type in _HTML_MEDIA_TYPES or is_json_media_type(entry.media_type)
+    ):
         return None
     if entry.probe_class == "login_page":
         if entry.login_signal == "login_form":
@@ -495,14 +509,16 @@ class LoggedOut:
 @dataclass(frozen=True)
 class LoggedOutSummary:
     """A run in counts, in ``PROBE_CLASSES`` and ``NOT_PROBED_REASONS`` order
-    with zero counts left out. *unjoined* is how many entries the caller found
-    matching no endpoint of the digest."""
+    with zero counts left out. *failed* is how many requests failed, which
+    *not_probed* leaves out: they were sent, or tried. *unjoined* is how many
+    entries the caller found matching no endpoint of the digest."""
 
     counts: dict[ProbeClass, int]
     not_probed: dict[NotProbedReason, int]
     suggested: LoggedOutEntry | None
     client_refused: bool
     unjoined: int = 0
+    failed: int = 0
 
 
 def _rank(entry: LoggedOutEntry, measure: int) -> tuple[int, int]:
@@ -574,6 +590,7 @@ def summarize(logged_out: LoggedOut, *, unjoined: int = 0) -> LoggedOutSummary:
         n = sum(1 for entry in entries if entry.not_probed == reason)
         if n:
             skipped[reason] = n
+    failed = skipped.pop("request_failed", 0)
     probed = [entry for entry in entries if entry.probe_class is not None]
     return LoggedOutSummary(
         counts=counts,
@@ -581,6 +598,7 @@ def summarize(logged_out: LoggedOut, *, unjoined: int = 0) -> LoggedOutSummary:
         suggested=_suggest(entries),
         client_refused=bool(probed) and all(entry.probe_class == "rejected" for entry in probed),
         unjoined=unjoined,
+        failed=failed,
     )
 
 
@@ -608,6 +626,8 @@ def _class_label(entry: LoggedOutEntry) -> str:
 
 def describe(entry: LoggedOutEntry) -> str:
     """The one display line for *entry*."""
+    if entry.not_probed == "request_failed":
+        return "logged out: request failed"
     if entry.not_probed is not None:
         return f"logged out: not probed ({entry.not_probed})"
     answer = str(entry.first_status)
@@ -622,6 +642,8 @@ def describe(entry: LoggedOutEntry) -> str:
         # clause it describes the final status, so it stays attached by a space.
         separator = ", " if target and not then else " "
         answer = f"{answer}{separator}{entry.media_type}"
+    if entry.cut:
+        answer = f"{answer}, cut"
     return f"logged out: {answer}, {_class_label(entry)}"
 
 
@@ -629,6 +651,8 @@ def _count_line(summary: LoggedOutSummary) -> str:
     line = f"probed logged out: {sum(summary.counts.values())}"
     if summary.counts:
         line += " (" + ", ".join(f"{name} {n}" for name, n in summary.counts.items()) + ")"
+    if summary.failed:
+        line += f"; failed: {summary.failed}"
     if summary.not_probed:
         skipped = sum(summary.not_probed.values())
         reasons = ", ".join(f"{name} {n}" for name, n in summary.not_probed.items())
@@ -703,7 +727,9 @@ def _entry_json(entry: LoggedOutEntry) -> dict[str, Any]:
             else {"scheme": location.scheme, "host": location.host, "path": location.path}
         ),
         "final_status": entry.final_status,
+        "final_path": entry.final_path,
         "media_type": entry.media_type,
+        "cut": entry.cut,
         "body_length": entry.body_length,
         "offsite_host": entry.offsite_host,
         "emptied_paths": list(entry.emptied_paths),
@@ -787,7 +813,9 @@ def _parse_entry(value: object) -> LoggedOutEntry:
         first_status=_maybe_number(value["first_status"]),
         location=_parse_location(value["location"]),
         final_status=_maybe_number(value["final_status"]),
+        final_path=_text(value["final_path"]),
         media_type=_text(value["media_type"]),
+        cut=_flag(value["cut"]),
         body_length=_maybe_number(value["body_length"]),
         offsite_host=_text(value["offsite_host"]),
         emptied_paths=_texts(value["emptied_paths"]),
@@ -819,12 +847,12 @@ def _unreadable(exc: BaseException) -> str:
     )
 
 
-def read_logged_out(run_dir: Path) -> LoggedOut | Ignored | None:
-    """The run's ``logged-out.json``, None when it has none, and :class:`Ignored`
-    when it cannot be read. The only reader; it never raises on file content and
+def read_logged_out(path: Path) -> LoggedOut | Ignored | None:
+    """The ``logged-out.json`` at *path*, None when there is none, and
+    :class:`Ignored` when it cannot be read. The only reader; it never raises on file content and
     never repeats any of it."""
     try:
-        text = (run_dir / LOGGED_OUT_FILE).read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as exc:

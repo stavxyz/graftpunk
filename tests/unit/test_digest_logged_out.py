@@ -141,10 +141,10 @@ def test_a_file_that_does_not_read_is_ignored(probed: Path) -> None:
     assert d.logged_out_summary is None
 
 
-def test_a_source_naming_another_file_is_refused(probed: Path) -> None:
-    source = DigestSource(har_path=probed / "network.har", logged_out=probed / "other.json")
-    with pytest.raises(ValueError, match="must name a logged-out.json file"):
-        digest(source)
+def test_a_source_naming_another_file_reads_that_file(probed: Path) -> None:
+    other = (probed / "logged-out.json").rename(probed / "other.json")
+    d = digest(DigestSource(har_path=probed / "network.har", logged_out=other))
+    assert d.logged_out_summary is not None and d.logged_out_summary.counts["rejected"] == 2
 
 
 def test_an_entry_whose_key_changed_still_joins_by_index(probed: Path) -> None:

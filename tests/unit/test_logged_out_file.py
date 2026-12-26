@@ -63,7 +63,9 @@ _FULL = LoggedOutEntry(
     first_status=302,
     location=Location("https", "myshop.example", "/login"),
     final_status=200,
+    final_path="/orders/{order_id}",
     media_type="application/json",
+    cut=True,
     body_length=40,
     offsite_host="elsewhere.example",
     emptied_paths=("data.viewer",),
@@ -77,7 +79,7 @@ def test_the_file_round_trips(tmp_path: Path) -> None:
         tmp_path, (_ENTRY, _SKIP), run_facts((_RESP,)), now=datetime(2026, 11, 27, tzinfo=UTC)
     )
     assert path == tmp_path / LOGGED_OUT_FILE
-    read = read_logged_out(tmp_path)
+    read = read_logged_out(tmp_path / LOGGED_OUT_FILE)
     assert isinstance(read, LoggedOut)
     assert read.entries == (_ENTRY, _SKIP)
     assert read.schema == current_schema("logged_out")
@@ -88,7 +90,7 @@ def test_the_file_round_trips(tmp_path: Path) -> None:
 
 def test_an_entry_with_every_field_set_round_trips(tmp_path: Path) -> None:
     write_logged_out(tmp_path, (_FULL,), run_facts((_RESP,)))
-    read = read_logged_out(tmp_path)
+    read = read_logged_out(tmp_path / LOGGED_OUT_FILE)
     assert isinstance(read, LoggedOut)
     assert read.entries == (_FULL,)
 
@@ -109,7 +111,9 @@ def test_every_entry_key_is_always_present(tmp_path: Path) -> None:
         "first_status",
         "location",
         "final_status",
+        "final_path",
         "media_type",
+        "cut",
         "body_length",
         "offsite_host",
         "emptied_paths",
@@ -124,7 +128,7 @@ def test_the_file_is_private(tmp_path: Path) -> None:
 
 
 def test_no_file_reads_as_none(tmp_path: Path) -> None:
-    assert read_logged_out(tmp_path) is None
+    assert read_logged_out(tmp_path / LOGGED_OUT_FILE) is None
 
 
 def _document(tmp_path: Path) -> dict[str, object]:
@@ -142,7 +146,7 @@ def test_an_unknown_schema_is_ignored_with_one_line(
     doc = _document(tmp_path)
     del doc["schema"]
     (tmp_path / LOGGED_OUT_FILE).write_text(json.dumps({**doc, **schema}))
-    read = read_logged_out(tmp_path)
+    read = read_logged_out(tmp_path / LOGGED_OUT_FILE)
     assert isinstance(read, Ignored)
     assert read.line == (
         "logged-out.json is ignored: its schema is missing or not one this graftpunk reads "
@@ -163,7 +167,7 @@ def test_an_unknown_schema_is_ignored_with_one_line(
 )
 def test_a_file_that_does_not_read_is_ignored(tmp_path: Path, text: str) -> None:
     (tmp_path / LOGGED_OUT_FILE).write_text(text)
-    read = read_logged_out(tmp_path)
+    read = read_logged_out(tmp_path / LOGGED_OUT_FILE)
     assert isinstance(read, Ignored)
     assert read.line.startswith(
         "logged-out.json is ignored: it cannot be read as a logged-out probe ("
@@ -192,6 +196,8 @@ def _entry_document(tmp_path: Path, **changes: object) -> dict[str, object]:
         {"location": {"scheme": "https"}},
         {"emptied_paths": "data.viewer"},
         {"first_status": "401"},
+        {"cut": 1},
+        {"class": None, "not_probed": "method", "cut": True},
     ],
     ids=[
         "no class or reason",
@@ -204,32 +210,34 @@ def _entry_document(tmp_path: Path, **changes: object) -> dict[str, object]:
         "partial location",
         "paths text",
         "status text",
+        "cut number",
+        "cut and not probed",
     ],
 )
 def test_an_entry_that_breaks_a_rule_ignores_the_file(
     tmp_path: Path, changes: dict[str, object]
 ) -> None:
     (tmp_path / LOGGED_OUT_FILE).write_text(json.dumps(_entry_document(tmp_path, **changes)))
-    assert isinstance(read_logged_out(tmp_path), Ignored)
+    assert isinstance(read_logged_out(tmp_path / LOGGED_OUT_FILE), Ignored)
 
 
 def test_an_ignored_line_never_echoes_file_content(tmp_path: Path) -> None:
     (tmp_path / LOGGED_OUT_FILE).write_text(
         json.dumps(_entry_document(tmp_path, **{"class": "hunter2-sideways"}))
     )
-    read = read_logged_out(tmp_path)
+    read = read_logged_out(tmp_path / LOGGED_OUT_FILE)
     assert isinstance(read, Ignored)
     assert "hunter2" not in read.line
 
 
 def test_deep_nesting_is_ignored_not_raised(tmp_path: Path) -> None:
     (tmp_path / LOGGED_OUT_FILE).write_text("[" * 100000)
-    assert isinstance(read_logged_out(tmp_path), Ignored)
+    assert isinstance(read_logged_out(tmp_path / LOGGED_OUT_FILE), Ignored)
 
 
 def test_a_file_that_is_not_text_is_ignored(tmp_path: Path) -> None:
     (tmp_path / LOGGED_OUT_FILE).write_bytes(b"\xff\xfe\x00")
-    assert isinstance(read_logged_out(tmp_path), Ignored)
+    assert isinstance(read_logged_out(tmp_path / LOGGED_OUT_FILE), Ignored)
 
 
 def test_join_by_har_index_then_key() -> None:
@@ -310,3 +318,9 @@ def test_the_listed_headers_are_the_ones_the_server_saw(tmp_path: Path, probe_si
     assert {n.lower() for n in listed} == {
         n.lower() for r in probe_site.received for n, _ in r.headers
     }
+
+
+def test_the_reader_opens_the_file_it_is_given(tmp_path: Path) -> None:
+    moved = write_logged_out(tmp_path, (_ENTRY,), run_facts(())).rename(tmp_path / "other.json")
+    read = read_logged_out(moved)
+    assert isinstance(read, LoggedOut) and read.entries == (_ENTRY,)

@@ -188,6 +188,15 @@ def test_every_probed_endpoint_rejected_warns_of_bot_defence() -> None:
             "logged out: 302 to /x, text/html, other",
         ),
         (_e(not_probed="secret_value"), "logged out: not probed (secret_value)"),
+        (_e(not_probed="request_failed"), "logged out: request failed"),
+        (
+            _e("other", first_status=200, final_status=200, media_type="text/html", cut=True),
+            "logged out: 200 text/html, cut, other",
+        ),
+        (
+            _e("other", first_status=200, final_status=200, cut=True),
+            "logged out: 200, cut, other",
+        ),
     ],
 )
 def test_describe(entry: LoggedOutEntry, line: str) -> None:
@@ -321,3 +330,20 @@ def test_describe_shows_at_most_five_emptied_names() -> None:
         "logged out: 200, empty_data (data.fieldA, data.fieldB, data.fieldC, data.fieldD, "
         "data.fieldE, 3 more)"
     )
+
+
+@pytest.mark.parametrize(
+    ("reasons", "line"),
+    [
+        (("request_failed",), "probed logged out: 1 (other 1); failed: 1"),
+        (
+            ("method", "request_failed", "jwt", "request_failed"),
+            "probed logged out: 1 (other 1); failed: 2; not probed: 2 (method 1, jwt 1)",
+        ),
+    ],
+)
+def test_a_failed_request_is_counted_apart_from_a_skip(reasons: tuple, line: str) -> None:
+    skips = [_e(not_probed=reason, entry_index=n) for n, reason in enumerate(reasons, 1)]
+    s = summarize(_out(_e("other"), *skips))
+    assert describe_summary(s)[0] == line
+    assert "request_failed" not in s.not_probed

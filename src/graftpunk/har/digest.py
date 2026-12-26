@@ -4540,14 +4540,7 @@ def _with_logged_out(
     recording of its own, so no entry joins it."""
     if source.logged_out is None:
         return endpoints, None, None
-    # read_logged_out takes the run directory and opens LOGGED_OUT_FILE in it, so
-    # a path with another name would silently read a different file.
-    if source.logged_out.name != LOGGED_OUT_FILE:
-        raise ValueError(
-            f"DigestSource.logged_out must name a {LOGGED_OUT_FILE} file, "
-            f"got {source.logged_out.name!r}"
-        )
-    read = read_logged_out(source.logged_out.parent)
+    read = read_logged_out(source.logged_out)
     if read is None:
         return endpoints, None, None
     if isinstance(read, Ignored):

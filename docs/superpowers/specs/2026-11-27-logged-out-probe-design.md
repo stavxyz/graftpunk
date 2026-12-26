@@ -194,3 +194,7 @@ Writing the plan (`docs/superpowers/plans/2026-11-27-logged-out-probe.md`, Rulin
 25. `same_as_logged_in` compares every key; the twelve-key cap of a shape is for display.
 26. A list of emptied names shows at most five, then `N more`.
 27. The stub note of an endpoint probed without a baseline ends by saying that the run holds no successful logged-in answer to compare with, so a live session may be answered the same way.
+28. The file stores `final_path`, the path the chain ended on, templated the way `location` is, and the auth-path note names that path instead of the first redirect's.
+29. The file stores `cut`, and a digest line says `cut` after the media type. For an HTML or JSON answer cut short, `runtime_raises` names no exception unless the status decides.
+30. A failed request is not a skip: its digest line reads `logged out: request failed`, and the count line reads `probed logged out: N (...); failed: F; not probed: M (...)`, a part of zero left out. The stored reason stays `request_failed`.
+31. `read_logged_out` takes the file's path, so `DigestSource.logged_out` may name any file.

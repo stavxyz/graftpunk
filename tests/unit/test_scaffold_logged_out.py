@@ -143,13 +143,25 @@ def test_an_auth_path_login_page_names_unexpected_response_error(
     ) in stub
 
 
-def test_an_auth_path_note_without_a_location_names_no_path(
+def test_an_auth_path_note_names_where_the_chain_ended(
     tmp_path: Path, probe_site: ProbeSite
 ) -> None:
     run_dir = write_probe_run(tmp_path)
     _as_json(run_dir, "/orders")
     _probe(run_dir, probe_site)
-    _edit_entry(run_dir, "GET /orders", location=None)
+    location = {"scheme": "https", "host": "myshop.example", "path": "/welcome"}
+    _edit_entry(run_dir, "GET /orders", location=location)
+    stub = _note(run_dir, "orders")
+    assert "ends on an auth path, /sso/start, with a page" in stub and "/welcome" not in stub
+
+
+def test_an_auth_path_note_without_a_final_path_names_none(
+    tmp_path: Path, probe_site: ProbeSite
+) -> None:
+    run_dir = write_probe_run(tmp_path)
+    _as_json(run_dir, "/orders")
+    _probe(run_dir, probe_site)
+    _edit_entry(run_dir, "GET /orders", final_path="")
     assert "ends on an auth path with a page" in _note(run_dir, "orders")
 
 
@@ -341,7 +353,7 @@ def test_hostile_names_from_the_file_stay_inside_comments(
     _edit_entry(
         run_dir,
         "GET /orders",
-        location={"scheme": "https", "host": "myshop.example", "path": f"/sso/{hostile}"},
+        final_path=f"/sso/{hostile}",
     )
     module = _module(run_dir)
     compile(module, "plugin.py", "exec")
