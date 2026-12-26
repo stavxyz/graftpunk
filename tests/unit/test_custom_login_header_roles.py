@@ -21,7 +21,7 @@ from graftpunk.plugins.cli_plugin import SitePlugin
 
 UA = "Mozilla/5.0 (Macintosh) Chrome/150.0.0.0 Safari/537.36"
 # browser_session sends this once, before the login types, because Chrome
-# drops key events dispatched to a hidden page.
+# can drop key events dispatched to a hidden page.
 FOCUS = "Emulation.setFocusEmulationEnabled"
 SITE = "https://myshop.example"
 # What Chrome reports for a page load: the renderer's headers on

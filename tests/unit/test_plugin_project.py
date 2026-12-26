@@ -343,9 +343,11 @@ class TestTheView:
             '    assert source == "GP-FILL"\n'
             '    assert "GP-FILL: describe" in source\n'
             '    assert "GP-" "FILL" in source  # GP-FILL: something\n'
+            '    assert ("GP-"  # GP-FILL: something\n'
+            '            "FILL") in source\n'
         )
         found = [n for path, n in read_project(tmp_path).test_markers if path == "tests/extra.py"]
-        assert found == [4, 5, 6, 7]
+        assert found == [4, 5, 6, 7, 8]
 
     @pytest.mark.parametrize(
         "line", ["x = " + "+".join(["1"] * 20_000), r'x = "\d"'], ids=["too-deep", "bad-escape"]

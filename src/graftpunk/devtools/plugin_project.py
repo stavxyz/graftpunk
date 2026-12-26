@@ -1093,7 +1093,7 @@ def _markers_looked_for(text: str) -> set[int]:
         and isinstance(node.ops[0], ast.In | ast.NotIn)
         and isinstance(node.left, ast.Constant)
         and node.left.value == GP_FILL_MARKER
-        and GP_FILL_MARKER in (ast.get_source_segment(text, node.left) or "")
+        and (ast.get_source_segment(text, node.left) or "").strip("rRuU\"'") == GP_FILL_MARKER
     }
     lines = source_lines(text)
     return {number for number in looked_for if lines[number - 1].count(GP_FILL_MARKER) == 1}

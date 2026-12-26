@@ -1,6 +1,6 @@
-"""The request headers a recording holds that neither plugin source nor a replayed
-header profile ever sends: the HTTP client or the transport supplies them, or
-they belong to one request.
+"""The request headers a recording holds that a replayed header profile never sends:
+the HTTP client or the transport supplies them, or they belong to one request. A
+command stub leaves out only the first kind and the trace ids.
 
 Its own module, importing nothing, so the digest, the scaffold, gp observe's
 header profiles and ``GraftpunkSession`` all read one rule without the session
