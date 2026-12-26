@@ -1093,9 +1093,9 @@ one the site sets along the way, and none of the recording's `Authorization`,
 `Proxy-Authorization`, `Referer`, `Origin`, or custom headers. `~/.netrc` is not
 used. Proxies come from the environment (`HTTP_PROXY`, `HTTPS_PROXY`,
 `ALL_PROXY`, and `NO_PROXY`) or, on macOS and Windows when none is set there,
-from the system settings, as requests chooses them. When a request it would send
-was recorded without a `User-Agent`, the command refuses the run before it sends
-anything.
+from the system settings, as requests chooses them. When an endpoint it would probe
+has no recording it may send with a `User-Agent`, the command refuses the run before
+it sends anything.
 
 Requests go only to the digest's default scope: the primary host's domain and its
 subdomains, on any port. When the primary host is an IP address, the scope is
@@ -1186,8 +1186,9 @@ digest found no login in the run, everything before the first logout counts.
   with `--wrong-password-first`, is refused and changes nothing. A site that
   answers a wrong password with a 200 or a redirect looks as if it accepted it,
   unless you marked it.
-- A logout is a request whose last path segment holds a logout word, or that has a
-  query parameter whose whole name or value is one; a `DELETE` on a login path,
+- A logout is a request whose path holds a logout word in any segment, such as
+  `/logout` or `/api/logout/all`, or that has a query parameter whose whole name or
+  value is one; a `DELETE` on a login path,
   such as `DELETE /api/session`; or a GraphQL mutation whose name starts with a
   logout word, such as `LogoutUser`.
 

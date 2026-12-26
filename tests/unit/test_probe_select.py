@@ -430,6 +430,25 @@ def test_a_recording_without_a_user_agent_refuses_the_run(tmp_path: Path) -> Non
     assert isinstance(raised.value, ValueError)
 
 
+def test_a_safe_recording_without_a_user_agent_gives_way_to_one_that_has_it(
+    tmp_path: Path,
+) -> None:
+    def bare(query: str) -> dict:
+        recorded = _me("eve", query=query)
+        recorded["request"]["headers"] = []
+        return recorded
+
+    with_agent = _me("ada", query="?v=1")
+    (item,) = plan_for(*_own_run(tmp_path, with_agent, bare("?v=2"))).items
+    assert (item.url, item.recording.body) == (f"{_SITE}/api/me?v=1", _ADA)
+    # An unsafe one does not stand in, whatever headers it has.
+    unsafe = _me("ada", query="?key=color")
+    with pytest.raises(MissingUserAgentError, match="GET /api/me"):
+        plan_for(*_own_run(tmp_path / "unsafe", unsafe, bare("?v=2")))
+    with pytest.raises(MissingUserAgentError, match="GET /api/me"):
+        plan_for(*_own_run(tmp_path / "none", bare("?v=1"), bare("?v=2")))
+
+
 def test_an_unreadable_run_raises_before_any_plan(tmp_path: Path) -> None:
     run_dir = write_probe_run(tmp_path)
 

@@ -130,16 +130,13 @@ def is_logout_name(name: str) -> bool:
 
 
 def is_the_logout(path: str, query: str) -> bool:
-    """True when the URL is the logout itself, not one that mentions it: a word of the
-    path's last segment names one (``/doLogout``, ``/logout.php``), or a query
-    parameter's whole name or value does (``?logout=1``, ``?action=logout``).
+    """True when the URL is the logout itself, not one that mentions it: a word of any
+    path segment names one (``/doLogout``, ``/logout.php``, ``/api/logout/all``), or a
+    query parameter's whole name or value does (``?logout=1``, ``?action=logout``).
 
     Narrower than :func:`is_logout_url`, which skips a doubtful request: a page that
     links back to ``/logout`` would otherwise hide every later logged-in answer."""
-    for form in decoded_forms(path):
-        if _names_a_logout(bare_path(form).rstrip("/").rpartition("/")[2]):
-            return True
-    return any(
+    return any(_names_a_logout(bare_path(form)) for form in decoded_forms(path)) or any(
         _LOGOUT_RE.fullmatch(form)
         for piece in _query_pieces(query)
         for part in piece.partition("=")[::2]

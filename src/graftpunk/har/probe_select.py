@@ -308,6 +308,20 @@ def _reason(
     return _url_reason(row, entry, secrets, graphql_post=graphql_post)
 
 
+def _chosen(
+    row: Endpoint, candidates: Sequence[HAREntry], scope_root: str, secrets: Set[str]
+) -> tuple[HAREntry, NotProbedReason | None]:
+    """The first of *candidates* that passes every rule and was recorded with a
+    ``User-Agent``, else the first that passes, else the first of all and the reason it
+    is not sent."""
+    passed = (entry for entry in candidates if _reason(row, entry, scope_root, secrets) is None)
+    first = next(passed, None)
+    if first is None:
+        return candidates[0], _reason(row, candidates[0], scope_root, secrets)
+    with_agent = (entry for entry in (first, *passed) if _header(entry, "User-Agent") is not None)
+    return next(with_agent, first), None
+
+
 def _item(recording: LoggedInRecording, row: Endpoint, entry: HAREntry) -> ProbeItem:
     if _header(entry, "User-Agent") is None:
         raise MissingUserAgentError(row.key)
@@ -330,14 +344,14 @@ def select(
     and the recorded *secret_values* (``devtools.probe_secrets.secret_values``).
 
     Each row but a family row, in the order of their fixture recordings (a row with
-    none last), is sent as the first of its :func:`_candidates` that passes every
-    rule. When none does, it is skipped by the first rule that applies to the preferred
-    one. The first *limit* rows that pass are sent and the rest are ``over_limit``
-    skips.
+    none last), is sent as the first of its :func:`_candidates` that passes every rule
+    and has a ``User-Agent``. When none passes, it is skipped by the first rule that
+    applies to the preferred one. The first *limit* rows that pass are sent and the
+    rest are ``over_limit`` skips.
 
     Raises:
-        MissingUserAgentError: A row that would be sent has no recorded
-            ``User-Agent``.
+        MissingUserAgentError: No recording of a row that would be sent both
+            passes the rules and has a ``User-Agent``.
         ValueError: *limit* is negative.
     """
     if limit < 0:
@@ -357,10 +371,7 @@ def select(
             recording = _recording(row, None, baseline=False)
             skipped.append(Skip(recording=recording, reason="no_recording", host=row.host))
             continue
-        judged = ((entry, _reason(row, entry, scope_root, secrets)) for entry in candidates)
-        entry, reason = first = next(judged)
-        if reason is not None:
-            entry, reason = next((passed for passed in judged if passed[1] is None), first)
+        entry, reason = _chosen(row, candidates, scope_root, secrets)
         recording = _recording(row, entry, baseline=baseline)
         if reason is None and len(items) >= limit:
             reason = "over_limit"

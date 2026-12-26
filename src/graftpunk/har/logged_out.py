@@ -705,7 +705,7 @@ def _suggestion_line(entry: LoggedOutEntry | None) -> str:
     if entry is None:
         return f"{prefix}none chosen; see the note on each endpoint"
     if entry.probe_class == "empty_data":
-        # The condition a live session meets, or the one a dead session does.
+        # The condition a live session meets.
         state = "is not missing or null" if entry.emptied_check == "null" else "is not empty"
         action = f"check that {entry.emptied_paths[0]} {state}"
         return f"{prefix}{entry.endpoint_key}, empty_data: {action}"
