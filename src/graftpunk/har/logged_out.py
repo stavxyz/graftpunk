@@ -271,6 +271,8 @@ class LoggedOutEntry:
             raise ValueError("a redirect that was not followed is no page of any class")
         if self.error and (self.not_probed != "request_failed" or not self.error.isidentifier()):
             raise ValueError("an error is the type name of a failed request's exception")
+        if self.withheld_unnamed < 0:
+            raise ValueError("a count of withheld headers is 0 or more")
         if self.not_probed is not None and (
             self.first_status is not None
             or self.location is not None

@@ -1073,8 +1073,9 @@ A request whose URL has a query ends with the query's parameters, such as
 `GET /index.php (query: do=purge_account, uid)`, because the path alone can hide an
 action. At most five names are shown, each with its value only when that is a plain
 word, and then how many are left. In the plan and the numbered lines, a path segment,
-an operation's name, or a parameter's name or value that contains a recorded secret of
-4 characters or more is printed as `{hidden}`.
+an operation's name, or a parameter's name or value that contains a recorded password
+of 4 characters or more, or another recorded secret of 6 or more, is printed as
+`{hidden}`.
 
 The command prints a numbered line before it sends each endpoint's request. It
 then prints the path of the file it wrote and the summary described under
@@ -1168,9 +1169,9 @@ A `secret_value` skip has three causes:
   `signature`, or `session_id`, whatever its value. In a URL that is the name of a
   query or path parameter. In a GraphQL body it is the name of a variable that is
   sent or has a default, of an argument, or of any other key at any depth.
-  `sortKey`, `cache_key`, and the keys of a group or an order are not credentials, and in a GraphQL body neither is a
-  name that is exactly `key`, `code`, or `login`, as in `metafield(key: "color")` or
-  `user(login: "ada")`.
+  `sortKey`, `cache_key`, and the keys of a group or an order are not credentials,
+  and in a GraphQL body neither is a name that is exactly `key`, `code`, or `login`,
+  as in `metafield(key: "color")` or `user(login: "ada")`.
 - The URL or the GraphQL body holds a recorded secret: the value of a cookie or
   token the digest flags or of a request header with a credential's name
   (`Authorization`, `X-Api-Key`), or a password the run sent. One of 12 characters
@@ -1239,10 +1240,10 @@ endpoint it keeps:
 - `withheld_headers`, the custom headers and `X-Requested-With`, when the recording
   sent them and the probe did not, and `withheld_unnamed`, how many more there are
   whose name the digest does not print. The headers a browser adds by itself, such as
-  `If-None-Match`, `Range`, `Purpose`, and `DNT`, are not among them.
+  `If-None-Match`, `Range`, `DNT`, and `Device-Memory`, are not among them.
   `Referer` and `Origin` are withheld too and are not listed: a browser sends them
-  on nearly every request, so they would put every refusal in doubt. A site that refuses for lack of one of them reads as `rejected`
-  with no such doubt.
+  on nearly every request, so they would put every refusal in doubt. A site that
+  refuses for lack of one of them reads as `rejected` with no such doubt.
 - `recorded_status`, `recorded_media_type`, `recorded_size`, and
   `recorded_json` (whether the body parsed as JSON), which describe the baseline.
   Without one they are null, empty, 0, and false.
@@ -1271,10 +1272,11 @@ its redirects count.
 A request that cannot be made, that waits more than 10 seconds to connect or for
 the answer to begin, or whose connection breaks before the answer's headers is
 marked `request_failed` with the type of the failure, such as `ConnectionError`,
-and the run goes on, except after an answer whose headers cannot be read. The 10-second limit on a body is checked
-between reads, so the last read can overrun it by 10 seconds. Nothing limits a server
-that keeps sending a byte within each 10 seconds in its response headers or in
-the line that gives a chunk's size; Ctrl+C ends such a run.
+and the run goes on, except after an answer whose headers cannot be read. The
+10-second limit on a body is checked between reads, so the last read can overrun it
+by 10 seconds. Nothing limits a server that keeps sending a byte within each 10
+seconds in its response headers or in the line that gives a chunk's size; Ctrl+C ends
+such a run.
 
 A `logged-out.json` that graftpunk cannot read, because it was edited or written in
 another version's schema, is ignored: the run digests as one that was not probed.

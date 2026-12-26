@@ -67,10 +67,14 @@ __all__ = [
 
 _SENT_HEADERS = ("User-Agent", "Accept", "Accept-Language")
 # Custom to the digest and no doubt about a refusal: the session itself, and what the
-# browser adds for a request's state or for a setting of its user's.
+# browser adds for a request's state, for a setting of its user's, or as a hint about
+# its device and connection.
 _NOT_COUNTED_AS_WITHHELD = REQUEST_STATE_HEADERS | {
     *("authorization", "proxy-authorization"),
     *("dnt", "sec-gpc", "save-data"),
+    *("dpr", "device-memory", "downlink", "ect", "rtt", "viewport-width", "width"),
+    *("te", "service-worker", "service-worker-navigation-preload"),
+    *("x-client-data", "available-dictionary"),
 }
 _MAX_SHOWN_PARAMETERS = 5
 _PLAIN_WORD_RE = re.compile(r"[A-Za-z]+(?:[_-][A-Za-z]+)*")
@@ -400,9 +404,11 @@ def _chosen(
     return next(with_agent, first), None
 
 
-def _item(recording: LoggedInRecording, row: Endpoint, entry: HAREntry) -> ProbeItem:
+def _item(
+    recording: LoggedInRecording, row: Endpoint, entry: HAREntry, hidden: Set[str]
+) -> ProbeItem:
     if _header(entry, "User-Agent") is None:
-        raise MissingUserAgentError(row.key)
+        raise MissingUserAgentError(_shown_key(hidden, row.key))
     headers = [(name, value) for name in _SENT_HEADERS if (value := _header(entry, name))]
     graphql_post = bool(row.operation) and recording.method == "POST"
     if graphql_post:
@@ -442,6 +448,9 @@ def select(
         raise ValueError(f"limit must be 0 or more, not {limit}")
     scope_root = primary_scope_root(digest)
     secrets = _Secrets(_forms_of(secret_values | passwords), _forms_of(passwords))
+    hidden = frozenset(
+        form.casefold() for form in secrets.values if len(form) >= _MIN_HIDDEN_SECRET
+    )
     rows = sorted(
         (row for row in digest.endpoints if not row.family_members),
         key=lambda row: (row.fixture_entry_index is None, row.fixture_entry_index or 0),
@@ -463,46 +472,47 @@ def select(
         if reason is not None:
             skipped.append(Skip(recording=recording, reason=reason, host=row.host))
             continue
-        items.append(_item(recording, row, entry))
+        items.append(_item(recording, row, entry, hidden))
     return ProbePlan(
         host=digest.primary_host,
         items=tuple(items),
         skipped=tuple(skipped),
         scope_root=scope_root,
-        hidden=frozenset(form for form in secrets.values if len(form) >= _MIN_HIDDEN_SECRET),
+        hidden=hidden,
     )
 
 
-def _is_hidden(plan: ProbePlan, text: str) -> bool:
-    return any(secret in form for form in decoded_forms(text) for secret in plan.hidden)
+def _is_hidden(hidden: Set[str], text: str) -> bool:
+    """True when *text*, in any decoding and letter case, holds one of *hidden*."""
+    return any(secret in form.casefold() for form in decoded_forms(text) for secret in hidden)
 
 
-def _shown_key(plan: ProbePlan, endpoint_key: str) -> str:
+def _shown_key(hidden: Set[str], endpoint_key: str) -> str:
     """*endpoint_key* with ``{hidden}`` for each path segment, and for an operation's
     name, that holds a recorded secret."""
     method, _, rest = endpoint_key.partition(" ")
     path, _, operation = rest.partition(" (")
-    path = "/".join(_HIDDEN if _is_hidden(plan, part) else part for part in path.split("/"))
-    if _is_hidden(plan, path):  # one that holds a slash
+    path = "/".join(_HIDDEN if _is_hidden(hidden, part) else part for part in path.split("/"))
+    if _is_hidden(hidden, path):  # one that holds a slash
         path = f"/{_HIDDEN}"
     if operation:
-        operation = f" ({_HIDDEN})" if _is_hidden(plan, operation[:-1]) else f" ({operation}"
+        operation = f" ({_HIDDEN})" if _is_hidden(hidden, operation[:-1]) else f" ({operation}"
     return f"{method} {path}{operation}"
 
 
 def _label(plan: ProbePlan, recording: LoggedInRecording, host: str) -> str:
     """The endpoint key as it may be printed (:func:`_shown_key`), with *host* before
     its path when it is not the plan's."""
-    key = _shown_key(plan, recording.endpoint_key)
+    key = _shown_key(plan.hidden, recording.endpoint_key)
     return endpoint_label(key, "" if host == plan.host else host)
 
 
 def _shown_parameter(plan: ProbePlan, name: str, value: str) -> str:
-    if _is_hidden(plan, name):
+    if _is_hidden(plan.hidden, name):
         return _HIDDEN
     if not (_PLAIN_WORD_RE.fullmatch(value) and printable_name(value)):
         return name
-    return f"{name}={_HIDDEN if _is_hidden(plan, value) else value}"
+    return f"{name}={_HIDDEN if _is_hidden(plan.hidden, value) else value}"
 
 
 def _shown_query(plan: ProbePlan, url: str) -> str:
@@ -530,8 +540,9 @@ def describe_request(plan: ProbePlan, number: int, item: ProbeItem) -> str:
 def describe_plan(plan: ProbePlan) -> list[str]:
     """The lines ``--dry-run`` and the confirmation prompt print: every host
     requests go to, each request by its endpoint key and its query's parameters
-    (:func:`_shown_query`), each skip with its reason, and what sending means. No whole
-    URL, header value, or body, and no recorded secret of 4 characters or more."""
+    (:func:`_shown_query`), each skip with its reason, and what sending means. No whole URL,
+    header value, or body, and no recorded password of 4 characters or more or other secret
+    of 6 or more."""
     hosts = list(dict.fromkeys(item.host for item in plan.items)) or [plan.host]
     return [
         f"{'host' if len(hosts) == 1 else 'hosts'}: {', '.join(hosts)}",

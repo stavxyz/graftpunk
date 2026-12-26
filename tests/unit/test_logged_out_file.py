@@ -156,6 +156,11 @@ def test_an_error_is_a_failed_requests_type_name(reason, error) -> None:
         replace(_SKIP, not_probed=reason, error=error)
 
 
+def test_a_count_of_withheld_headers_is_never_negative() -> None:
+    with pytest.raises(ValueError, match="withheld"):
+        replace(_SKIP, withheld_unnamed=-1)
+
+
 @pytest.mark.parametrize("error", [OSError(28, "No space left on device"), KeyboardInterrupt()])
 @pytest.mark.parametrize("step", ["fchmod", "replace"])
 def test_a_write_that_does_not_finish_leaves_the_earlier_file(

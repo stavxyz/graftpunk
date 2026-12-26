@@ -1616,7 +1616,7 @@ def test_a_long_header_value_is_read_in_linear_time(tmp_path: Path) -> None:
         ("sesame", "/x?opensesame=price&sort=price", "GET /x (query: {hidden}, sort=price)"),
         ("sesame", "/find/opensesame/all", "GET /find/{hidden}/all"),
         ("sesame", "/find/opens%65same", "GET /find/{hidden}"),
-        ("sesame", "/x?ref=Sesame", "GET /x (query: ref=Sesame)"),
+        ("sesame", "/x?ref=Sesame", "GET /x (query: ref={hidden})"),
         ("open", "/x?ref=reopen", "GET /x (query: ref={hidden})"),
         # Three letters are in ordinary words by chance.
         ("ope", "/x?ref=reopen", "GET /x (query: ref=reopen)"),
@@ -1642,8 +1642,17 @@ def test_a_skipped_line_hides_a_recorded_secret_too(tmp_path: Path) -> None:
     recorded = _own_run(tmp_path, *login, _get(f"{_SITE}/find/sesame"), *posts)
     lines = describe_plan(plan_for(*recorded))
     assert "  GET /find/{hidden}: secret_value" in lines
-    assert "  POST /graphql ({hidden}): not_a_query" in lines
-    assert "  POST /graphql (OpenSesame): not_a_query" in lines
+    # A capital changes nothing for a reader of the screen.
+    assert "opensesame" not in "\n".join(lines).casefold()
+    assert lines.count("  POST /graphql ({hidden}): not_a_query") == 2
+
+
+def test_the_missing_user_agent_error_hides_a_recorded_secret(tmp_path: Path) -> None:
+    bare = _get(f"{_SITE}/open-Sesame")
+    bare["request"]["headers"] = []
+    with pytest.raises(MissingUserAgentError, match=r"GET /\{hidden\}: ") as raised:
+        plan_for(*_own_run(tmp_path, *_password_post("sesame", "json"), bare))
+    assert "sesame" not in str(raised.value).casefold()
 
 
 def test_a_secret_across_segments_hides_the_path(run: Run) -> None:
@@ -1714,6 +1723,9 @@ def test_the_withheld_headers_are_sorted_with_the_custom_ones(tmp_path: Path) ->
     [
         *("If-None-Match", "if-modified-since", "If-Match", "If-Unmodified-Since", "If-Range"),
         *("Range", "Purpose", "Sec-Purpose", "DNT", "Sec-GPC", "Save-Data"),
+        *("DPR", "Device-Memory", "Downlink", "ECT", "RTT", "Viewport-Width", "Width"),
+        *("TE", "Service-Worker", "Service-Worker-Navigation-Preload"),
+        *("X-Client-Data", "Available-Dictionary"),
     ],
 )
 def test_a_header_the_browser_adds_by_itself_is_not_withheld(tmp_path: Path, name: str) -> None:
