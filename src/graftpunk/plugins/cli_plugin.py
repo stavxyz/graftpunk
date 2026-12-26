@@ -55,7 +55,12 @@ if TYPE_CHECKING:
     from graftpunk.plugins.output_config import OutputConfig
     from graftpunk.tokens import TokenConfig
 
-from graftpunk.cache import cache_session, get_session_metadata, load_session_for_api
+from graftpunk.cache import (
+    cache_session,
+    get_session_metadata,
+    hold_for_login,
+    load_session_for_api,
+)
 from graftpunk.cookies import BrowserCookieSession
 from graftpunk.exceptions import PluginError
 from graftpunk.har.naming import registered_name, to_cli_name
@@ -1461,7 +1466,8 @@ class SitePlugin:
             await session.transfer_nodriver_cookies_to_session()
             # No explicit name/identifier: the operating session scope, set by
             # the login command around the login callable, IS this path's input.
-            cache_login_session(self, session)
+            with hold_for_login():
+                cache_login_session(self, session)
         finally:
             # Before the quit: the save stops the capture and fetches late
             # bodies, which needs Chrome alive. In the finally so a login that
@@ -1544,7 +1550,8 @@ class SitePlugin:
             # Success path: transfer cookies and cache
             session.transfer_driver_cookies_to_session()
             # Scope fallback by contract -- see browser_session() above.
-            cache_login_session(self, session)
+            with hold_for_login():
+                cache_login_session(self, session)
         finally:
             try:
                 session.quit()
