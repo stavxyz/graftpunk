@@ -1262,7 +1262,7 @@ After a probe, the digest adds one line to each endpoint's block. Some examples:
 - logged out: 302 to elsewhere.example, application/json, redirect_offsite
 - logged out: 200 application/json, empty_data (data.viewer, data.orders)
 - logged out: 200 text/html, cut, other
-- logged out: request failed
+- logged out: request failed (ProxyError)
 - logged out: not probed (method)
 ```
 

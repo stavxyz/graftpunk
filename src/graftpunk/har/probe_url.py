@@ -6,8 +6,9 @@ request ended the session (:func:`is_the_logout`).
 Each judges the path and the query as recorded and in every form up to three rounds
 of percent-decoding give (:func:`decoded_forms`), since the server, a proxy before
 it, or the page a parameter names may decode more than once. A doubtful URL is
-skipped. Pure, and imported by :mod:`graftpunk.har.probe_select` alone (logged-out
-probe spec, 2026-11-27).
+skipped. Pure. :mod:`graftpunk.har.probe_select` judges what to send by it, and
+:mod:`graftpunk.observe.probe` which redirects to follow (logged-out probe spec,
+2026-11-27).
 """
 
 from __future__ import annotations

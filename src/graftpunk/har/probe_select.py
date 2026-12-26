@@ -27,7 +27,7 @@ from graftpunk.har.digest import (
 )
 from graftpunk.har.graphql import UNPARSED, GraphQLOperation, document_definitions
 from graftpunk.har.logged_out import LoggedInRecording, NotProbedReason
-from graftpunk.har.naming import normalize_media_type
+from graftpunk.har.naming import declared_media_type
 from graftpunk.har.parser import HAREntry
 from graftpunk.har.paths import (
     authority_problem,
@@ -229,7 +229,7 @@ def _recording(row: Endpoint, entry: HAREntry | None, *, baseline: bool) -> Logg
         method=entry.request.method.upper(),
         graphql=bool(row.operation),
         status=entry.response.status,
-        media_type=normalize_media_type(entry.response.content_type or ""),
+        media_type=declared_media_type(entry.response.content_type or ""),
         body=body,
         body_size=size if size > 0 else len((body or "").encode("utf-8")),
     )

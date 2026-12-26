@@ -198,6 +198,10 @@ def test_every_probed_endpoint_rejected_warns_of_bot_defence() -> None:
         (_e(not_probed="secret_value"), "logged out: not probed (secret_value)"),
         (_e(not_probed="request_failed"), "logged out: request failed"),
         (
+            _e(not_probed="request_failed", error="SSLError"),
+            "logged out: request failed (SSLError)",
+        ),
+        (
             _e("other", first_status=200, final_status=200, media_type="text/html", cut=True),
             "logged out: 200 text/html, cut, other",
         ),

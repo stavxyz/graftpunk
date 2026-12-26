@@ -138,9 +138,9 @@ class LoggedInRecording:
     *entry_index* identifies the endpoint (its row's fixture recording), and need
     not be the baseline's own. *status* is the baseline's, a 2xx, and None when the
     run holds no logged-in answer: the rest is then empty and no class that compares
-    with it is given. *media_type* is normalised as
-    ``har.naming.normalize_media_type`` spells it, and *body* is the recorded
-    response text, None when the recording has none."""
+    with it is given. *media_type* is as
+    ``har.naming.declared_media_type`` spells it, empty when the answer named none, and
+    *body* is the recorded response text, None when the recording has none."""
 
     endpoint_key: str
     entry_index: int | None
@@ -155,12 +155,14 @@ class LoggedInRecording:
 @dataclass(frozen=True)
 class ProbeResponse:
     """One logged-out answer. *first_location* is absolute or empty, and
-    *media_type* is normalised (``normalize_media_type``). *offsite_host* is set
+    *media_type* is as ``har.naming.declared_media_type`` spells it, empty when the
+    answer named none. *offsite_host* is set
     when the chain's next hop was refused and not requested: it is off scope, a
     host the two URL parsers read differently, or a URL carrying userinfo (in
     which case it names the in-scope host). *cut* is True when the probe stopped
     reading the body before its end, at its size cap or its deadline, so *text*
-    and *body_length* are what arrived."""
+    and *body_length* are what arrived, and when it could not read or decode the
+    body, which is then empty."""
 
     first_status: int
     first_location: str
@@ -178,9 +180,11 @@ class ProbeResponse:
 
 @dataclass(frozen=True)
 class NotProbed:
-    """An endpoint the probe did not send, and why."""
+    """An endpoint the probe did not send, or whose request failed, and why. *error* is
+    a failed request's exception type by name, never its text, which quotes the URL."""
 
     reason: NotProbedReason
+    error: str = ""
 
 
 ProbeOutcome = ProbeResponse | NotProbed
@@ -192,7 +196,8 @@ class LoggedOutEntry:
     of what the response headers said it keeps the media type and the first
     redirect's scheme, host, and templated path. *recorded_json* is True when the
     baseline's body parsed as JSON. *final_path* is the path of the URL that answered
-    last, templated the same way, and *cut* is :class:`ProbeResponse`'s. Construction
+    last, templated the same way, *cut* is :class:`ProbeResponse`'s, and *error* is
+    :class:`NotProbed`'s. Construction
     raises ``ValueError`` when the record's rules fail, so a hand-edited file that
     breaks one is refused by whoever reads it."""
 
@@ -207,6 +212,7 @@ class LoggedOutEntry:
     probe_class: ProbeClass | None = None
     login_signal: LoginSignal | None = None
     not_probed: NotProbedReason | None = None
+    error: str = ""
     first_status: int | None = None
     location: Location | None = None
     final_status: int | None = None
@@ -232,6 +238,8 @@ class LoggedOutEntry:
             raise ValueError("a login signal belongs only to a login_page entry")
         if self.probe_class == "login_page" and self.login_signal is None:
             raise ValueError("a login_page entry needs a login signal")
+        if self.error and (self.not_probed != "request_failed" or not self.error.isidentifier()):
+            raise ValueError("an error is the type name of a failed request's exception")
         if self.not_probed is not None and (
             self.first_status is not None
             or self.location is not None
@@ -426,6 +434,7 @@ def classify(response: ProbeOutcome, recorded: LoggedInRecording) -> LoggedOutEn
             recorded.media_type,
             recorded_json,
             not_probed=response.reason,
+            error=response.error,
         )
     probe_class, login_signal, emptied = _classify_response(response, recorded)
     # Stored paths are dot-joined, so a key holding a dot cannot be named.
@@ -667,7 +676,7 @@ def _class_label(entry: LoggedOutEntry) -> str:
 def describe(entry: LoggedOutEntry) -> str:
     """The one display line for *entry*."""
     if entry.not_probed == "request_failed":
-        return "logged out: request failed"
+        return "logged out: request failed" + (f" ({entry.error})" if entry.error else "")
     if entry.not_probed is not None:
         return f"logged out: not probed ({entry.not_probed})"
     answer = str(entry.first_status)
@@ -763,6 +772,7 @@ def _entry_json(entry: LoggedOutEntry) -> dict[str, Any]:
         "class": entry.probe_class,
         "login_signal": entry.login_signal,
         "not_probed": entry.not_probed,
+        "error": entry.error,
         "first_status": entry.first_status,
         "location": (
             None
@@ -855,6 +865,7 @@ def _parse_entry(value: object) -> LoggedOutEntry:
         probe_class=_maybe_member(value["class"], PROBE_CLASSES),
         login_signal=_maybe_member(value["login_signal"], get_args(LoginSignal)),
         not_probed=_maybe_member(value["not_probed"], NOT_PROBED_REASONS),
+        error=_text(value["error"]),
         first_status=_maybe_number(value["first_status"]),
         location=_parse_location(value["location"]),
         final_status=_maybe_number(value["final_status"]),

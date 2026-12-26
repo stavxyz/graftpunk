@@ -857,6 +857,14 @@ def _me_baseline(tmp_path: Path, *recorded: dict) -> tuple[int | None, str | Non
     return item.recording.status, item.recording.body
 
 
+def test_a_baseline_with_no_content_type_has_an_empty_media_type(tmp_path: Path) -> None:
+    recorded = _me("ada")
+    recorded["response"]["headers"] = []
+    recorded["response"]["content"]["mimeType"] = ""
+    (item,) = plan_for(*_own_run(tmp_path, recorded)).items
+    assert (item.recording.status, item.recording.media_type) == (200, "")
+
+
 _ANON = '{"user": null}'
 _ADA = '{"user": "ada"}'
 _LOGOUT_PATHS = ("/logout", "/logout.php", "/%6Cogout", "/account/sign-out;v=2")

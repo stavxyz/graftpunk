@@ -58,6 +58,17 @@ Routes for single-request tests (GET, and POST where a method is kept or changed
     GET  /events           200 event stream, an event each 50 ms for up to 5 seconds
     GET  /stall            200 event stream, one event and then nothing for up to 5 seconds
     GET  /big-offsite      302 to https://elsewhere.example/landing, a 3 MiB body
+    GET  /bad-charset      200 HTML whose charset parameter the email parser fails on
+    GET  /no-type          200 ``ok``, with no Content-Type
+    GET  /limited-corrupt, /limited-short
+                           429 whose body cannot be read: broken gzip, and one that
+                           ends before its Content-Length
+    GET  /busy-corrupt     503, ``Retry-After: 5``, broken gzip
+    GET  /short            200 text that ends before its Content-Length
+    /to-action             302 to /newsletter/unsubscribe?u=1
+    /to-action-later       302 to /to-action
+    /to-logout             302 to /logout
+    /to-plain-http         302 to http://myshop.example/echo
 """
 
 from __future__ import annotations
@@ -197,6 +208,17 @@ _GET_ROUTES: dict[str, tuple[int, bytes, str, dict[str, str]]] = {
         {"Content-Encoding": "br", "Location": "/login"},
     ),
     "/gzip-big": _encoded(gzip.compress(b"x" * BIG_BODY_BYTES), "gzip"),
+    "/bad-charset": (200, b"<html>ok</html>", "text/html; charset*=x''%ff; charset*0*=q", {}),
+    "/no-type": (200, b"ok", "", {}),
+    "/limited-corrupt": (429, b"slow down", "text/plain", {"Content-Encoding": "gzip"}),
+    "/limited-short": (429, b"slow", "text/plain", {}),
+    "/busy-corrupt": (
+        503,
+        b"busy",
+        "text/plain",
+        {"Content-Encoding": "gzip", "Retry-After": "5"},
+    ),
+    "/short": (200, b"half", "text/plain", {}),
     "/at-the-cap": (200, b"x" * CAP_BODY_BYTES, "text/plain", {}),
     "/busy": (503, b'{"error": "busy"}', _JSON, {"Retry-After": "5"}),
     "/down": (503, b'{"error": "down"}', _JSON, {}),
@@ -207,6 +229,9 @@ _GET_ROUTES: dict[str, tuple[int, bytes, str, dict[str, str]]] = {
         {"Location": "https://elsewhere.example/landing"},
     ),
 }
+
+# Answers that promise more bytes than they send, and then close.
+_SHORT = frozenset({"/short", "/limited-short"})
 
 # Answered the same way to a GET and a POST.
 _REDIRECTS: dict[str, tuple[int, str]] = {
@@ -224,6 +249,10 @@ _REDIRECTS: dict[str, tuple[int, str]] = {
     "/port-zero-offsite": (302, "https://elsewhere.example:0/x"),
     # send_header writes latin-1, so this puts the UTF-8 bytes on the wire.
     "/unicode-host": (302, "https://b\u00fccher.myshop.example/x".encode().decode("latin-1")),
+    "/to-action": (302, "/newsletter/unsubscribe?u=1"),
+    "/to-action-later": (302, "/to-action"),
+    "/to-logout": (302, "/logout"),
+    "/to-plain-http": (302, "http://myshop.example/echo"),
     "/mailto": (302, "mailto:help@myshop.example"),
     "/userinfo-redirect": (302, "https://user:pw@myshop.example/x"),
     **{f"/hop{n}": (302, f"/hop{n + 1}") for n in range(1, 6)},
@@ -243,8 +272,10 @@ def _handler(received: list[Received]) -> type[BaseHTTPRequestHandler]:
 
         def _send(self, status: int, body: bytes, content_type: str, **headers: str) -> None:
             self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
+            if content_type:
+                self.send_header("Content-Type", content_type)
+            missing = 100 if self.path in _SHORT else 0
+            self.send_header("Content-Length", str(len(body) + missing))
             for name, value in headers.items():
                 self.send_header(name, value)
             self.end_headers()

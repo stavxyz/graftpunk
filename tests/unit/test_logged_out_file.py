@@ -111,6 +111,7 @@ def test_every_entry_key_is_always_present(tmp_path: Path) -> None:
         "class",
         "login_signal",
         "not_probed",
+        "error",
         "first_status",
         "location",
         "final_status",
@@ -124,6 +125,40 @@ def test_every_entry_key_is_always_present(tmp_path: Path) -> None:
         "emptied_lists",
         "emptied_count",
     }
+
+
+def test_a_failed_requests_error_round_trips(tmp_path: Path) -> None:
+    failed = replace(_SKIP, not_probed="request_failed", error="SSLError")
+    write_logged_out(tmp_path, (failed,), run_facts(()))
+    read = read_logged_out(tmp_path / LOGGED_OUT_FILE)
+    assert isinstance(read, LoggedOut)
+    assert read.entries == (failed,)
+
+
+@pytest.mark.parametrize(
+    ("reason", "error"), [("logout_url", "SSLError"), ("request_failed", "could not reach x")]
+)
+def test_an_error_is_a_failed_requests_type_name(reason, error) -> None:
+    with pytest.raises(ValueError, match="error"):
+        replace(_SKIP, not_probed=reason, error=error)
+
+
+@pytest.mark.parametrize("error", [OSError(28, "No space left on device"), KeyboardInterrupt()])
+@pytest.mark.parametrize("step", ["fchmod", "replace"])
+def test_a_write_that_does_not_finish_leaves_the_earlier_file(
+    tmp_path: Path, monkeypatch, error, step
+) -> None:
+    path = write_logged_out(tmp_path, (_ENTRY,), run_facts((_RESP,)))
+    before = path.read_bytes()
+
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise error
+
+    monkeypatch.setattr(f"graftpunk.observe.storage.os.{step}", fail)
+    with pytest.raises(type(error)):
+        write_logged_out(tmp_path, (_SKIP,), run_facts(()))
+    assert path.read_bytes() == before
+    assert list(tmp_path.glob("*logged-out*")) == [path]
 
 
 def test_the_file_is_private(tmp_path: Path) -> None:

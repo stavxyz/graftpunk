@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 import requests
+import structlog
 import urllib3
 from requests.adapters import HTTPAdapter
 
@@ -31,6 +32,7 @@ from graftpunk.har.logged_out import (
     ProbeOutcome,
     ProbeResponse,
     classify,
+    describe,
     runtime_catches,
     runtime_raises,
 )
@@ -329,7 +331,7 @@ def test_a_backslash_before_the_at_sign_is_judged_by_where_it_would_go(
 
 def test_a_location_no_url_can_be_read_from_fails_that_request_only(tmp_path, probe_site) -> None:
     _, outcomes = _send_paths(tmp_path, probe_site, "/bad-ipv6", "/echo")
-    assert outcomes[0] == NotProbed("request_failed")
+    assert outcomes[0] == NotProbed("request_failed", "ValueError")
     assert isinstance(outcomes[1], ProbeResponse) and outcomes[1].final_status == 200
     assert [r.path for r in probe_site.received] == ["/bad-ipv6", "/echo"]
 
@@ -485,9 +487,9 @@ def test_the_last_hop_ends_the_chain_without_reading_its_location(tmp_path, prob
 _NEXT = "/echo"
 
 
-def _failed_and_went_on(outcomes: list[ProbeOutcome]) -> bool:
+def _failed_and_went_on(outcomes: list[ProbeOutcome], error: str) -> bool:
     return (
-        outcomes[0] == NotProbed("request_failed")
+        outcomes[0] == NotProbed("request_failed", error)
         and isinstance(outcomes[1], ProbeResponse)
         and outcomes[1].final_status == 200
     )
@@ -505,13 +507,13 @@ def test_a_redirect_to_a_host_no_lookup_accepts_fails_that_request_only(
         return session
 
     _, outcomes = _send_paths(tmp_path, probe_site, path, _NEXT, session_factory=session)
-    assert _failed_and_went_on(outcomes)
+    assert _failed_and_went_on(outcomes, "LocationParseError")
 
 
 def test_a_header_that_cannot_be_encoded_fails_that_request_only(tmp_path, probe_site) -> None:
     headers = (("User-Agent", "Mozilla/5.0 \u2013 probe"),)
     _, outcomes = _send_paths(tmp_path, probe_site, "/echo", "/echo", headers=headers)
-    assert outcomes == [NotProbed("request_failed")] * 2
+    assert outcomes == [NotProbed("request_failed", "UnicodeEncodeError")] * 2
 
 
 @pytest.mark.parametrize(
@@ -536,7 +538,7 @@ def test_an_error_from_the_transport_fails_that_request_only(tmp_path, probe_sit
         return session
 
     _, outcomes = _send_paths(tmp_path, probe_site, "/fails", _NEXT, session_factory=session)
-    assert _failed_and_went_on(outcomes)
+    assert _failed_and_went_on(outcomes, type(error).__name__)
 
 
 def test_the_refusing_adapters_error_is_not_swallowed(tmp_path, probe_site) -> None:
@@ -549,7 +551,7 @@ def test_a_redirect_to_an_unusable_port_of_the_site_is_a_failed_request(
     tmp_path, probe_site, path
 ) -> None:
     _, outcomes = _send_paths(tmp_path, probe_site, path, _NEXT)
-    assert _failed_and_went_on(outcomes)
+    assert _failed_and_went_on(outcomes, "ValueError")
     assert [r.path for r in probe_site.received] == [path, _NEXT]
 
 
@@ -690,12 +692,87 @@ def test_the_status_and_redirects_of_an_unreadable_body_still_count(tmp_path, pr
     assert classify(moved, plan.items[1].recording).probe_class == "login_page"
 
 
-@pytest.mark.parametrize("path", ["/not-gzip", "/corrupt-gzip"])
-def test_a_body_that_is_not_what_its_encoding_says_is_a_failed_request(
-    tmp_path, probe_site, path
-) -> None:
+@pytest.mark.parametrize("path", ["/not-gzip", "/corrupt-gzip", "/short"])
+def test_a_body_that_cannot_be_read_is_an_empty_cut_body(tmp_path, probe_site, path) -> None:
     _, outcomes = _send_paths(tmp_path, probe_site, path, _NEXT)
-    assert _failed_and_went_on(outcomes)
+    assert isinstance(outcomes[0], ProbeResponse) and isinstance(outcomes[1], ProbeResponse)
+    broken = outcomes[0]
+    assert (broken.final_status, broken.media_type) == (200, "text/plain")
+    assert (broken.text, broken.body_length, broken.cut) == ("", 0, True)
+    assert outcomes[1].final_status == 200
+
+
+@pytest.mark.parametrize("path", ["/limited-corrupt", "/limited-short", "/busy-corrupt"])
+def test_a_rate_limit_whose_body_cannot_be_read_stops_the_run(tmp_path, probe_site, path) -> None:
+    plan, outcomes = _send_paths(tmp_path, probe_site, path, _NEXT)
+    assert classify(outcomes[0], plan.items[0].recording).probe_class == "rate_limited"
+    assert outcomes[1] == NotProbed("rate_limited")
+    assert [r.path for r in probe_site.received] == [path]
+
+
+def test_a_content_type_the_parser_fails_on_reads_as_utf8(tmp_path, probe_site) -> None:
+    _, outcomes = _send_paths(tmp_path, probe_site, "/bad-charset", _NEXT)
+    assert isinstance(outcomes[0], ProbeResponse) and isinstance(outcomes[1], ProbeResponse)
+    assert (outcomes[0].media_type, outcomes[0].text) == ("text/html", "<html>ok</html>")
+
+
+def test_an_answer_with_no_content_type_has_an_empty_media_type(tmp_path, probe_site) -> None:
+    plan, (outcome,) = _send_paths(tmp_path, probe_site, "/no-type")
+    assert isinstance(outcome, ProbeResponse) and outcome.media_type == ""
+    assert describe(classify(outcome, plan.items[0].recording)) == "logged out: 200, other"
+
+
+@pytest.mark.parametrize(
+    ("path", "requested"),
+    [
+        ("/to-action", ["/to-action"]),
+        ("/to-action-later", ["/to-action-later", "/to-action"]),
+        ("/to-plain-http", ["/to-plain-http"]),
+    ],
+)
+def test_a_redirect_to_an_action_or_to_plain_http_is_not_followed(
+    tmp_path, probe_site, path, requested
+) -> None:
+    _, (outcome,) = _send_paths(tmp_path, probe_site, path)
+    assert [r.path for r in probe_site.received] == requested
+    assert isinstance(outcome, ProbeResponse)
+    assert (outcome.first_status, outcome.final_status, outcome.offsite_host) == (302, 302, "")
+    assert outcome.first_location
+
+
+def test_a_redirect_to_a_login_or_a_logout_is_followed(tmp_path, probe_site) -> None:
+    _send_paths(tmp_path, probe_site, "/account", "/to-logout")
+    assert [r.path for r in probe_site.received] == ["/account", "/login", "/to-logout", "/logout"]
+
+
+def test_nothing_a_factory_session_carries_is_sent(tmp_path, probe_site) -> None:
+    called: list[str] = []
+
+    def session() -> requests.Session:
+        session = probe_site.session()
+        session.headers["X-Api-Key"] = "factory-key"
+        session.cookies.set("sid", "factory-cookie", domain="myshop.example", path="/")
+        session.auth = ("factory-user", "factory-password")
+        session.params = {"token": "factory-token"}
+        session.cert = "/nowhere/factory.pem"
+        session.hooks["response"].append(lambda response, **_: called.append(response.url))
+        return session
+
+    _, (outcome,) = _send_paths(tmp_path, probe_site, "/echo", session_factory=session)
+    assert isinstance(outcome, ProbeResponse) and outcome.final_status == 200
+    (received,) = probe_site.received
+    assert received.path == "/echo"
+    assert not {"cookie", "authorization", "x-api-key"} & _header_names(received)
+    assert called == []
+
+
+def test_a_failed_request_is_logged_by_its_error_type_alone(tmp_path, probe_site) -> None:
+    with structlog.testing.capture_logs() as logs:
+        _, (outcome,) = _send_paths(tmp_path, probe_site, "/api/hangup?uid=private-7")
+    assert outcome == NotProbed("request_failed", "ConnectionError")
+    (line,) = [log for log in logs if log["event"] == "probe_request_failed"]
+    assert (line["log_level"], line["error"]) == ("info", "ConnectionError")
+    assert "private-7" not in str(line)
 
 
 @pytest.mark.parametrize("path", ["/gzip", "/x-gzip", "/deflate", "/raw-deflate", "/identity"])

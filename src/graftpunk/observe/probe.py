@@ -3,8 +3,8 @@ touches the network.
 
 :func:`send` replays a :class:`~graftpunk.har.probe_select.ProbePlan` one request
 at a time with a session that carries no cookie, credential, or environment
-default, follows redirects by hand only while they stay in the plan's scope,
-and stops sending once the site says it is rate limiting. :func:`finish` turns
+default, follows redirects by hand only while they stay in the plan's scope and
+name no action, and stops sending once the site says it is rate limiting. :func:`finish` turns
 the plan and its outcomes into the run's entries and file-level facts
 (logged-out probe spec, 2026-11-27).
 """
@@ -25,6 +25,8 @@ from typing import Any, Final
 from urllib.parse import urljoin, urlsplit
 
 import requests
+from requests.cookies import RequestsCookieJar
+from requests.hooks import default_hooks
 from urllib3.exceptions import HTTPError, ReadTimeoutError
 
 from graftpunk.har.logged_out import (
@@ -39,7 +41,7 @@ from graftpunk.har.logged_out import (
     run_facts,
     to_json,
 )
-from graftpunk.har.naming import normalize_media_type
+from graftpunk.har.naming import declared_media_type
 from graftpunk.har.paths import (
     authority_problem,
     host_in_scope,
@@ -49,7 +51,11 @@ from graftpunk.har.paths import (
     sent_host,
 )
 from graftpunk.har.probe_select import ProbeItem, ProbePlan
-from graftpunk.observe.storage import write_private_file
+from graftpunk.har.probe_url import names_an_action
+from graftpunk.logging import get_logger
+from graftpunk.observe.storage import replacing
+
+LOG = get_logger(__name__)
 
 __all__ = [
     "ACCEPT_ENCODING",
@@ -83,21 +89,17 @@ _WINDOWS: dict[str, tuple[int, ...]] = {
 }
 # What one request can fail with. requests lets some urllib3 errors through (a
 # redirect to a host whose label is empty or too long) and the ValueError of a
-# header that latin-1 cannot hold; its own RequestException is an OSError. zlib.error
-# is a body that is not what its Content-Encoding says.
-_REQUEST_ERRORS = (
-    requests.RequestException,
-    HTTPError,
-    ValueError,
-    OSError,
-    zlib.error,
-)
+# header that latin-1 cannot hold; its own RequestException is an OSError.
+_REQUEST_ERRORS = (requests.RequestException, HTTPError, ValueError, OSError)
+# What reading a body can fail with too: one that is not what its Content-Encoding says.
+_BODY_ERRORS = (*_REQUEST_ERRORS, zlib.error)
 
 
 def default_session() -> requests.Session:
     """A ``requests.Session`` that trusts no environment setting, sends no
     default header, and keeps no cookie. :func:`send` applies the same to a
-    session from its factory."""
+    session from its factory, and drops whatever else that one carries (its cookies,
+    ``auth``, ``params``, ``cert`` and ``hooks``)."""
     return _harden(requests.Session())
 
 
@@ -106,7 +108,12 @@ def _harden(session: requests.Session) -> requests.Session:
     # behind the probe's back; proxies are handed over per request instead.
     session.trust_env = False
     session.headers.clear()
-    session.cookies.set_policy(http.cookiejar.DefaultCookiePolicy(allowed_domains=[]))
+    # A new jar, so the factory's own cookies are neither sent nor cleared for others.
+    session.cookies = RequestsCookieJar(http.cookiejar.DefaultCookiePolicy(allowed_domains=[]))
+    session.auth = None
+    session.params = {}
+    session.cert = None
+    session.hooks = default_hooks()
     # Even with allow_redirects=False, Session.send runs one resolve_redirects
     # step on a 3xx: it buffers the whole body with no cap and parses Location
     # itself. With no redirect target it does neither, so _fetch is the only
@@ -120,16 +127,21 @@ def _verify() -> str | bool:
 
 
 def _charset(content_type: str) -> str:
-    """The text encoding *content_type* names, or UTF-8 when it names none, an
-    unknown one, or a bytes-to-bytes codec such as ``base64``."""
+    """The text encoding *content_type* names, or UTF-8 when it names none, one that
+    cannot be read, an unknown one, or a bytes-to-bytes codec such as ``base64``."""
     message = Message()
     message["Content-Type"] = content_type
-    charset = message.get_content_charset()
+    try:
+        charset = message.get_content_charset()
+    except Exception:
+        # The email parser fails on some malformed parameters with errors of many
+        # types (a TypeError for a charset that is both encoded and continued).
+        return "utf-8"
     if not charset:
         return "utf-8"
     try:
         info = codecs.lookup(charset)
-    except LookupError:
+    except (LookupError, ValueError):
         return "utf-8"
     return charset if getattr(info, "_is_text_encoding", False) else "utf-8"
 
@@ -287,6 +299,15 @@ def _sendable(target: str, plan: ProbePlan) -> tuple[str, str, NotProbedReason |
     return prepared, "", None
 
 
+def _is_followed(url: str, target: str) -> bool:
+    """Whether a redirect from *url* to *target*, both as sent, is requested: not one
+    that names an action, which ``select`` would have skipped as a recorded URL, nor one
+    that leaves https for http."""
+    here, there = urlsplit(url), urlsplit(target)
+    downgrade = here.scheme == "https" and there.scheme == "http"
+    return not downgrade and not names_an_action(there.path, there.query)
+
+
 def _fetch(
     session: requests.Session,
     plan: ProbePlan,
@@ -297,13 +318,14 @@ def _fetch(
     first: bool,
     body_seconds: float,
 ) -> ProbeOutcome:
-    """One item: the request and its in-scope redirects, the capped body, and
-    the header names and proxy use of every hop. Every request but the run's
-    *first* waits *delay* seconds, redirect hops included.
+    """One item: the request and the redirects of it that are followed, the capped
+    body, and the header names and proxy use of every hop. Every request but the
+    run's *first* waits *delay* seconds, redirect hops included. A body that cannot
+    be read is empty and cut: the status alone can end the run.
 
     Raises:
-        ValueError, OSError, HTTPError, zlib.error: The request, or a
-            redirect of it, could not be made or read (``_REQUEST_ERRORS``).
+        ValueError, OSError, HTTPError: The request, or a redirect of it, was
+            not answered with a status and headers (``_REQUEST_ERRORS``).
     """
     url, _, refused = _sendable(item.url, plan)
     if refused is not None:
@@ -350,6 +372,8 @@ def _fetch(
         if refused is not None:
             offsite_host = refused_host
             break
+        if not _is_followed(url, target):
+            break
         response.close()
         if status == 303 or (status in (301, 302) and method == "POST"):
             method, body = "GET", None
@@ -357,6 +381,8 @@ def _fetch(
         url = target
     try:
         raw, cut = _read_capped(response, body_seconds)
+    except _BODY_ERRORS:
+        raw, cut = b"", True
     finally:
         response.close()
     content_type = response.headers.get("Content-Type", "")
@@ -366,7 +392,7 @@ def _fetch(
         first_location=first_location,
         final_status=status,
         final_url=url,
-        media_type=normalize_media_type(content_type),
+        media_type=declared_media_type(content_type),
         text=_decode(raw, content_type),
         body_length=len(raw),
         offsite_host=offsite_host,
@@ -394,8 +420,9 @@ def send(
 ) -> list[ProbeOutcome]:
     """Send *plan*'s items in order, one at a time, *delay* seconds apart.
 
-    Returns one outcome per item, in order. A request that fails is
-    ``NotProbed("request_failed")`` and the run goes on; after a 429, or a 503
+    Returns one outcome per item, in order. A request that fails before it is
+    answered is ``NotProbed("request_failed")`` with its error's type, and the run
+    goes on; after a 429, or a 503
     with ``Retry-After``, every later item is ``NotProbed("rate_limited")``
     and is not sent. A body still arriving after *body_seconds* is cut there
     (``ProbeResponse.cut``); a server that drips its response headers is not
@@ -422,8 +449,10 @@ def send(
                     first=not outcomes,
                     body_seconds=body_seconds,
                 )
-            except _REQUEST_ERRORS:
-                outcome = NotProbed("request_failed")
+            except _REQUEST_ERRORS as exc:
+                error = type(exc).__name__
+                LOG.info("probe_request_failed", endpoint=item.recording.endpoint_key, error=error)
+                outcome = NotProbed("request_failed", error)
             outcomes.append(outcome)
             stopped = _rate_limited(outcome)
     finally:
@@ -450,8 +479,11 @@ def write_logged_out(
     *,
     now: datetime | None = None,
 ) -> Path:
-    """Write the run's ``logged-out.json`` (0600) and return its path."""
+    """Write the run's ``logged-out.json`` (0600) and return its path. A write that
+    fails or is interrupted leaves an earlier file as it was."""
     path = run_dir / LOGGED_OUT_FILE
     document = to_json(entries, facts, probed_at=now or datetime.now(UTC))
-    write_private_file(path, json.dumps(document, indent=2, sort_keys=True) + "\n")
+    text = json.dumps(document, indent=2, sort_keys=True) + "\n"
+    with replacing(path) as handle:
+        handle.write(text.encode("utf-8"))
     return path
