@@ -2910,6 +2910,9 @@ variables, because the names come from `site_name`. Set `username_envvar` and
 credential serves both:
 
 ```python
+from graftpunk.plugins import SitePlugin
+
+
 class MyShopFresh(SitePlugin):
     site_name = "myshop-fresh"
     session_name = "myshop"
