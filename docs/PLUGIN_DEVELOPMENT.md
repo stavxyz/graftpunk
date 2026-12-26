@@ -2207,7 +2207,9 @@ parameter as a flag with a negative:
 `flag` key replaces the option's declared name. `--archived` passes `True`,
 `--no-archived` passes `False`, and with neither the handler receives `None`.
 `ctx.request_json` sends those as `archived=true`, `archived=false`, and no
-`archived` at all; the digest types a parameter as `bool` only when the site
+`archived` at all. Only `ctx.request_json` and `ctx.request_text` do this: a call
+on `ctx.session`, from a request helper of your own too, sends `archived=True`
+and nothing warns you, so convert the value there. The digest types a parameter as `bool` only when the site
 sent that lowercase spelling, so the request matches the recording. In a JSON
 body the stub sends a JSON boolean, and leaves the field out when neither flag
 is given. When `--no-archived` is already another option of the same command
@@ -2218,7 +2220,10 @@ the stub says why `false` cannot be sent.
 
 A `list[...]` parameter is a repeatable option, `click_kwargs={"multiple": True}`
 (`--id 1 --id 2`), typed by its element when that is `int` or `float`; the
-handler receives a list, or `None` when the option is not given. `requests`
+handler receives a list, or `None` when the option is not given. With an
+explicit `params=` list, a default in the handler's signature (`ids=()`) is
+never used, because every declared option is passed: pass `default=[]` to
+`PluginParamSpec.option` to get an empty list. `requests`
 sends a list in `params` or `data` as repeated keys (`id=1&id=2`), the way the
 site sent it, and a JSON body gets a JSON array. A JSON body field no option can
 send as recorded (an `object`, a `mixed` value, or an array of objects,
@@ -2852,9 +2857,11 @@ class MyShop(SitePlugin):
         return True
 ```
 
-Raise inside the `async with` when the sign-in did not work: `browser_session()`
-caches the session of any block that ends without an exception, one that returns
-`False` included.
+When the sign-in did not work, raise inside the `async with`, or return `False`.
+Either way `gp myshop login` leaves the session saved before as it was. Raising is
+better, because the message says why. It is also the only one of the two that works
+when your own code calls `login()` without `gp`: `browser_session()` then saves the
+session of any block that ends without an exception.
 
 `send_keys` raises nothing when the page has just replaced its form or Chrome
 drops the keys; the login goes on with an empty field. `fill_field` reads the
