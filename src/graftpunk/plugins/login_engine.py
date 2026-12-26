@@ -14,7 +14,7 @@ import urllib.parse
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from graftpunk import console as gp_console
-from graftpunk.cdp_wait import answer_within
+from graftpunk.cdp_wait import answer_by, answer_within
 from graftpunk.exceptions import PluginError
 from graftpunk.logging import get_logger
 from graftpunk.observe.run import Redaction
@@ -74,6 +74,7 @@ _ELEMENT_WAIT_TIMEOUT = 30  # seconds to wait for element during page transition
 _ELEMENT_RETRY_INTERVAL = 1.0  # seconds between retry attempts
 _LOGIN_NAV_TIMEOUT = 60  # seconds: the login page may redirect through SSO and IdP chains
 _FIELD_SETTLE_DELAY = 0.4  # seconds between send_keys and value read-back (see _fill_field)
+_PUBLIC_WAIT_INTERVAL = 0.5  # seconds between looks in wait_for_element
 _FIELD_FILL_ATTEMPTS = 3  # select+type attempts before giving up on a field
 
 
@@ -199,16 +200,13 @@ async def _wait_for_element(
     tab: Any,
     selector: str,
     error_context: str,
-    *,
-    timeout: float | None = None,
-) -> Any:  # nodriver.Element
-    """Wait for an element to appear and return it, or raise PluginError with context.
+) -> None:
+    """Wait for an element to appear or raise PluginError with context.
 
     Args:
         tab: nodriver tab instance.
         selector: CSS selector to wait for.
         error_context: Prefix for error message (e.g., "Step 1" or "Login page").
-        timeout: As :func:`_select_with_retry` takes it.
 
     Raises:
         PluginError: If element not found or protocol error during wait.
@@ -220,31 +218,52 @@ async def _wait_for_element(
         "The page may not have loaded or redirected as expected."
     )
     try:
-        element = await _select_with_retry(tab, selector, timeout=timeout)
+        element = await _select_with_retry(tab, selector)
     except ProtocolException as exc:
         raise PluginError(error_msg) from exc
     if element is None:
         raise PluginError(error_msg)
-    return element
 
 
 async def wait_for_element(tab: Any, selector: str, *, timeout: float = 30.0) -> Any:
     """Wait until *selector* matches in a plugin's own ``login()``, and return the match.
 
     nodriver's ``tab.select`` raises when the page navigates while it looks, as a page
-    does after a sign-in, and returns None when nothing appears. This goes on looking
-    through a navigation, and raises when nothing appears.
+    does after a sign-in, and returns None when nothing appears. This looks again
+    after an error, and raises when nothing appears in time.
 
     Args:
         tab: The nodriver tab :meth:`SitePlugin.browser_session` yields.
         selector: A CSS selector. The first match in the page is returned, visible or not.
-        timeout: Seconds to wait; more than 0.
+        timeout: Seconds to wait, whether or not the browser answers; more than 0.
 
     Raises:
-        PluginError: Nothing matched in time.
+        PluginError: Nothing matched in time. When the last look failed (a selector
+            Chrome cannot parse, a closed browser), the message ends with its error.
         ValueError: *timeout* is not more than 0.
     """
-    return await _wait_for_element(tab, selector, "Page", timeout=timeout)
+    if timeout <= 0:
+        raise ValueError(f"timeout must be more than 0, got {timeout}")
+    loop = asyncio.get_running_loop()
+    end = loop.time() + timeout
+    while True:
+        failure: Exception | None = None
+        try:
+            element = await answer_by(tab.query_selector(selector), end=end)
+            if element is not None:
+                return element
+        except Exception as exc:  # broad by design: a navigation raises here, look again
+            failure = exc
+        remaining = end - loop.time()
+        if remaining <= 0:
+            break
+        await asyncio.sleep(min(_PUBLIC_WAIT_INTERVAL, remaining))
+    message = f"Nothing matched '{selector}' within {timeout:g}s."
+    if isinstance(failure, TimeoutError):
+        message += " The browser had not answered the last look."
+    elif failure is not None:
+        message += f" The last look failed: {failure}"
+    raise PluginError(message) from failure
 
 
 class _Target(NamedTuple):
@@ -479,13 +498,13 @@ async def _fill_field(
         label = context = f"Field '{field_name}'"
         not_found_advice = "Check the selector against the live page."
         wait_advice = "wait for the state that shows it first (wait_for_element)"
-        not_accepted_advice = "Wait for the form to settle first"
+        not_accepted_advice = "Wait for the form to settle first, or use a more specific selector."
     else:
         label = f"Step {step_idx}: Login field '{field_name}'"
         context = f"Step {step_idx}: login field '{field_name}'"
         not_found_advice = "Check your plugin's login step configuration."
         wait_advice = "give the step a wait_for naming the state that shows it"
-        not_accepted_advice = "Try a step-level wait_for on the form"
+        not_accepted_advice = "Try a step-level wait_for on the form, or a more specific selector."
     last_actual: str | None = None
     warned = False
     for attempt in range(1, _FIELD_FILL_ATTEMPTS + 1):
@@ -560,7 +579,7 @@ async def _fill_field(
         f"{label} (selector '{selector}') "
         f"did not accept input after {_FIELD_FILL_ATTEMPTS} attempts. "
         "The page appears to replace the form after load; the typed value never "
-        f"reached the live element. {not_accepted_advice}, or use a more specific selector."
+        f"reached the live element. {not_accepted_advice}"
     )
 
 
@@ -590,7 +609,8 @@ async def fill_field(tab: Any, selector: str, value: str, *, name: str = "") -> 
         PluginError: The field was not found, stayed disabled, or matched only hidden
             elements when there were several; it could not be typed into; or it was
             empty after the last attempt. Each attempt waits up to 30 seconds for the
-            field to appear and as long again for it to become usable.
+            field to appear and as long again for it to become usable, as long as the
+            browser answers.
     """
     field_name = name or selector
     try:

@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.48.0] - 2026-12-26
 
-This is a minor release for plugins with a hand-written `login()`: `fill_field` and `wait_for_element` fill a form field and wait for an element the way gp's own logins do.
+This is a minor release for plugins with a hand-written `login()`: `fill_field` and `wait_for_element` fill a form field the way gp's own logins do, and wait for an element through page changes.
 
 ### Upgrading
 
@@ -18,9 +18,9 @@ This is a minor release for plugins with a hand-written `login()`: `fill_field` 
 ### Added
 
 - **`graftpunk.plugins.fill_field(tab, selector, value, name="")`** (nodriver). It types into the match a user could act on, reads the field back, and finds it again and retypes when the page replaced it. It raises `PluginError` when the field is still empty after three attempts, where `send_keys` alone raises nothing, and accepts a field holding something else with a warning. The guide's new section, "Filling a field from your own login()", shows one.
-- **`graftpunk.plugins.wait_for_element(tab, selector, timeout=30)`** (nodriver). It returns the first match, goes on looking while the page navigates, and raises `PluginError` when nothing appears.
+- **`graftpunk.plugins.wait_for_element(tab, selector, timeout=30)`** (nodriver). It returns the first match, looks again when a look fails because the page navigated, and raises `PluginError` when nothing appears in time.
 - The guide says to raise inside `browser_session()` when a sign-in did not work: it caches the session of any block that ends without an exception, one that returns `False` included.
-- `scripts/fill_field_probe.py` checks the fill in the installed Chrome.
+- `scripts/fill_field_probe.py` checks both in the installed Chrome.
 
 ## [1.47.2] - 2026-12-26
 
