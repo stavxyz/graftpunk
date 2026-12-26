@@ -2834,8 +2834,7 @@ A site whose sign-in `LoginConfig` cannot describe needs a hand-written
 On nodriver, fill its fields with `fill_field` and not with `send_keys`:
 
 ```python
-from graftpunk.exceptions import PluginError
-from graftpunk.plugins import SitePlugin, fill_field
+from graftpunk.plugins import SitePlugin, fill_field, wait_for_element
 
 
 class MyShop(SitePlugin):
@@ -2848,9 +2847,8 @@ class MyShop(SitePlugin):
             await tab.get(f"{self.base_url}/login")
             await fill_field(tab, "#user", credentials["username"], name="username")
             await fill_field(tab, "#pass", credentials["password"], name="password")
-            await (await tab.select("#go")).click()
-            if await tab.select("#account-menu", timeout=30) is None:
-                raise PluginError("The account page did not appear after sign-in")
+            await (await wait_for_element(tab, "#go")).click()
+            await wait_for_element(tab, "#account-menu")  # raises when it never appears
         return True
 ```
 
@@ -2861,9 +2859,15 @@ caches the session of any block that ends without an exception, one that returns
 `send_keys` raises nothing when the page has just replaced its form or Chrome
 drops the keys; the login goes on with an empty field. `fill_field` reads the
 field back, retypes when the value is not there, and raises `PluginError` when
-it never arrives. It logs neither the value nor its length. A field whose page
+the field is still empty after three attempts. A field that holds something else
+is accepted with a warning, since a site may reformat what is typed. It logs
+neither the value nor its length. A field whose page
 moves on by itself once the field is full, as some one-time-code boxes do, still
 needs `send_keys`: the read-back would find the field gone.
+
+`wait_for_element` returns the first match, and raises `PluginError` when nothing
+matches within `timeout` seconds (30 unless you say otherwise). nodriver's own
+`tab.select` can raise while the page navigates, as it does right after a sign-in.
 
 ### Headless, MFA, and CAPTCHA
 

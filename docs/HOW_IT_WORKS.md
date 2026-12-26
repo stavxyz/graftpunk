@@ -2039,15 +2039,14 @@ async def login(self, credentials: dict[str, str]) -> bool:
         await tab.get(f"{self.base_url}/login")
         await fill_field(tab, "#email", credentials["username"], name="username")
         await fill_field(tab, "#pass", credentials["password"], name="password")
-        await (await tab.select("#submit")).click()
-        if await tab.select("#account-menu", timeout=30) is None:
-            raise PluginError("The account page did not appear after sign-in")
+        await (await wait_for_element(tab, "#submit")).click()
+        await wait_for_element(tab, "#account-menu")  # raises when it never appears
     return True
 ```
 
 Raise, as above, when the sign-in did not work: the context manager caches the session of any block that ends without an exception, one that returns `False` included.
 
-`fill_field` (exported from `graftpunk.plugins`, nodriver only) fills a field the way a generated login does: it types into the match a user could act on, reads the field back, and finds it again and retypes when the page replaced the form in between. It raises `PluginError` when the field never takes the value. Typing with `send_keys` alone raises nothing when the characters go nowhere. Do not use it on a field whose page moves on by itself once the field is full, as some one-time-code boxes do: the read-back would find the field gone.
+`fill_field` and `wait_for_element` are exported from `graftpunk.plugins`, for nodriver only. `fill_field` fills a field the way a generated login does: it types into the match a user could act on, reads the field back, and finds it again and retypes when the page replaced the form in between. It raises `PluginError` when the field is still empty after three attempts, and accepts a field holding something else with a warning, since a site may reformat what is typed. Typing with `send_keys` alone raises nothing when the characters go nowhere. Do not use it on a field whose page moves on by itself once the field is full, as some one-time-code boxes do: the read-back would find the field gone. `wait_for_element` goes on looking while the page navigates, where nodriver's `tab.select` can raise, and raises `PluginError` when nothing appears in time.
 
 The `browser_session()` and `browser_session_sync()` context managers handle browser lifecycle, cookie transfer, and session caching automatically.
 

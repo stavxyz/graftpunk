@@ -7,17 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.48.0] - 2026-12-26
 
-This is a minor release of one addition for plugins with a hand-written `login()`: `fill_field`, which fills a form field the way gp's own logins do.
+This is a minor release for plugins with a hand-written `login()`: `fill_field` and `wait_for_element` fill a form field and wait for an element the way gp's own logins do.
 
 ### Upgrading
 
 1. **Nothing changes for an installed plugin.** A login generated from `LoginConfig` fills its fields as before.
-2. **Two log events lose two fields.** `login_field_value_mismatch` and `login_field_value_normalized` no longer carry `expected_len` and `actual_len`, which put a password's length in the log. The first now says `held="nothing"` or `held="something else"`.
+2. **Log events no longer carry lengths**, which put a password's length in the log: `login_field_value_mismatch` and `login_field_value_normalized` lose `expected_len` and `actual_len`, and the debug event `login_field_clear_repeated` loses `residual_len`. The first now says `held="nothing"` or `held="something else"`.
 3. **A CLI install does not upgrade itself.** Run `uv tool upgrade graftpunk`, `pipx upgrade graftpunk`, or `pip install -U graftpunk`. On graftpunk-lite, use the same commands with `graftpunk-lite`. The `/graftpunk:graft` skill is 0.1.45, for the guide's new section.
 
 ### Added
 
-- **`graftpunk.plugins.fill_field(tab, selector, value, name="")`** (nodriver). It types into the match a user could act on, reads the field back, and finds it again and retypes when the page replaced it. It raises `PluginError` when the value never arrives, where `send_keys` alone raises nothing. The guide's new section, "Filling a field from your own login()", shows one.
+- **`graftpunk.plugins.fill_field(tab, selector, value, name="")`** (nodriver). It types into the match a user could act on, reads the field back, and finds it again and retypes when the page replaced it. It raises `PluginError` when the field is still empty after three attempts, where `send_keys` alone raises nothing, and accepts a field holding something else with a warning. The guide's new section, "Filling a field from your own login()", shows one.
+- **`graftpunk.plugins.wait_for_element(tab, selector, timeout=30)`** (nodriver). It returns the first match, goes on looking while the page navigates, and raises `PluginError` when nothing appears.
 - The guide says to raise inside `browser_session()` when a sign-in did not work: it caches the session of any block that ends without an exception, one that returns `False` included.
 - `scripts/fill_field_probe.py` checks the fill in the installed Chrome.
 

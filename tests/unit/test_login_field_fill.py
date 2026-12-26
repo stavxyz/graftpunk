@@ -19,8 +19,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from graftpunk.exceptions import PluginError
-from graftpunk.plugins import fill_field, login_engine
+from graftpunk.plugins import fill_field, login_engine, wait_for_element
 from graftpunk.plugins.login_engine import _fill_field, _read_field_value
+from graftpunk.plugins.login_ready import TargetProbe
 
 pytestmark = pytest.mark.usefixtures("_fast_login_timings", "_no_target_probe")
 
@@ -342,13 +343,14 @@ class TestPublicFillField:
         assert said.startswith(f"Field '{called}'")
         assert "step" not in said.lower()
         assert "hunter2" not in said
+        assert "could not be filled" not in said
 
     @pytest.mark.asyncio
     async def test_a_missing_field_is_named(self) -> None:
         tab = _make_tab([], [])
         tab.select = AsyncMock(return_value=None)
 
-        with pytest.raises(PluginError, match=r"Field 'user' not found using selector '#gone'"):
+        with pytest.raises(PluginError, match=r"^Field 'user' not found using selector '#gone'"):
             await fill_field(tab, "#gone", "x", name="user")
 
     @pytest.mark.asyncio
@@ -374,3 +376,48 @@ class TestPublicFillField:
         assert [c.args[0] for c in calls].count("login_field_value_mismatch") == N
         logged = [v for c in calls for v in c.kwargs.values()]
         assert not {6, 4, "6", "4", "hunter", "HUNTER", "left"} & set(logged)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("left", "held"), [("", "nothing"), ("bob", "something else")])
+    async def test_the_warning_says_what_the_field_held(self, left: str, held: str) -> None:
+        tab = _make_tab([_make_element(), _make_element()], [_rb(""), _rb(left)] + [_rb("al")] * 2)
+
+        with patch("graftpunk.plugins.login_engine.LOG") as log:
+            await fill_field(tab, "#user", "al")
+
+        (warning,) = log.warning.call_args_list
+        assert warning.args[0] == "login_field_value_mismatch"
+        assert warning.kwargs["held"] == held
+
+    @pytest.mark.asyncio
+    async def test_a_field_that_stays_disabled_gets_advice_without_a_step(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        probe = TargetProbe(count=1, visible=(True,), disabled=(True,))
+        monkeypatch.setattr(login_engine, "_probe_target_nodriver", AsyncMock(return_value=probe))
+        monkeypatch.setattr(login_engine, "_ELEMENT_WAIT_TIMEOUT", 0.01)
+
+        with pytest.raises(PluginError, match="wait_for_element") as excinfo:
+            await fill_field(_make_tab([_make_element()], []), "#user", "alice")
+
+        assert "step" not in str(excinfo.value)
+
+
+class TestPublicWaitForElement:
+    @pytest.mark.asyncio
+    async def test_a_navigation_does_not_end_the_wait(self) -> None:
+        from nodriver.core.connection import ProtocolException
+
+        found = _make_element()
+        tab = MagicMock()
+        tab.select = AsyncMock(side_effect=[ProtocolException("no node with given id"), found])
+
+        assert await wait_for_element(tab, "#account") is found
+
+    @pytest.mark.asyncio
+    async def test_an_element_that_never_appears_raises(self) -> None:
+        tab = MagicMock()
+        tab.select = AsyncMock(return_value=None)
+
+        with pytest.raises(PluginError, match="Timed out waiting for '#account'"):
+            await wait_for_element(tab, "#account", timeout=0.01)

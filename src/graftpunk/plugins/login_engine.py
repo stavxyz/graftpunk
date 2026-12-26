@@ -199,13 +199,16 @@ async def _wait_for_element(
     tab: Any,
     selector: str,
     error_context: str,
-) -> None:
-    """Wait for an element to appear or raise PluginError with context.
+    *,
+    timeout: float | None = None,
+) -> Any:  # nodriver.Element
+    """Wait for an element to appear and return it, or raise PluginError with context.
 
     Args:
         tab: nodriver tab instance.
         selector: CSS selector to wait for.
         error_context: Prefix for error message (e.g., "Step 1" or "Login page").
+        timeout: As :func:`_select_with_retry` takes it.
 
     Raises:
         PluginError: If element not found or protocol error during wait.
@@ -217,11 +220,31 @@ async def _wait_for_element(
         "The page may not have loaded or redirected as expected."
     )
     try:
-        element = await _select_with_retry(tab, selector)
+        element = await _select_with_retry(tab, selector, timeout=timeout)
     except ProtocolException as exc:
         raise PluginError(error_msg) from exc
     if element is None:
         raise PluginError(error_msg)
+    return element
+
+
+async def wait_for_element(tab: Any, selector: str, *, timeout: float = 30.0) -> Any:
+    """Wait until *selector* matches in a plugin's own ``login()``, and return the match.
+
+    nodriver's ``tab.select`` raises when the page navigates while it looks, as a page
+    does after a sign-in, and returns None when nothing appears. This goes on looking
+    through a navigation, and raises when nothing appears.
+
+    Args:
+        tab: The nodriver tab :meth:`SitePlugin.browser_session` yields.
+        selector: A CSS selector. The first match in the page is returned, visible or not.
+        timeout: Seconds to wait; more than 0.
+
+    Raises:
+        PluginError: Nothing matched in time.
+        ValueError: *timeout* is not more than 0.
+    """
+    return await _wait_for_element(tab, selector, "Page", timeout=timeout)
 
 
 class _Target(NamedTuple):
@@ -278,6 +301,7 @@ async def _select_target(
     context: str,
     site_name: str = "",
     warned: bool = False,
+    wait_advice: str = "give the step a wait_for naming the state that shows it",
 ) -> _Target | None:
     """The element a fill or a click acts on, or None when *selector* never matched.
 
@@ -324,7 +348,7 @@ async def _select_target(
             raise PluginError(
                 f"{context}: selector '{selector}' {choice.problem or 'changed while it was read'} "
                 f"after {_ELEMENT_WAIT_TIMEOUT:g}s. Narrow the selector to the one element a "
-                "user would act on, or wait first for the state that shows it (a step's wait_for)."
+                f"user would act on, or {wait_advice}."
             )
         await asyncio.sleep(_ELEMENT_RETRY_INTERVAL)
 
@@ -454,11 +478,13 @@ async def _fill_field(
     if step_idx is None:
         label = context = f"Field '{field_name}'"
         not_found_advice = "Check the selector against the live page."
+        wait_advice = "wait for the state that shows it first (wait_for_element)"
         not_accepted_advice = "Wait for the form to settle first"
     else:
         label = f"Step {step_idx}: Login field '{field_name}'"
         context = f"Step {step_idx}: login field '{field_name}'"
         not_found_advice = "Check your plugin's login step configuration."
+        wait_advice = "give the step a wait_for naming the state that shows it"
         not_accepted_advice = "Try a step-level wait_for on the form"
     last_actual: str | None = None
     warned = False
@@ -469,6 +495,7 @@ async def _fill_field(
             context=context,
             site_name=site_name,
             warned=warned,
+            wait_advice=wait_advice,
         )
         if target is None:
             raise PluginError(f"{label} not found using selector '{selector}'. {not_found_advice}")
@@ -543,9 +570,11 @@ async def fill_field(tab: Any, selector: str, value: str, *, name: str = "") -> 
     Finds the field a user could act on, clears it, types *value*, waits for the
     page to take the keys, and reads the field back. When the field holds nothing,
     or something else, it finds the field again and retypes, three attempts in all.
-    A field that ends up holding something else is accepted with a warning, since a
-    site may reformat what is typed. A field that cannot be read back is accepted
-    after one fill.
+
+    Three fills are accepted without the value being confirmed: a field that ends up
+    holding something else, with a warning, since a site may reformat what is typed;
+    a field that cannot be read back; and an empty *value*, which only clears the
+    field.
 
     For the nodriver tab :meth:`SitePlugin.browser_session` yields. Do not use it on
     a field whose page moves on by itself once the field is full (some one-time-code
@@ -558,9 +587,10 @@ async def fill_field(tab: Any, selector: str, value: str, *, name: str = "") -> 
         name: What errors and logs call the field. Defaults to *selector*.
 
     Raises:
-        PluginError: The field was not found within 30 seconds, stayed hidden or
-            disabled that long, could not be typed into, or was empty after the last
-            attempt.
+        PluginError: The field was not found, stayed disabled, or matched only hidden
+            elements when there were several; it could not be typed into; or it was
+            empty after the last attempt. Each attempt waits up to 30 seconds for the
+            field to appear and as long again for it to become usable.
     """
     field_name = name or selector
     try:
