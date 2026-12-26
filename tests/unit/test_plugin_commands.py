@@ -2724,11 +2724,27 @@ class TestLoginEmptyEnvvar:
             # typer.prompt should have been called for both fields since env vars were empty
             assert mock_prompt.call_count == 2
 
+    @pytest.mark.parametrize(
+        ("exported", "saved", "said"),
+        [
+            (None, None, "MYSHOP_FRESH_USERNAME has no value in the environment or in gp config"),
+            ("", None, "MYSHOP_FRESH_USERNAME has no value in the environment or in gp config"),
+            (None, "$(true)", "The gp config command for MYSHOP_FRESH_USERNAME gave no value"),
+            (None, "$(exit 3)", "The gp config command for MYSHOP_FRESH_USERNAME gave no value"),
+        ],
+        ids=["unset", "empty", "silent-command", "failed-command"],
+    )
     def test_a_prompt_comes_after_the_name_of_the_variable_without_a_value(
-        self, isolated_config: Path, monkeypatch: pytest.MonkeyPatch
+        self,
+        isolated_config: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        exported: str | None,
+        saved: str | None,
+        said: str,
     ) -> None:
         import typer
 
+        from graftpunk import workstation_env
         from graftpunk.cli.login_commands import create_login_fn
 
         class Sibling(SitePlugin):
@@ -2741,6 +2757,10 @@ class TestLoginEmptyEnvvar:
                 return credentials == {"username": "alice", "password": "hunter2"}
 
         monkeypatch.delenv("MYSHOP_FRESH_USERNAME", raising=False)
+        if exported is not None:
+            monkeypatch.setenv("MYSHOP_FRESH_USERNAME", exported)
+        if saved is not None:
+            workstation_env.set_entry("MYSHOP_FRESH_USERNAME", saved)
         monkeypatch.setenv("MYSHOP_PASSWORD", "hunter2")
         plugin = Sibling()
         app = typer.Typer()
@@ -2749,10 +2769,10 @@ class TestLoginEmptyEnvvar:
         )
         result = TyperCliRunner().invoke(app, [], input="alice\n")
         assert result.exit_code == 0, result.output
-        said = " ".join(result.stderr.split())
-        assert "MYSHOP_FRESH_USERNAME has no value in the environment or in gp config" in said
-        assert "MYSHOP_PASSWORD" not in said
+        assert said in " ".join(result.stderr.split())
+        assert "MYSHOP_PASSWORD" not in result.output
         assert "hunter2" not in result.output
+        assert result.output.index("MYSHOP_FRESH_USERNAME") < result.output.index("Username:")
 
 
 class TestIndividualCommandRegistrationFailure:

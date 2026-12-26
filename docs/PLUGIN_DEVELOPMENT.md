@@ -2907,7 +2907,9 @@ looks like a secret.
 Two plugins that share one login (the same `session_name`) still read two sets of
 variables, because the names come from `site_name`. Set `username_envvar` and
 `password_envvar` on the second to the first one's variables, so that one saved
-credential serves both:
+credential serves both. The two cover fields named `username` and `password`; any
+other field, such as `email`, is always read from the variable named for its own
+plugin's `site_name`.
 
 ```python
 from graftpunk.plugins import SitePlugin

@@ -303,15 +303,19 @@ def make_login_body(
             # to the file tier — deliberate change from the old
             # login_envvar_empty behavior). Command values (e.g.
             # $(op read ...)) execute here, at login time only.
-            env_value = workstation_env.load().lookup(envvar)
+            env_file = workstation_env.load()
+            env_value = env_file.lookup(envvar)
             if env_value:
                 credentials[field_name] = env_value
             else:
                 # The name is where a plugin that shares another's login goes wrong: its
                 # own site_name gives a variable nobody has set.
-                gp_console.info(
-                    f"{envvar} has no value in the environment or in gp config, so gp asks for it."
-                )
+                entry = env_file.get(envvar)
+                if entry is not None and entry.kind == workstation_env.COMMAND:
+                    why = f"The gp config command for {envvar} gave no value"
+                else:
+                    why = f"{envvar} has no value in the environment or in gp config"
+                gp_console.info(f"{why}, so gp asks for it.")
                 credentials[field_name] = typer.prompt(
                     field_name.replace("_", " ").title(),
                     hide_input=is_secret,

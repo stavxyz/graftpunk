@@ -16,8 +16,8 @@ This is a patch release of one change to what a login prints. When `gp <site> lo
 
 ### Changed
 
-- **A login names the variable it found no value for.** It asked for `Password` alone, so a plugin that shares another plugin's login, whose variables come from its own `site_name`, looked for a credential nobody had saved, and nothing said which.
-- The guide says how two plugins share one saved credential: `username_envvar` and `password_envvar` on the second.
+- **A login names the variable it found no value for**, and says so when a `$(...)` entry in `gp config` gave none. It asked for `Password` alone. A plugin that shares another plugin's login takes its variable names from its own `site_name`, so it could look for a credential nobody had saved, and nothing said which.
+- The guide says how two plugins share one saved credential: `username_envvar` and `password_envvar` on the second, for fields named `username` and `password`.
 
 ## [1.47.1] - 2026-12-26
 

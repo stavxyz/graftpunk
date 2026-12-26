@@ -202,6 +202,8 @@ in their own browser.
    the plugin shares its `session_name` with another plugin of the project, ask
    whether it signs in with that plugin's credentials, and if so set
    `username_envvar` and `password_envvar` to that plugin's variables first.
+   They cover fields named `username` and `password` only; any other field needs
+   its own variable saved.
    Print the `gp config set` line of the "Run by the user" block in
    `references/commands.md` once per field, the field's variable in place of
    `<variable>` and, in place of `<value>`, a placeholder, never a real value,
