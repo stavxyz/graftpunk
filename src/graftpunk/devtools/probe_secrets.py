@@ -26,8 +26,11 @@ __all__ = ["plan_for", "secret_values"]
 _MIN_SECRET_LENGTH = 6
 # A quoted value, or an unquoted one up to the next comma or space, with its name:
 # Token token="...", Digest nonce="...", AWS4-HMAC-SHA256 Signature=...
-_NAMED_PART_RE = re.compile(r'([\w-]+)\s*=\s*(?:"([^"]*)"|([^\s",]+))')
+# Without the lookbehind a long value with no "=" is tried from each of its characters.
+_NAMED_PART_RE = re.compile(r'(?<![\w-])([\w-]+)\s*=\s*(?:"([^"]*)"|([^\s",]+))')
 _QUOTED_RE = re.compile(r'"([^"]*)"')
+# What a Digest header says of the scheme and the request, not of the user.
+_DIGEST_PUBLIC = frozenset({"realm", "algorithm", "qop", "nc"})
 
 
 def _long_enough(value: str) -> bool:
@@ -36,14 +39,18 @@ def _long_enough(value: str) -> bool:
 
 def _parts_of(credentials: str) -> set[str]:
     """Each quoted or ``key=value`` part of an ``Authorization`` value, without a
-    Digest's ``uri``: that is the path the request was sent to, so as a secret it
-    would skip every endpoint such a header went to."""
+    ``uri`` (the path the request was sent to, so as a secret it would skip every
+    endpoint such a header went to) and a Digest's ``_DIGEST_PUBLIC`` parts. A value
+    another part holds too is kept."""
+    digest = credentials.strip().partition(" ")[0].lower() == "digest"
+    public = _DIGEST_PUBLIC | {"uri"} if digest else {"uri"}
     named = [
         (match[1].lower(), match[2] or match[3] or "")
         for match in _NAMED_PART_RE.finditer(credentials)
     ]
-    paths = {value for name, value in named if name == "uri"}
-    return ({value for _, value in named} | set(_QUOTED_RE.findall(credentials))) - paths
+    left_out = {value for name, value in named if name in public}
+    kept = {value for name, value in named if name not in public}
+    return kept | (set(_QUOTED_RE.findall(credentials)) - left_out)
 
 
 def _authorization_secrets(value: str) -> set[str]:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import replace
 from pathlib import Path
 from urllib.parse import quote
@@ -920,16 +921,52 @@ def test_the_request_replayed_is_the_baselines_own(tmp_path: Path) -> None:
         ("?do=delete", "unsafe_segment"),
     ],
 )
-def test_the_rules_judge_the_recording_that_is_replayed(
+def test_the_last_safe_recording_is_the_one_replayed(
     tmp_path: Path, query: str, reason: str
 ) -> None:
     cookie = (("Cookie", f"sid={SESSION_VALUE}"),)
-    safe, unsafe = (_get(f"{_SITE}/api/me{q}", headers=cookie) for q in ("", query))
-    chosen = plan_for(*_own_run(tmp_path, safe, unsafe))
-    assert chosen.items == () and [s.reason for s in chosen.skipped] == [reason]
-    # The other way round, the unsafe recording is never sent, so it skips nothing.
-    other = plan_for(*_own_run(tmp_path / "other", unsafe, safe))
-    assert [i.url for i in other.items] == [f"{_SITE}/api/me"]
+
+    def me(user: str, tail: str) -> dict:
+        return _answering(_get(f"{_SITE}/api/me{tail}", headers=cookie), {"user": user})
+
+    first, second = me("grace", "?v=1"), me("ada", "?v=2")
+    unsafe = me("eve", query)
+    for name, run in (("last", (first, second, unsafe)), ("first", (unsafe, first, second))):
+        plan = plan_for(*_own_run(tmp_path / name, *run))
+        (item,) = plan.items
+        assert plan.skipped == ()
+        assert (item.url, item.recording.body) == (f"{_SITE}/api/me?v=2", _ADA)
+    # With no safe one the row is skipped, for the reason of the last.
+    secret = me("eve", "?password=v1")
+    skipped = plan_for(*_own_run(tmp_path / "none", secret, unsafe))
+    assert skipped.items == () and [s.reason for s in skipped.skipped] == [reason]
+
+
+def test_a_safe_recording_without_a_body_is_sent_before_an_unsafe_one_with_it(
+    tmp_path: Path,
+) -> None:
+    unsafe, bare = _me("ada", query="?key=color"), _me("ada", query="?v=2")
+    del bare["response"]["content"]["text"]
+    (item,) = plan_for(*_own_run(tmp_path, unsafe, bare)).items
+    assert item.url.endswith("?v=2") and (item.recording.status, item.recording.body) == (200, None)
+
+
+def test_a_recording_made_logged_out_never_stands_in_for_an_unsafe_one(tmp_path: Path) -> None:
+    run = (_me(None), _login(), _me("ada", query="?key=color"))
+    plan = plan_for(*_own_run(tmp_path, *run))
+    assert plan.items == ()
+    reasons = {s.recording.endpoint_key: s.reason for s in plan.skipped}
+    assert reasons["GET /api/me"] == "secret_value"
+
+
+def test_a_safe_graphql_body_is_sent_when_a_later_one_holds_a_secret(tmp_path: Path) -> None:
+    safe, unsafe = (
+        _get(f"{_SITE}/graphql", body={**_QUERY, "variables": {"id": value}}, method="POST")
+        for value in ("u1", SESSION_VALUE)
+    )
+    d, har = _own_run(tmp_path, safe, unsafe)
+    (item,) = select(d, har, {SESSION_VALUE}).items
+    assert item.body == safe["request"]["postData"]["text"]
 
 
 def test_a_batch_is_never_the_recording_replayed(tmp_path: Path) -> None:
@@ -1215,3 +1252,31 @@ def test_a_secret_escaped_another_way_in_a_graphql_body_is_found(tmp_path: Path)
     request = replace(har[0].request, post_data=text.replace("PLACE", escaped))
     plan = select(d, [replace(har[0], request=request)], {SESSION_VALUE})
     assert [s.reason for s in plan.skipped] == ["secret_value"]
+
+
+def _header_secrets(tmp_path: Path, value: str) -> set[str]:
+    recorded = _get(f"{_SITE}/api/me", headers=(("Authorization", value),))
+    return secret_values(*_own_run(tmp_path, recorded))
+
+
+def test_a_digests_public_parts_are_no_secrets(tmp_path: Path) -> None:
+    public = 'realm="products", algorithm=SHA-256, qop="auth-int", nc=00000001, uri="/orders/all"'
+    header = f'Digest username="adalovelace", {public}, cnonce="{SESSION_VALUE}"'
+    found = _header_secrets(tmp_path, header)
+    assert {"adalovelace", SESSION_VALUE} <= found
+    assert not found & {"products", "SHA-256", "auth-int", "00000001", "/orders/all"}
+
+
+def test_a_public_part_that_is_a_secret_elsewhere_stays_one(tmp_path: Path) -> None:
+    same = _header_secrets(tmp_path / "a", 'Digest username="adalovelace", realm="adalovelace"')
+    assert "adalovelace" in same
+    # Another scheme's realm is not known to be public.
+    assert "adalovelace" in _header_secrets(tmp_path / "b", 'Token realm="adalovelace"')
+
+
+def test_a_long_header_value_is_read_in_linear_time(tmp_path: Path) -> None:
+    started = time.monotonic()
+    value = "aB3-" * 16_384
+    assert value in _header_secrets(tmp_path, f"Bearer {value}")
+    # Quadratic, this takes about 50 s; linear, a small part of one.
+    assert time.monotonic() - started < 15

@@ -8,7 +8,7 @@ a logout, an action word, a credential's name, a recorded secret or a token in
 its URL, a recorded secret in its body) never gets into the plan;
 :mod:`graftpunk.har.probe_url` judges the URL and the body. The recording it judges
 is the one it sends, which is also the one the answer is compared with
-(:func:`_replayed`). Pure: it sends nothing and imports nothing from ``observe/`` or
+(:func:`_candidates`). Pure: it sends nothing and imports nothing from ``observe/`` or
 ``devtools/`` (logged-out probe spec, 2026-11-27).
 """
 
@@ -188,24 +188,25 @@ def _logged_in_part(digest: RunDigest, har: Sequence[HAREntry], scope_root: str)
     return logged_in
 
 
-def _replayed(
+def _candidates(
     row: Endpoint, har: Sequence[HAREntry], logged_in: Set[int]
-) -> tuple[HAREntry | None, bool]:
-    """The recording of *row* to send, and whether it is a baseline: of those that
-    answered 2xx in the *logged_in* part of the run, the last one recorded with a body,
-    or the last one when none was; else the row's fixture recording, which shows no
-    logged-in answer. None for a row with no fixture recording."""
+) -> tuple[list[HAREntry], bool]:
+    """The recordings of *row* that may be sent, the preferred one first, and whether
+    they are baselines: those that answered 2xx in the *logged_in* part of the run,
+    from the last to the first, the ones recorded with a body before the others; else
+    the row's fixture recording alone, which shows no logged-in answer. Empty for a row
+    with no fixture recording."""
     fixture = row.fixture_entry_index
     if fixture is None or not 0 <= fixture < len(har):
-        return None, False
+        return [], False
     answered = [
-        index
-        for index in row.recording_indices
+        har[index]
+        for index in reversed(row.recording_indices)
         if index in logged_in and 200 <= har[index].response.status < 300
     ]
-    with_body = [index for index in answered if har[index].response.body]
-    chosen = with_body or answered
-    return (har[chosen[-1]], True) if chosen else (har[fixture], False)
+    if not answered:
+        return [har[fixture]], False
+    return sorted(answered, key=lambda entry: not entry.response.body), True
 
 
 def _recording(row: Endpoint, entry: HAREntry | None, *, baseline: bool) -> LoggedInRecording:
@@ -329,9 +330,10 @@ def select(
     and the recorded *secret_values* (``devtools.probe_secrets.secret_values``).
 
     Each row but a family row, in the order of their fixture recordings (a row with
-    none last), is sent or skipped by the first rule that applies to the recording
-    that would be sent (:func:`_replayed`); the first *limit* rows that pass every
-    rule are sent and the rest are ``over_limit`` skips.
+    none last), is sent as the first of its :func:`_candidates` that passes every
+    rule. When none does, it is skipped by the first rule that applies to the preferred
+    one. The first *limit* rows that pass are sent and the rest are ``over_limit``
+    skips.
 
     Raises:
         MissingUserAgentError: A row that would be sent has no recorded
@@ -350,12 +352,16 @@ def select(
     items: list[ProbeItem] = []
     skipped: list[Skip] = []
     for row in rows:
-        entry, baseline = _replayed(row, har, logged_in)
-        recording = _recording(row, entry, baseline=baseline)
-        if entry is None:
+        candidates, baseline = _candidates(row, har, logged_in)
+        if not candidates:
+            recording = _recording(row, None, baseline=False)
             skipped.append(Skip(recording=recording, reason="no_recording", host=row.host))
             continue
-        reason = _reason(row, entry, scope_root, secrets)
+        judged = ((entry, _reason(row, entry, scope_root, secrets)) for entry in candidates)
+        entry, reason = first = next(judged)
+        if reason is not None:
+            entry, reason = next((passed for passed in judged if passed[1] is None), first)
+        recording = _recording(row, entry, baseline=baseline)
         if reason is None and len(items) >= limit:
             reason = "over_limit"
         if reason is not None:
