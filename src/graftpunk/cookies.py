@@ -8,8 +8,9 @@ over plain HTTP, where Chrome sends one to a loopback origin, and sends a
 host-only cookie to subdomains, where RFC 6265 (section 5.4) sends it to its
 own host alone. Chrome 155 was measured on both on 2026-10-16; for the second,
 a host-only cookie set by ``http://site.localhost`` was sent to
-``site.localhost`` and not to ``sub.site.localhost``. ChromeDriver was not
-measured.
+``site.localhost`` and not to ``sub.site.localhost``. Through ChromeDriver,
+Chrome 159 did the same on 2026-12-26 (``scripts/chromedriver_cookies.py``);
+the ``Secure`` rule was not measured that way.
 :class:`BrowserCookiePolicy` changes those two rules, and
 :class:`BrowserCookiesMixin` makes a ``requests.Session`` subclass use its
 jar's policy for every request it sends, which stock ``requests`` does not
