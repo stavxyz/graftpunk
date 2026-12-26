@@ -2116,8 +2116,9 @@ gp mysite login
 ```
 
 Credentials are resolved in order:
-1. **Environment variables** — `{SITE_PREFIX}_{FIELD_NAME}` (e.g., `MYSITE_USERNAME`, `MYSITE_PASSWORD`). Plugins can override envvar names via `username_envvar` / `password_envvar`. Empty environment variable values are treated as unset (with a debug log).
-2. **Interactive prompts** — Fields containing "password", "secret", "token", or "key" use masked input.
+1. **Environment variables**: `{SITE_PREFIX}_{FIELD_NAME}` (e.g., `MYSITE_USERNAME`, `MYSITE_PASSWORD`). Plugins can override envvar names via `username_envvar` / `password_envvar`. Empty environment variable values are treated as unset.
+2. **The workstation env file**: the same name, set with `gp config set`.
+3. **Interactive prompts**, each after a line on stderr naming the variable that had no value. Fields containing "password", "secret", "token", or "key" use masked input.
 
 ```bash
 MYSITE_USERNAME=x MYSITE_PASSWORD=y gp mysite login  # No prompts

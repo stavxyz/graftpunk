@@ -257,8 +257,9 @@ def make_login_body(
     Credential resolution order: environment variables ({SITE_PREFIX}_{FIELD}
     or plugin-level username_envvar/password_envvar overrides), then the
     workstation env file (static or $(…) command values, resolved lazily), then
-    interactive prompts (masked for password/secret/token/key fields).
-    The resolved credentials dict is passed INTO the login callable.
+    interactive prompts (masked for password/secret/token/key fields), each after
+    a line on stderr naming the variable that had no value. The resolved
+    credentials dict is passed INTO the login callable.
     """
     secret_keywords = SECRET_KEYWORDS
 
@@ -302,10 +303,19 @@ def make_login_body(
             # to the file tier — deliberate change from the old
             # login_envvar_empty behavior). Command values (e.g.
             # $(op read ...)) execute here, at login time only.
-            env_value = workstation_env.load().lookup(envvar)
+            env_file = workstation_env.load()
+            env_value = env_file.lookup(envvar)
             if env_value:
                 credentials[field_name] = env_value
             else:
+                # The name is where a plugin that shares another's login goes wrong: its
+                # own site_name gives a variable nobody has set.
+                entry = env_file.get(envvar)
+                if entry is not None and entry.kind == workstation_env.COMMAND:
+                    why = f"The gp config command for {envvar} gave no value"
+                else:
+                    why = f"{envvar} has no value in the environment or in gp config"
+                gp_console.info(f"{why}, so gp asks for it.")
                 credentials[field_name] = typer.prompt(
                     field_name.replace("_", " ").title(),
                     hide_input=is_secret,

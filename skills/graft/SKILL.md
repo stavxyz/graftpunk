@@ -198,7 +198,13 @@ in their own browser.
    `site_name` in capitals (hyphens and spaces become underscores), an
    underscore, and the field name in capitals (a plugin's `username_envvar` or
    `password_envvar` names that field's variable instead), and prompts on the
-   terminal for one it cannot find, which in this session aborts the login.
+   terminal for one it cannot find, which in this session aborts the login. When
+   the plugin shares its `session_name` with another plugin of the project, ask
+   whether it signs in with that plugin's credentials, and if so set
+   `username_envvar` and `password_envvar` to that plugin's variables first.
+   They cover fields named `username` and `password` only; any other field needs
+   its own variable saved. Skip the next line for a variable the user says is
+   already saved, which it would overwrite.
    Print the `gp config set` line of the "Run by the user" block in
    `references/commands.md` once per field, the field's variable in place of
    `<variable>` and, in place of `<value>`, a placeholder, never a real value,
