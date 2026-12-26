@@ -1069,6 +1069,11 @@ Send these requests? [y/N]: y
 
 The first line names every host the planned requests go to, and a line whose
 endpoint is on another host than the primary one starts its path with that host.
+A request whose URL has a query ends with the query's parameters, such as
+`GET /index.php (query: do=purge_account, uid)`, because the path alone can hide an
+action. At most five names are shown, each with its value only when that is a plain
+word, and then how many are left.
+
 The command prints a numbered line before it sends each endpoint's request. It
 then prints the path of the file it wrote and the summary described under
 [Reading the result](#reading-the-result).
@@ -1103,11 +1108,12 @@ subdomains, on any port. When the primary host is an IP address, the scope is
 that address and port alone.
 
 A redirect is followed within that scope, at most five times for one endpoint,
-and a 307 or 308 repeats a GraphQL `POST` with its body. A redirect's target is
-checked only for its scheme (`http` or `https`), its host, and a username or
-password in it. The path, action word, and secret rules below do not apply to
-it, so a redirect can lead to a path the plan would have skipped. A target that
-fails the check is recorded and not requested.
+and a 307 or 308 repeats a GraphQL `POST` with its body. A redirect to another
+site, to a scheme other than `http` and `https`, or to a URL with a username or
+password in it is recorded and not requested. Neither is one whose path or query
+holds an action word of `unsafe_segment` below, or one that goes from https to
+http. The other rules below do not apply to a redirect's target, so a redirect to
+a login or a logout path is followed.
 
 The probe stops sending when the site answers 429, or 503 with a `Retry-After`
 header, and marks the endpoints left `rate_limited`. Ctrl+C stops the command
@@ -1136,40 +1142,49 @@ Every other endpoint is skipped, with one of these reasons:
   and `?sort=delete_date`.
 - `not_a_query`: its GraphQL holds a mutation or a subscription, alone or beside
   a query, or its URL carries a batch of operations.
-- `persisted_query`: the request names a stored GraphQL query instead of carrying
-  its text, so what it does cannot be read.
+- `persisted_query`: the request names a GraphQL operation stored on the site
+  instead of carrying its text, so what it does cannot be read. A `GET` on a
+  GraphQL path gets this reason unless its URL carries a query's text, or has
+  neither parameters nor a segment after the one that names `graphql`.
 - `unparsed_document`: its GraphQL document cannot be parsed. For a `GET` this
   applies only when the path contains `graphql`; elsewhere `query` is taken for
   a search term.
 - `secret_value`: the URL or the GraphQL body holds a credential, by the rules
   below.
-- `jwt`: the URL holds a JSON Web Token.
+- `jwt`: the URL or the GraphQL body holds a JSON Web Token.
 - `no_recording`: the run holds no request to replay, for example for a GraphQL
   operation recorded only inside a batch.
 - `over_limit`: `--limit` was reached.
 
-A `secret_value` skip has four causes. The URL holds a username or password
-before its host. A query or path parameter has a name that reads as a
-credential's, such as `token`, `key`, `code`, `password`, `signature`, or
-`session_id`, whatever its value (`sort_key` counts). The URL holds a value
-recorded for a cookie or token the digest flags, or for a request header with
-such a name (`Authorization`, `X-Api-Key`): a value of 12 characters or more is
-found anywhere in the path or query, and one of 6 to 11 characters only as a
-whole path segment, parameter name, or parameter value. Or a GraphQL body holds
-such a value of 12 characters or more.
+A `secret_value` skip has three causes:
+
+- The URL holds a username or password before its host.
+- A name reads as a credential's, such as `token`, `key`, `code`, `password`,
+  `signature`, or `session_id`, whatever its value. In a URL that is the name of a
+  query or path parameter. In a GraphQL body it is the name of a variable, of an
+  argument, or of any other key at any depth. `sortKey`, `cache_key`, and the keys
+  of a group or an order are not credentials, and in a GraphQL body neither is a
+  name that is exactly `key` or `code`, as in `metafield(key: "color")`.
+- The URL or the GraphQL body holds a recorded secret: the value of a cookie or
+  token the digest flags or of a request header with a credential's name
+  (`Authorization`, `X-Api-Key`), or a password the run sent. One of 12 characters
+  or more is found anywhere in the path, the query, or the body. One of 6 to 11
+  characters counts in a URL only as a whole path segment, parameter name, or
+  parameter value. A password counts whatever its length: a short one as such a
+  whole piece of a URL, or as a whole string of a GraphQL body.
 
 The rules read the path and the query as recorded and after up to three rounds
 of percent-decoding. The word and credential rules also read the parameters of a
-URL given as a value.
+URL given as a value, and the credential rules those of a URL in a GraphQL
+body's string.
 
 The rules cannot catch everything. An action under another word (`/purge`,
 `/disable`) or run together in lower case (`/deleteitem`) is sent. A secret is
 also sent, under a parameter name that does not read as a credential's, when it
-is shorter than 6 characters (except a password sent as Basic authorization),
-differs in letter case from the recorded value, or is held by no flagged cookie,
-token, or header. A GraphQL variable is sent, whatever it is called, unless it holds
-a recorded secret of 12 characters or more. When the plan lists a request you do
-not want sent, answer no.
+is shorter than 6 characters and no password, differs in letter case from the
+recorded value, or is held by no flagged cookie, token, or header. In a GraphQL
+body one shorter than 12 characters is sent unless it is a password. When the plan
+lists a request you do not want sent, answer no.
 
 #### What the answer is compared with
 
@@ -1193,6 +1208,9 @@ digest found no login in the run, everything before the first logout counts.
   such as `DELETE /api/session`; or a GraphQL mutation whose name starts with a
   logout word, such as `LogoutUser`.
 
+When one path was recorded on several hosts of the site, only the recordings made
+on the endpoint's own host are sent or compared with.
+
 An endpoint with no such recording is still probed, with the recording the
 digest would write a fixture from. There is then nothing to compare with: the
 answer is never classed `empty_data`, `html_for_non_html`, or
@@ -1202,20 +1220,27 @@ one, also says that a live session may be answered the same way.
 #### What is recorded
 
 The answers go to `logged-out.json` in the run's directory, readable only by you
-(0600), and a new probe replaces it. It holds no body, query value, or cookie,
-and no value of a header that was sent, only the names of those headers and
-whether a proxy was used. For each endpoint it keeps:
+(0600), and a new probe replaces it. It is written to a temporary file there and
+renamed, so a write that fails leaves the earlier answers. It holds no body, query
+value, or cookie, and no value of a header, only the names of the headers that were
+sent and of the custom ones that were not, and whether a proxy was used. For each
+endpoint it keeps:
 
-- `endpoint_key`, `entry_index`, `method`, and `graphql`, which say which
+- `endpoint_key`, `entry_index`, `method`, `graphql`, and `host`, which say which
   endpoint it is.
+- `withheld_headers`, the custom headers the recording sent and the probe did not.
 - `recorded_status`, `recorded_media_type`, `recorded_size`, and
   `recorded_json` (whether the body parsed as JSON), which describe the baseline.
   Without one they are null, empty, 0, and false.
-- `not_probed`, the reason of an endpoint that got no answer, or `class` and
-  `login_signal` for one that did.
-- `first_status`; `location`, the first redirect's scheme, host, and templated
-  path; `final_status`; `final_path`, templated too; `offsite_host`, the host of
-  a redirect that was not followed; `media_type`; `body_length`; and `cut`.
+- `not_probed`, the reason of an endpoint that got no answer, with `error`, the
+  type of the failure when its request failed; or `class` and `login_signal` for
+  one that did.
+- `first_status` and `location`, the first answer and its redirect's scheme, host,
+  and templated path; `redirects`, how many were followed; `final_status`,
+  `final_path`, and `final_location`, the same of the last answer; `offsite_host`,
+  the host of a redirect to another site; `unfollowed`, true when the last answer
+  is a redirect within the site that was not followed; `media_type`;
+  `body_length`; and `cut`.
 - `emptied_paths`, the fields that came back empty; `emptied_lists`, the lists
   that came back as `[]`; `emptied_count`, which also counts the fields whose
   name does not read as a name; and `emptied_check`, how to check the first of
@@ -1223,24 +1248,31 @@ whether a proxy was used. For each endpoint it keeps:
 
 The probe reads at most 256 KiB of a body, for at most 10 seconds. An answer it
 did not read to the end has `cut` set and is judged on what arrived, so a long
-JSON answer cannot be parsed and is classed `other`. A body in an encoding other
-than gzip or deflate is not read at all: it is `cut`, and only its status, its
-media type, and its redirects count.
+JSON answer cannot be parsed and is classed `other`. A body that breaks off, that
+is not what its encoding says, or that is in an encoding other than gzip or
+deflate is not used at all: it is `cut`, and only its status, its media type, and
+its redirects count.
 
 A request that cannot be made, that waits more than 10 seconds to connect or for
-the answer to begin, whose connection breaks, or whose compressed body is broken
-is marked `request_failed`, and the run goes on. The 10-second limit on a body is checked
+the answer to begin, or whose connection breaks before the answer's headers is
+marked `request_failed` with the type of the failure, such as `ConnectionError`,
+and the run goes on. The 10-second limit on a body is checked
 between reads, so the last read can overrun it by 10 seconds. Nothing limits a server
 that keeps sending a byte within each 10 seconds in its response headers or in
 the line that gives a chunk's size; Ctrl+C ends such a run.
+
+A `logged-out.json` that graftpunk cannot read, because it was edited or written in
+another version's schema, is ignored: the run digests as one that was not probed.
+The digest says so in one line, which `--json`, `--endpoints-json`, and
+`gp plugin add-command` print on stderr. Run the probe again to replace the file.
 
 #### Reading the result
 
 Each answer gets the first of these eleven classes that fits:
 
 - `rejected`: 401 or 403.
-- `redirect_offsite`: a redirect the probe did not follow, to another site or to
-  a URL it may not send.
+- `redirect_offsite`: a redirect to another site, or to a URL with another scheme
+  or a username or password in it.
 - `login_page`: a page with a password form (`login_form`), unless the baseline
   holds one too, or a page on a login path (`auth_path`).
 - `rate_limited`: 429, or 503 with `Retry-After`.
@@ -1251,9 +1283,15 @@ Each answer gets the first of these eleven classes that fits:
 - `empty_data`: a JSON object in which every field the baseline filled is now
   null, `[]`, `{}`, or missing. Fields are compared three levels deep.
 - `html_for_non_html`: some other HTML page where the baseline is another type.
-- `same_as_logged_in`: JSON of the same shape as the baseline's. Only the shape
-  is compared, so the endpoint may be public, or a value in it may differ.
-- `other`: anything else.
+- `same_as_logged_in`: JSON of the same shape as the baseline's, compared at every
+  depth, with the first item standing for its list. Only the shape is compared, so
+  the endpoint may be public, or a value in it may differ.
+- `other`: anything else. A site that says a session is dead in a value, such as
+  `{"loggedIn": false, "user": null}`, is here, because `false` is a value.
+
+An answer that ends on a redirect within the site is `other` too, whatever type it
+declares: the sixth redirect in a row, one to an action, or one from https to
+http. Its line says `redirects did not end`.
 
 After a probe, the digest adds one line to each endpoint's block. Some examples:
 
@@ -1266,6 +1304,10 @@ After a probe, the digest adds one line to each endpoint's block. Some examples:
 - logged out: request failed (ConnectionError)
 - logged out: not probed (method)
 ```
+
+Each status is followed by the target of its own redirect, as in
+`301 to /start, then 302 to elsewhere.example`. A target within the site has its
+host before the path when that is not the host the request went to.
 
 An `empty_data` line names at most five fields and then says how many more there
 are.
@@ -1290,6 +1332,10 @@ an endpoint whose baseline is JSON, chosen in this order:
    there. A list that came back as `[]` is never the check, because a live
    session may have nothing in it either.
 3. A GraphQL query that answers with `errors` and no `data`.
+4. A `GET` that answered 401 or 403 and whose recording sent a custom header. The
+   line ends with `the refusal may be for a header the probe left out`.
+
+The line names the endpoint's host when that is not the primary one.
 
 When none qualifies, the line says so:
 
@@ -1297,10 +1343,12 @@ When none qualifies, the line says so:
 suggested session check: none chosen
 ```
 
-A 401 or 403 does not always mean the missing session. A site with bot defence
-can refuse the probe itself, which is a plain HTTP client. When every probed
-endpoint answered 401 or 403, a warning after these lines says so. Compare with
-what a logged-in command gets before you rely on the result.
+A 401 or 403 does not always mean the missing session. A site can refuse a request
+that lacks a custom header such as `X-Api-Key`, which the probe never sends; the
+stub's comment then names the headers the recording had and the probe left out. A
+site with bot defence can refuse the probe itself, which is a plain HTTP client.
+When every probed endpoint answered 401 or 403, a warning after these lines says
+so. Compare with what a logged-in command gets before you rely on the result.
 
 `gp plugin new` and `gp plugin add-command` write a comment in the stub of a
 probed endpoint. It says that the request call already raises
@@ -1319,8 +1367,8 @@ calls `request_json`), and any status of 400 or more except 401 and 403, since
 the request call raises for the status before it reads the body.
 
 In `--endpoints-json`, a row that got an answer carries `logged_out`, with
-`class`, `login_signal`, `final_status`, `media_type`, `emptied_paths`, and
-`emptied_lists`. In `--json`, every row the file has an entry for carries
+`class`, `login_signal`, `final_status`, `media_type`, `emptied_paths`,
+`emptied_lists`, and `withheld_headers`. In `--json`, every row the file has an entry for carries
 `logged_out` with all the fields listed under [What is
 recorded](#what-is-recorded), where `class` is named `probe_class`, and
 `logged_out_summary` holds the counts and the suggested check.

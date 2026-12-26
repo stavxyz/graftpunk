@@ -63,9 +63,9 @@ host and any port as `<base-url>`, with no path and no trailing slash.
 5. Ask one question, "keep, rename, or drop any of these?", and apply the
    answer. A want with no endpoint goes back to the capture step for that flow.
 
-The stub's request call is the generator's decision; the table reports
-`content_type` and `shape`, never the call. After a probe, show as a column what
-a dead session gets, `logged_out.class`; a row without it got no answer.
+The table reports `content_type` and `shape`, never the request call, which the
+generator picks. After a probe, add a column of what a dead session gets,
+`logged_out.class` (none: no answer; `rejected` with `withheld_headers`: maybe for those).
 
 The `login` summary tells a plain form from a redirect. `auth_urls` lists only
 the login's own observations, each of kind `form_page`, `credential_post`,
