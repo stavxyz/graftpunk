@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.47.2] - 2026-12-26
+
+This is a patch release of one change to what a login prints. When `gp <site> login` has no value for a credential, it now names the variable it looked for before it asks.
+
+### Upgrading
+
+1. **One more line on stderr before each credential prompt.** A login that finds every credential prints what it did before.
+2. **A CLI install does not upgrade itself.** Run `uv tool upgrade graftpunk`, `pipx upgrade graftpunk`, or `pip install -U graftpunk`. On graftpunk-lite, use the same commands with `graftpunk-lite`. The `/graftpunk:graft` skill is 0.1.44: before a login it asks whether a plugin that shares another's session also shares its credentials.
+
+### Changed
+
+- **A login names the variable it found no value for.** It asked for `Password` alone, so a plugin that shares another plugin's login, whose variables come from its own `site_name`, looked for a credential nobody had saved, and nothing said which.
+- The guide says how two plugins share one saved credential: `username_envvar` and `password_envvar` on the second.
+
 ## [1.47.1] - 2026-12-26
 
 This is a patch release of three fixes, two to the plugin tools and one to the headers graftpunk replays. `gp plugin add-command` adds every `--command` it is given, where it added the last one and dropped the others without a word, and `gp plugin check` no longer counts a test that looks for `GP-FILL` as a marker left to fill in. The W3C and Sentry trace headers, such as `traceparent`, are no longer asked for in a stub or kept in a header role. The guide also says how to run a plugin beside graftpunk-lite, without the browser packages.

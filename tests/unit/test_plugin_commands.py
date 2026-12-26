@@ -2724,6 +2724,36 @@ class TestLoginEmptyEnvvar:
             # typer.prompt should have been called for both fields since env vars were empty
             assert mock_prompt.call_count == 2
 
+    def test_a_prompt_comes_after_the_name_of_the_variable_without_a_value(
+        self, isolated_config: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import typer
+
+        from graftpunk.cli.login_commands import create_login_fn
+
+        class Sibling(SitePlugin):
+            site_name = "myshop-fresh"
+            session_name = "myshop"
+            help_text = "Shares the myshop login"
+            password_envvar = "MYSHOP_PASSWORD"  # noqa: S105 - a variable's name
+
+            def login(self, credentials: dict[str, str]) -> bool:
+                return credentials == {"username": "alice", "password": "hunter2"}
+
+        monkeypatch.delenv("MYSHOP_FRESH_USERNAME", raising=False)
+        monkeypatch.setenv("MYSHOP_PASSWORD", "hunter2")
+        plugin = Sibling()
+        app = typer.Typer()
+        app.command(name="login")(
+            create_login_fn(plugin, plugin.login, {"username": "", "password": ""})
+        )
+        result = TyperCliRunner().invoke(app, [], input="alice\n")
+        assert result.exit_code == 0, result.output
+        said = " ".join(result.stderr.split())
+        assert "MYSHOP_FRESH_USERNAME has no value in the environment or in gp config" in said
+        assert "MYSHOP_PASSWORD" not in said
+        assert "hunter2" not in result.output
+
 
 class TestIndividualCommandRegistrationFailure:
     """Tests for individual command registration failure handling."""

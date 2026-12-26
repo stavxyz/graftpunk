@@ -2901,7 +2901,21 @@ shell and no env file can set. A plugin named `myshop` with fields `username`
 and `password` reads `MYSHOP_USERNAME` and `MYSHOP_PASSWORD`. A plugin named `my-shop` reads
 `MY_SHOP_USERNAME`. Setting `username_envvar` or `password_envvar` on the plugin
 overrides the name for that field. If nothing supplies a value, the command
-prompts for it, masked for anything that looks like a secret.
+names the variable it looked for and prompts for it, masked for anything that
+looks like a secret.
+
+Two plugins that share one login (the same `session_name`) still read two sets of
+variables, because the names come from `site_name`. Set `username_envvar` and
+`password_envvar` on the second to the first one's variables, so that one saved
+credential serves both:
+
+```python
+class MyShopFresh(SitePlugin):
+    site_name = "myshop-fresh"
+    session_name = "myshop"
+    username_envvar = "MYSHOP_USERNAME"
+    password_envvar = "MYSHOP_PASSWORD"
+```
 
 ### The workstation env file
 
