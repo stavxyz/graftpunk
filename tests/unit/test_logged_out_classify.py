@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -143,7 +145,7 @@ def test_errors_with_null_data_are_graphql_error() -> None:
 def test_emptied_paths_are_empty_data_in_recorded_order() -> None:
     entry = classify(_resp(text='{"data": {"viewer": null, "orders": []}}'), _rec(body=FILLED))
     assert entry.probe_class == "empty_data"
-    assert entry.emptied_paths == ("data.viewer", "data.orders")
+    assert (entry.emptied_paths, entry.emptied_lists) == (("data.viewer",), ("data.orders",))
     assert entry.emptied_count == 2
 
 
@@ -420,3 +422,59 @@ def test_the_entry_keeps_the_baselines_status_and_media_type() -> None:
     assert (entry.recorded_status, entry.recorded_media_type) == (206, "application/json")
     bare = classify(_resp(), _rec(**_NO_BASELINE))
     assert (bare.recorded_status, bare.recorded_media_type, bare.recorded_size) == (None, "", 0)
+
+
+@pytest.mark.parametrize(
+    ("recorded", "answer", "is_list"),
+    [
+        ('[{"id": 1}]', "[]", True),
+        ('[{"id": 1}]', "null", False),
+        ('[{"id": 1}]', "{}", False),
+        ('{"id": 1}', "[]", False),
+    ],
+)
+def test_only_a_list_answered_as_an_empty_list_is_an_emptied_list(
+    recorded: str, answer: str, is_list: bool
+) -> None:
+    entry = classify(_resp(text=f'{{"x": {answer}}}'), _rec(body=f'{{"x": {recorded}}}'))
+    assert (entry.probe_class, entry.emptied_count) == ("empty_data", 1)
+    named = ((), ("x",)) if is_list else (("x",), ())
+    assert (entry.emptied_paths, entry.emptied_lists) == named
+
+
+def test_a_key_past_the_twelfth_is_compared() -> None:
+    flags = {f"flag{letter}": True for letter in "ABCDEFGHIJKL"}
+    rec = _rec(body=json.dumps({**flags, "user": {"id": "u1"}}))
+    dead = classify(_resp(text=json.dumps({**flags, "user": None})), rec)
+    assert dead.probe_class == "other"
+    alive = classify(_resp(text=json.dumps({**flags, "user": {"id": "u2"}})), rec)
+    assert alive.probe_class == "same_as_logged_in"
+
+
+def test_a_login_form_the_recording_holds_too_is_no_login_page() -> None:
+    page = _resp(media_type="text/html", text=f"<h1>Hi</h1>{LOGIN_FORM}")
+    with_modal = _rec(media_type="text/html", body=f"<h1>Hello Ada</h1>{LOGIN_FORM}")
+    assert classify(page, with_modal).probe_class == "other"
+    without = _rec(media_type="text/html", body="<h1>Hello Ada</h1>")
+    assert classify(page, without).login_signal == "login_form"
+    # A redirect to the login page still says so.
+    at_login = replace(page, final_url="https://myshop.example/login")
+    assert classify(at_login, with_modal).login_signal == "auth_path"
+
+
+def test_graphql_errors_the_recording_holds_too_are_no_graphql_error() -> None:
+    errors = '{"errors": [{"message": "x"}], "data": null}'
+    rec = _rec(method="POST", graphql=True, body=errors)
+    assert classify(_resp(text=errors), rec).probe_class == "same_as_logged_in"
+
+
+def test_a_session_id_on_the_login_path_does_not_hide_it() -> None:
+    entry = classify(
+        _resp(
+            final_url="https://myshop.example/login;jsessionid=AB12",
+            media_type="text/html",
+            text="<p>go</p>",
+        ),
+        _rec(),
+    )
+    assert (entry.probe_class, entry.login_signal) == ("login_page", "auth_path")

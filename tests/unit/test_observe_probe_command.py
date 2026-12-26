@@ -160,7 +160,7 @@ def test_a_run_with_nothing_to_replay_writes_the_skips_without_asking(
     written = json.loads((run_dir / "logged-out.json").read_text())["entries"]
     assert {e["not_probed"] for e in written} == {"logout_url", "method"}
     assert "Send these requests?" not in result.output
-    assert "suggested session check: none" in result.output
+    assert "suggested session check: none chosen" in result.output
 
 
 def test_probing_again_replaces_the_file(probe_env, probe_site) -> None:

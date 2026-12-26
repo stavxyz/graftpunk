@@ -67,6 +67,7 @@ _FULL = LoggedOutEntry(
     body_length=40,
     offsite_host="elsewhere.example",
     emptied_paths=("data.viewer",),
+    emptied_lists=("data.orders",),
     emptied_count=2,
 )
 
@@ -112,6 +113,7 @@ def test_every_entry_key_is_always_present(tmp_path: Path) -> None:
         "body_length",
         "offsite_host",
         "emptied_paths",
+        "emptied_lists",
         "emptied_count",
     }
 

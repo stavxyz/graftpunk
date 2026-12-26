@@ -605,6 +605,7 @@ def _projected_endpoint(
             "final_status": logged_out.final_status,
             "media_type": logged_out.media_type,
             "emptied_paths": list(logged_out.emptied_paths),
+            "emptied_lists": list(logged_out.emptied_lists),
         }
     return projected
 
@@ -648,9 +649,11 @@ def endpoints_projection(d: RunDigest) -> dict[str, Any]:
 
     A row ``gp observe probe`` sent a request for carries ``logged_out``: ``class``
     (one of ``graftpunk.har.logged_out``'s probe classes), ``login_signal`` (null
-    unless the class is ``login_page``), ``final_status``, ``media_type``, and
-    ``emptied_paths`` (the dotted paths a logged-out GraphQL answer emptied, as
-    many as the file kept). Added within schemas 1 and 2, on probed entries only,
+    unless the class is ``login_page``), ``final_status``, ``media_type``,
+    ``emptied_paths`` (the dotted paths that held a value in the logged-in JSON
+    answer, GraphQL or not, and are empty logged out, less those whose names are not
+    printed), and ``emptied_lists`` (the same for a list answered ``[]``, which a
+    live session may answer too). Added within schemas 1 and 2, on probed entries only,
     so a run that was not probed, or a row the probe skipped, prints what it
     printed before.
 

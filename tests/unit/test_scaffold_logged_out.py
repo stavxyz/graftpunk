@@ -260,10 +260,13 @@ def test_add_command_stubs_carry_the_note(probed: Path) -> None:
 
 
 def test_empty_data_with_no_stored_path_names_no_key(probed: Path) -> None:
-    _edit_entry(probed, "POST /graphql (Viewer)", emptied_paths=[])
+    _edit_entry(probed, "POST /graphql (Viewer)", emptied_paths=[], emptied_lists=[])
     stub = _note(probed, "viewer")
     assert "answers 200 with 2 unnamed field(s) empty" in stub
-    assert "which no status check sees; check the field that is empty logged out" in stub
+    assert (
+        "which no status check sees; check the field that is empty logged out, unless it is a "
+        "list, which may also be empty with a live session"
+    ) in stub
     assert "for example" not in stub
 
 
@@ -279,7 +282,7 @@ def test_empty_data_with_no_stored_path_on_a_text_stub(probed: Path) -> None:
     stub = _note(probed, "orders")
     assert (
         "parse what it returns (body = json.loads(text)) and check the field that is empty "
-        "logged out"
+        "logged out, unless it is a list"
     ) in stub
 
 
@@ -417,3 +420,66 @@ def test_plugin_new_on_an_unprobed_run_says_nothing_about_it(
     output = _plugin_new(monkeypatch, run_dir, tmp_path / "out")
     assert "logged out" not in output
     assert "suggested session check" not in output
+
+
+@pytest.mark.parametrize(
+    ("lists", "said"),
+    [
+        (
+            ["data.orders"],
+            "an empty list at data.orders. The list may also be empty with a live session, so it "
+            "cannot tell a dead session",
+        ),
+        (
+            [f"data.rows{letter}" for letter in "ABCDEF"],
+            "empty lists at data.rowsA, data.rowsB, data.rowsC, data.rowsD, data.rowsE, 1 more. "
+            "The lists may also be empty with a live session, so they cannot tell a dead session",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    ("key", "name"), [("POST /graphql (Viewer)", "viewer"), ("GET /orders", "orders")]
+)
+def test_emptied_lists_alone_write_no_check(
+    probed: Path, key: str, name: str, lists: list[str], said: str
+) -> None:
+    _edit_entry(
+        probed,
+        key,
+        **{"class": "empty_data"},
+        login_signal=None,
+        final_status=200,
+        emptied_paths=[],
+        emptied_lists=lists,
+        emptied_count=len(lists),
+    )
+    stub = _note(probed, name)
+    assert f"Logged out, this endpoint answers 200 with {said} (gp observe probe)." in stub
+    assert "raise SessionRejectedError" not in stub
+
+
+def test_an_empty_data_note_names_at_most_five_fields(probed: Path) -> None:
+    names = [f"data.field{letter}" for letter in "ABCDEFG"]
+    _edit_entry(
+        probed, "POST /graphql (Viewer)", emptied_paths=names, emptied_lists=[], emptied_count=9
+    )
+    stub = _note(probed, "viewer")
+    assert (
+        "answers 200 with data.fieldA, data.fieldB, data.fieldC, data.fieldD, data.fieldE, 4 more "
+        "empty, which"
+    ) in stub
+
+
+_NO_BASELINE = (
+    "The run holds no successful logged-in answer from this endpoint to compare with, so a live "
+    "session may be answered the same way."
+)
+
+
+def test_a_note_without_a_baseline_says_so(probed: Path) -> None:
+    assert _NO_BASELINE not in _note(probed, "api_me")
+    _edit_entry(probed, "GET /api/me", recorded_status=None, recorded_media_type="")
+    stub = _note(probed, "api_me")
+    assert "Logged out, this endpoint answered HTTP 401" in stub and _NO_BASELINE in stub
+    _edit_entry(probed, "GET /promo", recorded_status=None, recorded_media_type="")
+    assert _NO_BASELINE not in _note(probed, "promo")

@@ -104,7 +104,7 @@ def test_each_probed_endpoint_gets_its_class(tmp_path, probe_site) -> None:
         SLOW_DOWN: ("rate_limited", None, None),
         AFTER: (None, None, "rate_limited"),
     }
-    assert got[VIEWER].emptied_paths == ("data.viewer", "data.orders")
+    assert got[VIEWER].emptied_paths == ("data.viewer",)
     assert got[PROMO].offsite_host == "elsewhere.example"
     assert got[BIG].body_length == MAX_BODY_BYTES
 

@@ -94,7 +94,11 @@ def test_endpoints_json_carries_logged_out_on_probed_entries_only(probed: Path) 
         "final_status": 401,
         "media_type": "application/json",
         "emptied_paths": [],
+        "emptied_lists": [],
     }
+    viewer = next(e for e in projected["endpoints"] if e.get("operation") == "Viewer")
+    assert viewer["logged_out"]["emptied_paths"] == ["data.viewer"]
+    assert viewer["logged_out"]["emptied_lists"] == ["data.orders"]
     logout = next(e for e in projected["endpoints"] if e["template"] == "/logout")
     assert "logged_out" not in logout
 

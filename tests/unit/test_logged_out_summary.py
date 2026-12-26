@@ -23,6 +23,8 @@ def _e(probe_class: Any = None, **kw: Any) -> LoggedOutEntry:
         "method": "GET",
         "graphql": False,
         "recorded_size": 100,
+        "recorded_status": 200,
+        "recorded_media_type": "application/json",
     }
     values.update(kw)
     return LoggedOutEntry(probe_class=probe_class, **values)
@@ -59,6 +61,10 @@ def test_the_suggested_check_is_the_smallest_caught_get() -> None:
             small,
             _e("rejected", method="POST", entry_index=6, recorded_size=10),
             _e("empty_data", graphql=True, entry_index=7),
+            _e("rejected", entry_index=8, recorded_size=20, recorded_media_type="text/html"),
+            _e("rejected", entry_index=9, recorded_size=20, recorded_status=None),
+            _e("rejected", entry_index=10, recorded_size=20, recorded_status=403),
+            _e("rejected", entry_index=11, recorded_size=0),
         )
     )
     assert s.suggested == small
@@ -70,10 +76,24 @@ def test_a_size_tie_goes_to_the_earlier_entry() -> None:
 
 
 def test_without_a_caught_get_the_graphql_empty_data_with_fewest_paths_wins() -> None:
-    fewest = _e("empty_data", method="POST", graphql=True, entry_index=9, emptied_count=1)
+    fewest = _e(
+        "empty_data",
+        method="POST",
+        graphql=True,
+        entry_index=9,
+        emptied_paths=("data.viewer",),
+        emptied_count=1,
+    )
     s = summarize(
         _out(
-            _e("empty_data", method="POST", graphql=True, entry_index=2, emptied_count=3),
+            _e(
+                "empty_data",
+                method="POST",
+                graphql=True,
+                entry_index=2,
+                emptied_paths=("data.cart",),
+                emptied_count=3,
+            ),
             fewest,
             _e("login_page", login_signal="auth_path", entry_index=1),
         )
@@ -87,8 +107,7 @@ def test_no_candidate_means_no_suggestion() -> None:
     )
     assert s.suggested is None
     assert describe_summary(s)[1] == (
-        "suggested session check: none: no probed endpoint answers a dead session "
-        "in a way request_json or a GraphQL data check reads"
+        "suggested session check: none chosen; see the note on each endpoint"
     )
 
 
@@ -146,7 +165,7 @@ def test_every_probed_endpoint_rejected_warns_of_bot_defence() -> None:
                 emptied_paths=("data",),
                 emptied_count=2,
             ),
-            "logged out: 200 application/json, empty_data (data, 1 more not shown)",
+            "logged out: 200 application/json, empty_data (data, 1 more)",
         ),
         (
             _e(
@@ -212,9 +231,12 @@ def test_an_empty_data_suggestion_names_its_first_path() -> None:
     )
 
 
-def test_an_empty_data_suggestion_with_held_back_paths() -> None:
-    s = summarize(_out(_e("empty_data", method="POST", graphql=True, emptied_count=2)))
-    assert describe_summary(s)[1].endswith("empty_data: check the field it empties")
+@pytest.mark.parametrize(
+    "emptied", [{"emptied_count": 2}, {"emptied_lists": ("data.orders",), "emptied_count": 1}]
+)
+def test_empty_data_with_no_named_path_is_not_suggested(emptied: dict[str, Any]) -> None:
+    entry = _e("empty_data", method="POST", graphql=True, **emptied)
+    assert summarize(_out(entry)).suggested is None
 
 
 def test_a_login_form_suggestion_and_the_empty_run() -> None:
@@ -245,5 +267,57 @@ def test_the_warning_lines() -> None:
 def test_empty_data_behind_a_status_error_is_not_suggested(
     status: int | None, suggested: bool
 ) -> None:
-    entry = _e("empty_data", method="POST", graphql=True, final_status=status, emptied_count=1)
+    entry = _e(
+        "empty_data",
+        method="POST",
+        graphql=True,
+        final_status=status,
+        emptied_paths=("data.viewer",),
+        emptied_count=1,
+    )
     assert summarize(_out(entry)).suggested == (entry if suggested else None)
+
+
+def _errors(**kw: Any) -> LoggedOutEntry:
+    values: dict[str, Any] = {
+        "endpoint_key": "POST /graphql (Cart)",
+        "method": "POST",
+        "graphql": True,
+        "final_status": 200,
+    }
+    return _e("graphql_error", **{**values, **kw})
+
+
+def test_a_graphql_error_is_suggested_when_nothing_better_is() -> None:
+    small = _errors(entry_index=4, recorded_size=20)
+    s = summarize(_out(_errors(entry_index=1), small, _e("same_as_logged_in", entry_index=2)))
+    assert s.suggested == small
+    assert describe_summary(s)[1] == (
+        "suggested session check: POST /graphql (Cart), graphql_error: "
+        'if body.get("errors") and body.get("data") is None: raise SessionRejectedError(...)'
+    )
+    emptied = _e(
+        "empty_data", graphql=True, entry_index=9, emptied_paths=("data.viewer",), emptied_count=1
+    )
+    assert summarize(_out(small, emptied)).suggested == emptied
+
+
+@pytest.mark.parametrize("kw", [{"final_status": 400}, {"recorded_status": None}])
+def test_a_graphql_error_that_proves_nothing_is_not_suggested(kw: dict[str, Any]) -> None:
+    assert summarize(_out(_errors(**kw))).suggested is None
+
+
+def test_describe_shows_at_most_five_emptied_names() -> None:
+    names = tuple(f"data.field{letter}" for letter in "ABCDEF")
+    entry = _e(
+        "empty_data",
+        first_status=200,
+        final_status=200,
+        emptied_paths=names[:4],
+        emptied_lists=names[4:],
+        emptied_count=8,
+    )
+    assert describe(entry) == (
+        "logged out: 200, empty_data (data.fieldA, data.fieldB, data.fieldC, data.fieldD, "
+        "data.fieldE, 3 more)"
+    )

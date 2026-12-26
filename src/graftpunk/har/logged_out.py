@@ -22,9 +22,16 @@ from urllib.parse import urlsplit
 from graftpunk.contracts import UnknownSchemaError, current_schema, refuse_unknown_schema
 from graftpunk.har.documents import is_json_media_type, is_login_document, rejected_status
 from graftpunk.har.model import RowRef, shape_of
-from graftpunk.har.paths import is_auth_path, normal_host, printable_name, template_path
+from graftpunk.har.paths import (
+    bare_path,
+    is_auth_path,
+    normal_host,
+    printable_name,
+    template_path,
+)
 
 __all__ = [
+    "GRAPHQL_ERROR_CHECK",
     "LOGGED_OUT_FILE",
     "NOT_PROBED_REASONS",
     "PROBE_CLASSES",
@@ -46,6 +53,7 @@ __all__ = [
     "classify",
     "describe",
     "describe_summary",
+    "emptied_names",
     "entries_from",
     "join",
     "read_logged_out",
@@ -96,8 +104,15 @@ RuntimeCall = Literal["request_json", "request_text"]
 RuntimeErrorName = Literal["SessionRejectedError", "UnexpectedResponseError"]
 
 _HTML_MEDIA_TYPES = frozenset({"text/html", "application/xhtml+xml"})
+GRAPHQL_ERROR_CHECK: Final = (
+    'if body.get("errors") and body.get("data") is None: raise SessionRejectedError(...)'
+)
+"""The check for a ``graphql_error`` answer, as a stub's note and the suggested
+session check both word it."""
+
 # The depth the emptied-path walk stops at, the spec's "depth 3".
 _EMPTY_DATA_DEPTH = 3
+_MAX_EMPTIED_SHOWN = 5
 
 
 @dataclass(frozen=True)
@@ -185,7 +200,11 @@ class LoggedOutEntry:
     media_type: str = ""
     body_length: int | None = None
     offsite_host: str = ""
+    # Paths null, missing, or {} logged out (or [] where the recording held no list),
+    # and apart from them the lists answered [], which a live session with nothing
+    # in them answers too. emptied_count counts both, and the names not stored.
     emptied_paths: tuple[str, ...] = ()
+    emptied_lists: tuple[str, ...] = ()
     emptied_count: int = 0
 
     def __post_init__(self) -> None:
@@ -203,6 +222,7 @@ class LoggedOutEntry:
             or self.body_length is not None
             or self.offsite_host
             or self.emptied_paths
+            or self.emptied_lists
             or self.emptied_count
         ):
             raise ValueError("a not-probed entry holds no response facts")
@@ -217,6 +237,8 @@ class RunFacts:
 
 
 _MISSING = object()
+# An emptied path, and whether it is a list answered [].
+_Emptied = tuple[tuple[str, ...], bool]
 
 
 def _is_filled(value: object) -> bool:
@@ -234,7 +256,7 @@ def _walk(
     out: object,
     path: tuple[str, ...],
     depth: int,
-    emptied: list[tuple[str, ...]],
+    emptied: list[_Emptied],
 ) -> bool:
     """Append each emptied path under *path*; return True when a path under it
     still holds a value logged out."""
@@ -247,7 +269,7 @@ def _walk(
         child = out.get(key, _MISSING) if isinstance(out, dict) else _MISSING
         here = (*path, str(key))
         if _is_emptied(child):
-            emptied.append(here)
+            emptied.append((here, isinstance(value, list) and child == []))
         elif isinstance(value, dict) and isinstance(child, dict) and depth + 1 < _EMPTY_DATA_DEPTH:
             kept = _walk(value, child, here, depth + 1, emptied) or kept
         else:
@@ -292,30 +314,37 @@ def _status_class(response: ProbeResponse) -> ProbeClass | None:
     return None
 
 
-def _json_class(text: str, recorded: LoggedInRecording) -> tuple[ProbeClass, list[tuple[str, ...]]]:
+def _json_class(text: str, recorded: LoggedInRecording) -> tuple[ProbeClass, list[_Emptied]]:
     """The class of a JSON answer, and the emptied paths when it is ``empty_data``."""
     parsed, out = _loads(text)
     if not parsed:
         return "other", []
-    if _is_graphql_error(out):
-        return "graphql_error", []
     readable, recorded_json = _loads(recorded.body)
+    # An operation that answers with errors logged in too tells nothing by them.
+    if _is_graphql_error(out) and not _is_graphql_error(recorded_json):
+        return "graphql_error", []
     if not readable:
         return "other", []
     # A list or scalar on either side has no named paths to empty, and a check
     # written as body["data"]["viewer"] would fail on it.
     if isinstance(recorded_json, dict) and isinstance(out, dict):
-        emptied: list[tuple[str, ...]] = []
+        emptied: list[_Emptied] = []
         if not _walk(recorded_json, out, (), 0, emptied) and emptied:
             return "empty_data", emptied
-    if shape_of(out) == shape_of(recorded_json):
+    if shape_of(out, max_keys=None) == shape_of(recorded_json, max_keys=None):
         return "same_as_logged_in", []
     return "other", []
 
 
+def _is_login_recording(recorded: LoggedInRecording) -> bool:
+    """True when the logged-in page holds a login form itself (a login modal on every
+    page), so that form logged out shows nothing."""
+    return not is_json_media_type(recorded.media_type) and is_login_document(recorded.body or "")
+
+
 def _classify_response(
     response: ProbeResponse, recorded: LoggedInRecording
-) -> tuple[ProbeClass, LoginSignal | None, list[tuple[str, ...]]]:
+) -> tuple[ProbeClass, LoginSignal | None, list[_Emptied]]:
     """The spec's classes, decided in its order on the final response."""
     status = response.final_status
     if rejected_status(status):
@@ -324,9 +353,9 @@ def _classify_response(
         return "redirect_offsite", None, []
     is_json = is_json_media_type(response.media_type)
     if status < 400 and not is_json:
-        if is_login_document(response.text):
+        if is_login_document(response.text) and not _is_login_recording(recorded):
             return "login_page", "login_form", []
-        if is_auth_path(urlsplit(response.final_url).path):
+        if is_auth_path(bare_path(urlsplit(response.final_url).path)):
             return "login_page", "auth_path", []
     status_class = _status_class(response)
     if status_class is not None:
@@ -357,6 +386,12 @@ def classify(response: ProbeOutcome, recorded: LoggedInRecording) -> LoggedOutEn
             not_probed=response.reason,
         )
     probe_class, login_signal, emptied = _classify_response(response, recorded)
+    # Stored paths are dot-joined, so a key holding a dot cannot be named.
+    named = [
+        (".".join(path), is_list)
+        for path, is_list in emptied
+        if all(printable_name(part) and "." not in part for part in path)
+    ]
     return LoggedOutEntry(
         recorded.endpoint_key,
         recorded.entry_index,
@@ -373,12 +408,8 @@ def classify(response: ProbeOutcome, recorded: LoggedInRecording) -> LoggedOutEn
         media_type=response.media_type,
         body_length=response.body_length,
         offsite_host=response.offsite_host,
-        # Stored paths are dot-joined, so a key holding a dot cannot be named.
-        emptied_paths=tuple(
-            ".".join(path)
-            for path in emptied
-            if all(printable_name(part) and "." not in part for part in path)
-        ),
+        emptied_paths=tuple(name for name, is_list in named if not is_list),
+        emptied_lists=tuple(name for name, is_list in named if is_list),
         emptied_count=len(emptied),
     )
 
@@ -417,7 +448,9 @@ def runtime_raises(entry: LoggedOutEntry, call: RuntimeCall) -> RuntimeErrorName
     One known gap: an ``other`` answer that declares JSON but does not parse
     gets None, while ``request_json`` raises ``UnexpectedResponseError`` on a
     malformed body. The probe stops reading at 256 KiB and cannot tell its own
-    cut from a body the site sent malformed, so it does not claim the error."""
+    cut from a body the site sent malformed, so it does not claim the error.
+    Another: an answer whose login form the recording held too is not classed by
+    that form, while ``request_json`` raises ``SessionRejectedError`` on both."""
     if entry.probe_class == "rejected":
         return "SessionRejectedError"
     if call != "request_json":
@@ -478,26 +511,52 @@ def _rank(entry: LoggedOutEntry, measure: int) -> tuple[int, int]:
     return (measure, index)
 
 
+def _has_json_baseline(entry: LoggedOutEntry) -> bool:
+    """True when the endpoint answered a live session with JSON, so what a plugin
+    calls it with succeeds until the session dies."""
+    status = entry.recorded_status
+    return (
+        status is not None
+        and 200 <= status < 300
+        and is_json_media_type(entry.recorded_media_type)
+        and entry.recorded_size > 0
+    )
+
+
+def _reaches_the_body(entry: LoggedOutEntry) -> bool:
+    # A status error is raised before the body is read, so no data check runs.
+    return entry.final_status is None or entry.final_status < 400
+
+
 def _suggest(entries: Sequence[LoggedOutEntry]) -> LoggedOutEntry | None:
+    """The endpoint whose logged-out answer tells a dead session best: a GET
+    ``request_json`` rejects by itself, else a GraphQL query with a field to check,
+    else one that answers with errors and no data. None when there is none a live
+    session is known to pass."""
     caught = [
         entry
         for entry in entries
         if entry.method == "GET"
         and entry.probe_class is not None
+        and _has_json_baseline(entry)
         and runtime_catches(entry, "request_json")
     ]
     if caught:
         return min(caught, key=lambda entry: _rank(entry, entry.recorded_size))
-    # A status error is raised before the body is read, so no data check runs.
+    queries = [entry for entry in entries if entry.graphql and _reaches_the_body(entry)]
+    # An emptied list is no check: a live session may have none of what it lists.
     emptied = [
-        entry
-        for entry in entries
-        if entry.graphql
-        and entry.probe_class == "empty_data"
-        and (entry.final_status is None or entry.final_status < 400)
+        entry for entry in queries if entry.probe_class == "empty_data" and entry.emptied_paths
     ]
     if emptied:
         return min(emptied, key=lambda entry: _rank(entry, entry.emptied_count))
+    errors = [
+        entry
+        for entry in queries
+        if entry.probe_class == "graphql_error" and entry.recorded_status is not None
+    ]
+    if errors:
+        return min(errors, key=lambda entry: _rank(entry, entry.recorded_size))
     return None
 
 
@@ -525,14 +584,24 @@ def summarize(logged_out: LoggedOut, *, unjoined: int = 0) -> LoggedOutSummary:
     )
 
 
+def emptied_names(entry: LoggedOutEntry) -> str:
+    """The names of what *entry* emptied, at most five of them, then how many more
+    there are; empty when no name is stored."""
+    names = (*entry.emptied_paths, *entry.emptied_lists)
+    shown = names[:_MAX_EMPTIED_SHOWN]
+    if not shown:
+        return ""
+    more = entry.emptied_count - len(shown)
+    return ", ".join((*shown, f"{more} more") if more > 0 else shown)
+
+
 def _class_label(entry: LoggedOutEntry) -> str:
     if entry.probe_class == "login_page":
         return f"login_page ({entry.login_signal})"
     if entry.probe_class == "empty_data":
-        shown = ", ".join(entry.emptied_paths)
-        hidden = entry.emptied_count - len(entry.emptied_paths)
-        if hidden > 0:
-            shown = f"{shown}, {hidden} more not shown" if shown else f"{hidden} not shown"
+        shown = emptied_names(entry)
+        if not shown and entry.emptied_count:
+            shown = f"{entry.emptied_count} not shown"
         return f"empty_data ({shown})" if shown else "empty_data"
     return str(entry.probe_class)
 
@@ -570,17 +639,12 @@ def _count_line(summary: LoggedOutSummary) -> str:
 def _suggestion_line(entry: LoggedOutEntry | None) -> str:
     prefix = "suggested session check: "
     if entry is None:
-        return (
-            f"{prefix}none: no probed endpoint answers a dead session in a way "
-            "request_json or a GraphQL data check reads"
-        )
+        return f"{prefix}none chosen; see the note on each endpoint"
     if entry.probe_class == "empty_data":
-        action = (
-            f"check that {entry.emptied_paths[0]} is not empty"
-            if entry.emptied_paths
-            else "check the field it empties"
-        )
+        action = f"check that {entry.emptied_paths[0]} is not empty"
         return f"{prefix}{entry.endpoint_key}, empty_data: {action}"
+    if entry.probe_class == "graphql_error":
+        return f"{prefix}{entry.endpoint_key}, graphql_error: {GRAPHQL_ERROR_CHECK}"
     action = "request_json raises SessionRejectedError on a dead session there"
     return f"{prefix}{entry.endpoint_key}, {_class_label(entry)}: {action}"
 
@@ -643,6 +707,7 @@ def _entry_json(entry: LoggedOutEntry) -> dict[str, Any]:
         "body_length": entry.body_length,
         "offsite_host": entry.offsite_host,
         "emptied_paths": list(entry.emptied_paths),
+        "emptied_lists": list(entry.emptied_lists),
         "emptied_count": entry.emptied_count,
     }
 
@@ -726,6 +791,7 @@ def _parse_entry(value: object) -> LoggedOutEntry:
         body_length=_maybe_number(value["body_length"]),
         offsite_host=_text(value["offsite_host"]),
         emptied_paths=_texts(value["emptied_paths"]),
+        emptied_lists=_texts(value["emptied_lists"]),
         emptied_count=_number(value["emptied_count"]),
     )
 

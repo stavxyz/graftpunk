@@ -78,7 +78,14 @@ from graftpunk.har.graphql import (
     FilledDocument,
     filled_document,
 )
-from graftpunk.har.logged_out import RuntimeCall, runtime_catches, runtime_raises
+from graftpunk.har.logged_out import (
+    GRAPHQL_ERROR_CHECK,
+    LoggedOutEntry,
+    RuntimeCall,
+    emptied_names,
+    runtime_catches,
+    runtime_raises,
+)
 from graftpunk.har.naming import capture_filename, capture_slug
 from graftpunk.har.paths import (
     normal_host,
@@ -2202,9 +2209,19 @@ def _logged_out_notes(endpoint: Endpoint, call: RuntimeCall) -> list[str]:
     not probed or its class calls for no advice. The exception a note names is
     :func:`runtime_raises`'s answer. Paths and key names come from the run's files,
     so each is made safe to sit in a comment."""
-    entry = endpoint.logged_out
-    if entry is None:
+    if endpoint.logged_out is None:
         return []
+    notes = _logged_out_advice(endpoint.logged_out, call)
+    if notes and endpoint.logged_out.recorded_status is None:
+        notes.append(
+            "The run holds no successful logged-in answer from this endpoint to compare with, "
+            "so a live session may be answered the same way."
+        )
+    return notes
+
+
+def _logged_out_advice(entry: LoggedOutEntry, call: RuntimeCall) -> list[str]:
+    """What :func:`_logged_out_notes` says about *entry*'s answer itself."""
     # Both calls raise a status error before reading the body, so advice about the
     # answer would never run; a rejection is the one status they read as a session.
     status = entry.final_status
@@ -2237,17 +2254,27 @@ def _logged_out_notes(endpoint: Endpoint, call: RuntimeCall) -> list[str]:
     # request_text hands a JSON answer back unparsed.
     as_text = "request_text returns as text, deciding by status alone; parse what it returns"
     if entry.probe_class == "empty_data":
-        paths = entry.emptied_paths
-        shown = f"{entry.emptied_count} unnamed field(s)"
+        paths, lists = entry.emptied_paths, entry.emptied_lists
+        shown = _comment_safe(emptied_names(entry)) or f"{entry.emptied_count} unnamed field(s)"
+        if not paths and lists and len(lists) == entry.emptied_count:
+            one = len(lists) == 1
+            return [
+                f"Logged out, this endpoint answers {status} with "
+                f"{'an empty list' if one else 'empty lists'} at {shown}. "
+                f"The {'list' if one else 'lists'} may also be empty with a live session, so "
+                f"{'it' if one else 'they'} cannot tell a dead session (gp observe probe)."
+            ]
         condition = ""
         if paths:
-            shown = _comment_safe(", ".join(paths))
             *parents, last = (quoted_literal(key) for key in paths[0].split("."))
             holder = "body" + "".join(f"[{key}]" for key in parents)
             # .get(), because a key the logged-out answer lacks is one it emptied.
             condition = _comment_safe(f"not {holder}.get({last})")
         check = f"if {condition}: raise SessionRejectedError(...)"
-        fallback = "check the field that is empty logged out"
+        fallback = (
+            "check the field that is empty logged out, unless it is a list, which may also be "
+            "empty with a live session"
+        )
         opening = f"{lead} this endpoint answers {status} with {shown} empty, which"
         if call == "request_json":
             advice = f"check it, for example: {check}" if condition else fallback
@@ -2259,17 +2286,14 @@ def _logged_out_notes(endpoint: Endpoint, call: RuntimeCall) -> list[str]:
         )
         return [f"{opening} {as_text} {advice}"]
     if entry.probe_class == "graphql_error":
-        check = (
-            'if body.get("errors") and body.get("data") is None: raise SessionRejectedError(...)'
-        )
         if call == "request_json":
             return [
                 f"{lead} this operation answers with GraphQL errors and no data, which "
-                f"request_json returns as JSON; check it, for example: {check}"
+                f"request_json returns as JSON; check it, for example: {GRAPHQL_ERROR_CHECK}"
             ]
         return [
             f"{lead} this endpoint answers with GraphQL errors and no data, which {as_text} "
-            f"and check it, for example: body = json.loads(text), then {check}"
+            f"and check it, for example: body = json.loads(text), then {GRAPHQL_ERROR_CHECK}"
         ]
     if entry.probe_class == "html_for_non_html":
         if call == "request_text":
