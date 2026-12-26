@@ -78,6 +78,7 @@ from graftpunk.har.graphql import (
     FilledDocument,
     filled_document,
 )
+from graftpunk.har.logged_out import RuntimeCall, runtime_catches, runtime_raises
 from graftpunk.har.naming import capture_filename, capture_slug
 from graftpunk.har.paths import (
     normal_host,
@@ -1772,6 +1773,7 @@ def _render_graphql_stub(
         *_graphql_operation_notes(endpoint),
         *_recording_gap_notes(endpoint, "", spellings),
         *flag_notes,
+        *_logged_out_notes(endpoint, "request_json"),
     ]
     for note in notes:
         lines.extend(wrapped_comment_lines(note, indent=len(L2)))
@@ -1932,7 +1934,11 @@ def _render_command_stub(
                 indent=len(L2),
             )
         )
-    for note in [*_recording_gap_notes(endpoint, bodies_where, spellings), *flag_notes]:
+    for note in [
+        *_recording_gap_notes(endpoint, bodies_where, spellings),
+        *flag_notes,
+        *_logged_out_notes(endpoint, call),
+    ]:
         lines.extend(wrapped_comment_lines(note, indent=len(L2)))
     for field_name, reason in sorted(undeclared.items()):
         lines.extend(
@@ -2188,6 +2194,81 @@ def render_command(
         files=tuple(_graphql_files([command]).items()),
         helper=helper,
     )
+
+
+def _logged_out_notes(endpoint: Endpoint, call: RuntimeCall) -> list[str]:
+    """The note a stub carries about what its endpoint answered logged out (``gp
+    observe probe``), for a stub that sends with *call*; empty when the endpoint was
+    not probed or its class calls for no advice. The exception a note names is
+    :func:`runtime_raises`'s answer. Paths and key names come from the run's files,
+    so each is made safe to sit in a comment."""
+    entry = endpoint.logged_out
+    if entry is None:
+        return []
+    if runtime_catches(entry, call):
+        answered = (
+            f"HTTP {entry.final_status}" if entry.probe_class == "rejected" else "a login form"
+        )
+        return [
+            f"Logged out, this endpoint answered {answered}: {call} raises "
+            "SessionRejectedError then, so it needs no session check of its own (gp observe "
+            "probe)."
+        ]
+    raised = runtime_raises(entry, call)
+    lead = f"{GP_FILL_MARKER}: logged out,"
+    if entry.probe_class == "login_page":
+        if call == "request_text":
+            return [
+                f"{lead} this endpoint answers a login page, and request_text decides by "
+                "status alone, so it returns that page on a dead session; check the text and "
+                "raise SessionRejectedError(...)."
+            ]
+        if entry.login_signal == "auth_path" and raised == "UnexpectedResponseError":
+            path = entry.location.path if entry.location else ""
+            where = f", {_comment_safe(path)}," if path else ""
+            return [
+                f"{lead} this endpoint ends on an auth path{where} with a page that holds no "
+                f"password form, so {call} raises {raised} there, not SessionRejectedError; "
+                "catch it and raise SessionRejectedError(...) for a dead session."
+            ]
+    if entry.probe_class == "empty_data":
+        paths = entry.emptied_paths
+        if paths:
+            shown = _comment_safe(", ".join(paths))
+            keys = "".join(f"[{quoted_literal(key)}]" for key in paths[0].split("."))
+            example = f"if not body{_comment_safe(keys)}: raise SessionRejectedError(...)"
+        else:
+            shown = f"{entry.emptied_count} unnamed field(s)"
+            example = "check the field that is empty logged out"
+        return [
+            f"{lead} this endpoint answers {entry.final_status} with {shown} empty, which no "
+            f"status check sees; check it, for example: {example}"
+        ]
+    if entry.probe_class == "graphql_error":
+        return [
+            f"{lead} this operation answers with GraphQL errors and no data, which "
+            'request_json returns as JSON; check it, for example: if body.get("errors") and '
+            'body.get("data") is None: raise SessionRejectedError(...)'
+        ]
+    if entry.probe_class == "html_for_non_html":
+        if call == "request_text":
+            return [
+                f"{lead} this endpoint answers an HTML page where the recording held another "
+                "type, and status alone will not catch a dead session here; check the text and "
+                "raise SessionRejectedError(...)."
+            ]
+        if raised == "UnexpectedResponseError":
+            return [
+                f"{lead} this endpoint answers an HTML page that is not a login form, so "
+                f"{call} raises {raised}, not SessionRejectedError, on a dead session; catch "
+                "it and raise SessionRejectedError(...) for a dead session."
+            ]
+    if entry.probe_class == "same_as_logged_in":
+        return [
+            "Logged out, this endpoint answers the same shape as logged in: it is public and "
+            "cannot tell a dead session (gp observe probe)."
+        ]
+    return []
 
 
 def _recording_gap_notes(

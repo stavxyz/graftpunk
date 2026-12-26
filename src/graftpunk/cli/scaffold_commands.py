@@ -54,6 +54,7 @@ from graftpunk.devtools.scaffold.render import (
 from graftpunk.devtools.scaffold.selection import CommandSelectionError
 from graftpunk.devtools.scaffold.write import InvalidChangeError
 from graftpunk.har.digest import DigestSource, digest
+from graftpunk.har.logged_out import describe_summary
 from graftpunk.har.parser import HARParseError
 
 _BackendName = Literal["nodriver", "selenium"]
@@ -317,13 +318,22 @@ def plugin_new(
 
 
 def _print_next_steps(spec: ScaffoldSpec) -> None:
-    """Name the fixture each generated endpoint test looks for.
+    """Print what the run answered logged out, then name the fixture each generated
+    endpoint test looks for.
 
     A ``--from-run`` project's suite fails on its first run until those files
     exist, and nothing in the output said so. The
     paths come from the same rule the generated tests use, so this list is what
     ``FixtureSession`` will go looking for.
     """
+    if spec.digest is not None:
+        lines = []
+        if spec.digest.logged_out_summary is not None:
+            lines.extend(describe_summary(spec.digest.logged_out_summary))
+        if spec.digest.logged_out_ignored is not None:
+            lines.append(spec.digest.logged_out_ignored.line)
+        for line in lines:
+            console.print(escape(line), soft_wrap=True, highlight=False)
     targets = fixture_paths(spec)
     if not targets:
         return
