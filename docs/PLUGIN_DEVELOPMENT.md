@@ -1132,9 +1132,9 @@ requests, redirects included, from 0 to 3600 (1.0 by default).
 The requests go to the live site from your machine. A site can count them against
 its rate limit or its bot protection, and a site that judges by address could then
 refuse a session signed in from the same machine. Whether a given site does so was
-not measured. The delay between requests and the stop at the first 429 keep the
-number small; on a site where a refused session is costly, lower `--limit`, or do
-not probe it.
+not measured. The delay keeps the rate low, `--limit` caps the number of endpoints,
+and the probe stops at the first 429. On a site where a refused session is costly,
+lower `--limit`, or do not probe it.
 
 Each probed endpoint gets
 one of its recorded requests: a `GET`, or a GraphQL `POST` whose every operation
@@ -1287,7 +1287,8 @@ endpoint it keeps:
 - `withheld_headers`, the custom headers and `X-Requested-With`, when the recording
   sent them and the probe did not, and `withheld_unnamed`, how many more there are
   whose name the digest does not print. The headers a browser adds by itself, such as
-  `If-None-Match`, `Range`, `DNT`, and `Device-Memory`, are not among them.
+  `If-None-Match`, `Range`, `DNT`, and `Device-Memory`, are not among them, and
+  neither are `traceparent`, `tracestate`, `baggage`, and `sentry-trace`.
   `Referer` and `Origin` are withheld too and are not listed: a browser sends them
   on nearly every request, so they would put every refusal in doubt. A site that
   refuses for lack of one of them reads as `rejected` with no such doubt.

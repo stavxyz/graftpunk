@@ -25,7 +25,7 @@ import ast
 import io
 import re
 import tokenize
-from collections.abc import Collection, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -53,6 +53,7 @@ from graftpunk.devtools.scaffold.render import (
     GRAPHQL_HELPER,
     OtherHostCommand,
     RenderedCommand,
+    graphql_files,
     render_command,
 )
 from graftpunk.devtools.scaffold.selection import (
@@ -231,19 +232,6 @@ def _document_to_write(path: Path, source: str, identifier: str) -> bool:
     return True
 
 
-def _refuse_case_twin(path: Path, planned: Collection[Path], identifier: str) -> None:
-    """Refuse *path* when one of the *planned* documents differs from it in case alone:
-    :func:`_document_to_write`'s rule, for files not written yet."""
-    for other in planned:
-        if other != path and str(other).casefold() == str(path).casefold():
-            raise CommandInsertError(
-                f"{identifier} would write its GraphQL document to {path.name}, a name that "
-                f"differs in case alone from {other.name}, which another of these commands "
-                "writes; add one, rename its file and the document= its command passes, then "
-                "add the other."
-            )
-
-
 def _refuse_taken_name(plugin: PluginView, tree: ast.Module, command: PlannedCommand) -> None:
     name = command.name_pin or command.registered_name
     candidates = {command.identifier, command.registered_name}
@@ -282,11 +270,11 @@ def add_commands(
     Raises:
         CommandInsertError: The target plugin's module is defective, no entry
             point has that name, the command name is taken (as a method name, a
-            CLI name, or a name the module already binds at top level), two of
-            the selections write GraphQL documents whose names differ in case alone, the
-            plugin class's body starts on the ``class`` line, or the module's
-            imports are in a shape ``with_import`` does not place into.
-        CommandSelectionError: See :func:`planned_commands`.
+            CLI name, or a name the module already binds at top level), the plugin
+            class's body starts on the ``class`` line, or the module's imports are
+            in a shape ``with_import`` does not place into.
+        CommandSelectionError: See :func:`planned_commands` and
+            :func:`~graftpunk.devtools.scaffold.render.graphql_files`.
         NotAPluginProjectError: *root* is not a plugin project.
         PluginProjectError: See :func:`read_project`.
         ScaffoldWriteError: The write failed; the module was restored first, or
@@ -305,6 +293,7 @@ def add_commands(
             f"its entry points are: {names}."
         )
     commands = planned_commands(d, selections)
+    graphql_files(commands)  # refuses two different documents for one file
     module = root / plugin.module_path
     original = read_original(module)
     tree = ast.parse(original)
@@ -334,7 +323,6 @@ def add_commands(
         stub_lines += ["", *_reindented(rendered.lines, indent_unit)]
         for where, content in rendered.files:
             path = module.parent / where
-            _refuse_case_twin(path, documents, command.identifier)
             if _document_to_write(path, original, command.identifier):
                 documents[path] = content
     at = insertion_line(plugin, lines, indent_unit)

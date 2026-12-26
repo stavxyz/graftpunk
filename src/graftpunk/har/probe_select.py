@@ -20,7 +20,6 @@ from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from urllib.parse import parse_qsl, urlsplit
 
-from graftpunk.client_headers import REQUEST_STATE_HEADERS
 from graftpunk.har.digest import (
     Endpoint,
     RunDigest,
@@ -67,9 +66,8 @@ __all__ = [
 
 _SENT_HEADERS = ("User-Agent", "Accept", "Accept-Language")
 # Custom to the digest and no doubt about a refusal: the session itself, and what the
-# browser adds for a request's state, for a setting of its user's, or as a hint about
-# its device and connection.
-_NOT_COUNTED_AS_WITHHELD = REQUEST_STATE_HEADERS | {
+# browser adds for a setting of its user's or as a hint about its device and connection.
+_NOT_COUNTED_AS_WITHHELD = {
     *("authorization", "proxy-authorization"),
     *("dnt", "sec-gpc", "save-data"),
     *("dpr", "device-memory", "downlink", "ect", "rtt", "viewport-width", "width"),

@@ -23,6 +23,7 @@ import os
 import re
 import stat
 import tomllib
+import warnings
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
@@ -1080,9 +1081,11 @@ def _markers_looked_for(text: str) -> set[int]:
     if GP_FILL_MARKER not in text:
         return set()
     try:
-        tree = ast.parse(text)
-    except (SyntaxError, ValueError):
-        return set()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # an invalid escape in the author's test
+            tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return set()  # the last two: an expression nested too deep to parse
     looked_for = {
         node.left.lineno
         for node in ast.walk(tree)
@@ -1090,6 +1093,7 @@ def _markers_looked_for(text: str) -> set[int]:
         and isinstance(node.ops[0], ast.In | ast.NotIn)
         and isinstance(node.left, ast.Constant)
         and node.left.value == GP_FILL_MARKER
+        and GP_FILL_MARKER in (ast.get_source_segment(text, node.left) or "")
     }
     lines = source_lines(text)
     return {number for number in looked_for if lines[number - 1].count(GP_FILL_MARKER) == 1}

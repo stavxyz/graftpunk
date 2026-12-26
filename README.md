@@ -473,7 +473,7 @@ gp plugin check
 ```
 
 To keep the project current, `gp plugin upgrade` adds the wiring a newer
-graftpunk expects, and `gp plugin add-command` adds one command from a later
+graftpunk expects, and `gp plugin add-command` adds commands from a later
 recording ([Add a command to an existing
 plugin](https://github.com/stavxyz/graftpunk/blob/main/docs/PLUGIN_DEVELOPMENT.md#add-a-command-to-an-existing-plugin)). When
 the project's plain `graftpunk>=` bound is below the `major.minor.0` of the

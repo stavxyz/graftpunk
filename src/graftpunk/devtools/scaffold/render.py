@@ -110,6 +110,7 @@ __all__ = [
     "class_name_for",
     "graphql_document_file",
     "graphql_document_stem",
+    "graphql_files",
     "fixture_paths",
     "fixtures_root_for",
     "graftpunk_version_floor",
@@ -1513,7 +1514,7 @@ def _document_text(endpoint: Endpoint) -> str | None:
     return "\n".join(header) + "\n" + filled.text if header else filled.text
 
 
-def _graphql_files(planned: list[PlannedCommand]) -> dict[str, str]:
+def graphql_files(planned: list[PlannedCommand]) -> dict[str, str]:
     """Each GraphQL command's document file, relative to the plugin module's
     directory (:func:`_document_text`).
 
@@ -2200,7 +2201,7 @@ def render_command(
         imports=tuple(imports),
         fixture=fixture,
         other_host=_other_host(command.registered_name, target),
-        files=tuple(_graphql_files([command]).items()),
+        files=tuple(graphql_files([command]).items()),
         helper=helper,
     )
 
@@ -2924,7 +2925,7 @@ def render(spec: ScaffoldSpec) -> dict[str, str]:
     planned = _planned(spec)
     package = f"graftpunk_{policy.module_name_for(spec.name)}"
     plugin_module = _render_plugin_module(spec, planned)
-    documents = {f"src/{package}/{where}": text for where, text in _graphql_files(planned).items()}
+    documents = {f"src/{package}/{where}": text for where, text in graphql_files(planned).items()}
     return {**_rendered_files(spec, planned, package, plugin_module), **documents}
 
 

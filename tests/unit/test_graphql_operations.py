@@ -1131,15 +1131,24 @@ class TestTheGeneratedPlugin:
         module = target / "src" / "graftpunk_myshop" / "plugin.py"
         assert "def small(" not in module.read_text()
 
-    @pytest.mark.parametrize("twin", [False, True])
+    @pytest.mark.parametrize(
+        ("second", "slash", "refused"),
+        [("Items", "", False), ("orders", "", True), ("Orders", "/", True)],
+        ids=["two-files", "case-twin", "one-file"],
+    )
     def test_add_command_adds_several_operations_with_one_helper(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, twin: bool
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        second: str,
+        slash: str,
+        refused: bool,
     ) -> None:
-        names = ("Orders", "orders" if twin else "Items")
+        operations = (("Orders", "", "id"), (second, slash, "total"))
         entries = [graphql_har.entries()[0]]
-        for name in names:
-            body = {"operationName": name, "query": f"query {name} {{ orders {{ id }} }}"}
-            entries.append(_graphql_entry(graphql_har.GRAPHQL_URL, body))
+        for name, end, field in operations:
+            body = {"operationName": name, "query": f"query {name} {{ orders {{ {field} }} }}"}
+            entries.append(_graphql_entry(graphql_har.GRAPHQL_URL + end, body))
         _app(tmp_path, monkeypatch, entries)
         target = tmp_path / "out"
         new = ["plugin", "new", "myshop", "--from-run", "myshop", "--dir", str(target)]
@@ -1149,13 +1158,14 @@ class TestTheGeneratedPlugin:
         module = target / "src" / "graftpunk_myshop" / "plugin.py"
         before = module.read_text()
         add = ["plugin", "add-command", "myshop", "--from-run", "myshop", "--dir", str(target)]
-        for index, name in enumerate(names):
-            add += ["--command", f"op{index}=POST /graphql ({name})"]
+        for index, (name, end, _) in enumerate(operations):
+            add += ["--command", f"op{index}=POST /graphql{end} ({name})"]
         added = CliRunner().invoke(main_app, add)
         documents = sorted(p.name for p in target.rglob("*.graphql"))
-        if twin:
+        if refused:
             assert added.exit_code == 1
-            assert "differs in case alone" in " ".join(strip_ansi(added.output).split())
+            output = " ".join(strip_ansi(added.output).split())
+            assert "would write their GraphQL documents to one file" in output
             assert (module.read_text(), documents) == (before, [])
         else:
             assert added.exit_code == 0, added.output
