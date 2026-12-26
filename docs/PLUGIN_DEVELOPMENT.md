@@ -1072,7 +1072,9 @@ endpoint is on another host than the primary one starts its path with that host.
 A request whose URL has a query ends with the query's parameters, such as
 `GET /index.php (query: do=purge_account, uid)`, because the path alone can hide an
 action. At most five names are shown, each with its value only when that is a plain
-word, and then how many are left.
+word, and then how many are left. In the plan and the numbered lines, a path segment,
+an operation's name, or a parameter's name or value that contains a recorded secret of
+4 characters or more is printed as `{hidden}`.
 
 The command prints a numbered line before it sends each endpoint's request. It
 then prints the path of the file it wrote and the summary described under
@@ -1096,8 +1098,8 @@ A request carries the recorded `User-Agent`, and the recorded `Accept` and
 `Content-Type: application/json` on a GraphQL `POST`; and what the HTTP client
 adds itself, such as `Host`. It carries no cookie, neither a recorded one nor
 one the site sets along the way, and none of the recording's `Authorization`,
-`Proxy-Authorization`, `Referer`, `Origin`, or custom headers. `~/.netrc` is not
-used. Proxies come from the environment (`HTTP_PROXY`, `HTTPS_PROXY`,
+`Proxy-Authorization`, `Referer`, `Origin`, `X-Requested-With`, or custom headers.
+`~/.netrc` is not used. Proxies come from the environment (`HTTP_PROXY`, `HTTPS_PROXY`,
 `ALL_PROXY`, and `NO_PROXY`) or, on macOS and Windows when none is set there,
 from the system settings, as requests chooses them. When an endpoint it would probe
 has no recording it may send with a `User-Agent`, the command refuses the run before
@@ -1116,7 +1118,10 @@ http. The other rules below do not apply to a redirect's target, so a redirect t
 a login or a logout path is followed.
 
 The probe stops sending when the site answers 429, or 503 with a `Retry-After`
-header, and marks the endpoints left `rate_limited`. Ctrl+C stops the command
+header, and marks the endpoints left `rate_limited`. It also stops at an answer whose
+headers cannot be read, such as one with two lengths in `Content-Length`, because the
+status is lost and may have been a 429. That request is `request_failed`, and the
+endpoints left are marked `unreadable_answer`. Ctrl+C stops the command
 with exit code 130 and writes nothing, so an earlier probe's file stays as it
 was.
 
@@ -1161,17 +1166,20 @@ A `secret_value` skip has three causes:
 - The URL holds a username or password before its host.
 - A name reads as a credential's, such as `token`, `key`, `code`, `password`,
   `signature`, or `session_id`, whatever its value. In a URL that is the name of a
-  query or path parameter. In a GraphQL body it is the name of a variable, of an
-  argument, or of any other key at any depth. `sortKey`, `cache_key`, and the keys
-  of a group or an order are not credentials, and in a GraphQL body neither is a
-  name that is exactly `key` or `code`, as in `metafield(key: "color")`.
+  query or path parameter. In a GraphQL body it is the name of a variable that is
+  sent or has a default, of an argument, or of any other key at any depth.
+  `sortKey`, `cache_key`, and the keys of a group or an order are not credentials, and in a GraphQL body neither is a
+  name that is exactly `key`, `code`, or `login`, as in `metafield(key: "color")` or
+  `user(login: "ada")`.
 - The URL or the GraphQL body holds a recorded secret: the value of a cookie or
   token the digest flags or of a request header with a credential's name
   (`Authorization`, `X-Api-Key`), or a password the run sent. One of 12 characters
   or more is found anywhere in the path, the query, or the body. One of 6 to 11
   characters counts in a URL only as a whole path segment, parameter name, or
   parameter value. A password counts whatever its length: a short one as such a
-  whole piece of a URL, or as a whole string of a GraphQL body.
+  whole piece of a URL, or as a whole string of a GraphQL body. A flag sent under a
+  password's name (`true`, `false`, `on`, `off`, `yes`, `no`, `0`, or `1`) is no
+  password unless it was typed into a recorded login form's password field.
 
 The rules read the path and the query as recorded and after up to three rounds
 of percent-decoding. The word and credential rules also read the parameters of a
@@ -1223,12 +1231,16 @@ The answers go to `logged-out.json` in the run's directory, readable only by you
 (0600), and a new probe replaces it. It is written to a temporary file there and
 renamed, so a write that fails leaves the earlier answers. It holds no body, query
 value, or cookie, and no value of a header, only the names of the headers that were
-sent and of the custom ones that were not, and whether a proxy was used. For each
+sent and those in `withheld_headers`, and whether a proxy was used. For each
 endpoint it keeps:
 
 - `endpoint_key`, `entry_index`, `method`, `graphql`, and `host`, which say which
   endpoint it is.
-- `withheld_headers`, the custom headers the recording sent and the probe did not.
+- `withheld_headers`, the custom headers and `X-Requested-With`, when the recording
+  sent them and the probe did not. `Referer` and `Origin` are withheld too and are not
+  listed: a browser sends them on nearly every request, so they would put every
+  refusal in doubt. A site that refuses for lack of one of them reads as `rejected`
+  with no such doubt.
 - `recorded_status`, `recorded_media_type`, `recorded_size`, and
   `recorded_json` (whether the body parsed as JSON), which describe the baseline.
   Without one they are null, empty, 0, and false.
@@ -1256,7 +1268,7 @@ its redirects count.
 A request that cannot be made, that waits more than 10 seconds to connect or for
 the answer to begin, or whose connection breaks before the answer's headers is
 marked `request_failed` with the type of the failure, such as `ConnectionError`,
-and the run goes on. The 10-second limit on a body is checked
+and the run goes on, except after an answer whose headers cannot be read. The 10-second limit on a body is checked
 between reads, so the last read can overrun it by 10 seconds. Nothing limits a server
 that keeps sending a byte within each 10 seconds in its response headers or in
 the line that gives a chunk's size; Ctrl+C ends such a run.
@@ -1332,7 +1344,7 @@ an endpoint whose baseline is JSON, chosen in this order:
    there. A list that came back as `[]` is never the check, because a live
    session may have nothing in it either.
 3. A GraphQL query that answers with `errors` and no `data`.
-4. A `GET` that answered 401 or 403 and whose recording sent a custom header. The
+4. A `GET` that answered 401 or 403 and that has `withheld_headers`. The
    line ends with `the refusal may be for a header the probe left out`.
 
 The line names the endpoint's host when that is not the primary one.
@@ -1344,8 +1356,8 @@ suggested session check: none chosen
 ```
 
 A 401 or 403 does not always mean the missing session. A site can refuse a request
-that lacks a custom header such as `X-Api-Key`, which the probe never sends; the
-stub's comment then names the headers the recording had and the probe left out. A
+that lacks a header such as `X-Api-Key` or `X-Requested-With`, which the probe never
+sends; the stub's comment then names the headers the recording had and the probe left out. A
 site with bot defence can refuse the probe itself, which is a plain HTTP client.
 When every probed endpoint answered 401 or 403, a warning after these lines says
 so. Compare with what a logged-in command gets before you rely on the result.
