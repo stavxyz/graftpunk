@@ -324,7 +324,7 @@ async def _select_target(
             raise PluginError(
                 f"{context}: selector '{selector}' {choice.problem or 'changed while it was read'} "
                 f"after {_ELEMENT_WAIT_TIMEOUT:g}s. Narrow the selector to the one element a "
-                "user would act on, or give the step a wait_for naming the state that shows it."
+                "user would act on, or wait first for the state that shows it (a step's wait_for)."
             )
         await asyncio.sleep(_ELEMENT_RETRY_INTERVAL)
 
@@ -386,7 +386,7 @@ async def _clear_field(element: Any, tab: Any, selector: str, index: int = 0) ->
     await element.clear_input()
     current = await _read_field_value(tab, selector, index)
     if current:
-        LOG.debug("login_field_clear_repeated", selector=selector, residual_len=len(current))
+        LOG.debug("login_field_clear_repeated", selector=selector)
         await element.clear_input()
 
 
@@ -416,10 +416,15 @@ async def _fill_field(
     value: str,
     *,
     field_name: str,
-    step_idx: int,
+    step_idx: int | None = None,
     site_name: str = "",
 ) -> None:
     """Type ``value`` into the field at ``selector``, verifying it landed.
+
+    *step_idx* is the declarative login's step; None is a plugin's own call
+    (:func:`fill_field`), whose errors must not point at a step it does not have.
+    Logs say whether the field held nothing or something else, never how long
+    either value is: for a password that would put its length in the log.
 
     Server-rendered sites that re-render the login form shortly after load
     (jQuery/select2 and friends) turn field filling into a race: the handle
@@ -446,22 +451,27 @@ async def _fill_field(
     Raises:
         PluginError: If the field cannot be found, or never accepts the value.
     """
+    if step_idx is None:
+        label = context = f"Field '{field_name}'"
+        not_found_advice = "Check the selector against the live page."
+        not_accepted_advice = "Wait for the form to settle first"
+    else:
+        label = f"Step {step_idx}: Login field '{field_name}'"
+        context = f"Step {step_idx}: login field '{field_name}'"
+        not_found_advice = "Check your plugin's login step configuration."
+        not_accepted_advice = "Try a step-level wait_for on the form"
     last_actual: str | None = None
     warned = False
     for attempt in range(1, _FIELD_FILL_ATTEMPTS + 1):
         target = await _select_target(
             tab,
             selector,
-            context=f"Step {step_idx}: login field '{field_name}'",
+            context=context,
             site_name=site_name,
             warned=warned,
         )
         if target is None:
-            raise PluginError(
-                f"Step {step_idx}: Login field '{field_name}' not found "
-                f"using selector '{selector}'. "
-                "Check your plugin's login step configuration."
-            )
+            raise PluginError(f"{label} not found using selector '{selector}'. {not_found_advice}")
         element, index, warned = target
         try:
             await element.click()
@@ -503,8 +513,7 @@ async def _fill_field(
             field=field_name,
             selector=selector,
             attempt=attempt,
-            expected_len=len(value),
-            actual_len=len(actual),
+            held="something else" if actual else "nothing",
             hint=await _mismatch_hint(tab, selector, index),
         )
 
@@ -513,8 +522,6 @@ async def _fill_field(
             "login_field_value_normalized",
             field=field_name,
             selector=selector,
-            expected_len=len(value),
-            actual_len=len(last_actual),
             hint=(
                 "The field holds a non-empty value that differs from what was typed; "
                 "the site appears to normalise input. Proceeding with the fill."
@@ -523,12 +530,47 @@ async def _fill_field(
         return
 
     raise PluginError(
-        f"Step {step_idx}: Login field '{field_name}' (selector '{selector}') "
+        f"{label} (selector '{selector}') "
         f"did not accept input after {_FIELD_FILL_ATTEMPTS} attempts. "
         "The page appears to replace the form after load; the typed value never "
-        "reached the live element. Try a step-level wait_for on the form, or a "
-        "more specific selector."
+        f"reached the live element. {not_accepted_advice}, or use a more specific selector."
     )
+
+
+async def fill_field(tab: Any, selector: str, value: str, *, name: str = "") -> None:
+    """Fill one field of a page from a plugin's own ``login()``, as gp's logins do.
+
+    Finds the field a user could act on, clears it, types *value*, waits for the
+    page to take the keys, and reads the field back. When the field holds nothing,
+    or something else, it finds the field again and retypes, three attempts in all.
+    A field that ends up holding something else is accepted with a warning, since a
+    site may reformat what is typed. A field that cannot be read back is accepted
+    after one fill.
+
+    For the nodriver tab :meth:`SitePlugin.browser_session` yields. Do not use it on
+    a field whose page moves on by itself once the field is full (some one-time-code
+    boxes): the read-back would find the field gone and look for it again.
+
+    Args:
+        tab: The nodriver tab.
+        selector: A CSS selector for the field.
+        value: The text to type. It is never logged, and neither is its length.
+        name: What errors and logs call the field. Defaults to *selector*.
+
+    Raises:
+        PluginError: The field was not found within 30 seconds, stayed hidden or
+            disabled that long, could not be typed into, or was empty after the last
+            attempt.
+    """
+    field_name = name or selector
+    try:
+        await _fill_field(tab, selector, value, field_name=field_name)
+    except PluginError:
+        raise
+    except Exception as exc:  # broad by design: one error type for a plugin to handle
+        raise PluginError(
+            f"Field '{field_name}' (selector '{selector}') could not be filled: {exc}"
+        ) from exc
 
 
 def _build_token_cache(

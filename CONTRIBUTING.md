@@ -206,6 +206,14 @@ python scripts/correlator_sweep.py --ref v1.46.0 --ref <the branch's base>
 
 Run it after any change to `_ExtraInfoCorrelator` or `_request_headers_match` in `src/graftpunk/observe/capture.py`. It exits 0 when no order is worse in the checkout than in any ref (more entries holding another request's headers, or, where the ref attributed every entry rightly, a role lost or a role missing a header the ref's had), 1 otherwise, and 2 on a usage error. Each line also counts the reads with fewer entries holding another request's headers, the reads where the checkout builds a role the ref did not, and the reads where the ref had an entry holding another request's headers and the checkout, no worse, lost a role or a role's header. It prints, per chain, the reads each side got wrong, so a residual both sides share (two GETs, or a 307 pair, whose sent headers carry the same body evidence) shows as equal counts.
 
+### Does a login fill its fields in this Chrome?
+
+`scripts/fill_field_probe.py` starts one headless Chrome on a temporary profile, opens six pages of its own (one replaces its field while it is typed into, one empties it on every key), and prints what `fill_field` left in each. Run it after a change to how a login finds or fills its fields, and after a nodriver upgrade. It contacts no site and takes about 10 seconds.
+
+```bash
+python scripts/fill_field_probe.py
+```
+
 ### Does a session captured through ChromeDriver send the cookies Chrome sends?
 
 `scripts/chromedriver_cookies.py` starts one headless Chrome through ChromeDriver against two local servers, prints how `driver.get_cookies()` reports a host-only cookie, a `Domain` cookie, and one set by `[::1]`, and compares the cookies a session built from those reports sends to five local hosts with the ones Chrome sent.

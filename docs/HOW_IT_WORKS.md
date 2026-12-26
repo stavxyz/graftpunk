@@ -2037,9 +2037,17 @@ For nodriver (async):
 async def login(self, credentials: dict[str, str]) -> bool:
     async with self.browser_session() as (session, tab):
         await tab.get(f"{self.base_url}/login")
-        # ... async login logic
+        await fill_field(tab, "#email", credentials["username"], name="username")
+        await fill_field(tab, "#pass", credentials["password"], name="password")
+        await (await tab.select("#submit")).click()
+        if await tab.select("#account-menu", timeout=30) is None:
+            raise PluginError("The account page did not appear after sign-in")
     return True
 ```
+
+Raise, as above, when the sign-in did not work: the context manager caches the session of any block that ends without an exception, one that returns `False` included.
+
+`fill_field` (exported from `graftpunk.plugins`, nodriver only) fills a field the way a generated login does: it types into the match a user could act on, reads the field back, and finds it again and retypes when the page replaced the form in between. It raises `PluginError` when the field never takes the value. Typing with `send_keys` alone raises nothing when the characters go nowhere. Do not use it on a field whose page moves on by itself once the field is full, as some one-time-code boxes do: the read-back would find the field gone.
 
 The `browser_session()` and `browser_session_sync()` context managers handle browser lifecycle, cookie transfer, and session caching automatically.
 

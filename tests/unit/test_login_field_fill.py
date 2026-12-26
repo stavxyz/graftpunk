@@ -19,7 +19,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from graftpunk.exceptions import PluginError
-from graftpunk.plugins import login_engine
+from graftpunk.plugins import fill_field, login_engine
 from graftpunk.plugins.login_engine import _fill_field, _read_field_value
 
 pytestmark = pytest.mark.usefixtures("_fast_login_timings", "_no_target_probe")
@@ -314,3 +314,63 @@ class TestFillFieldUnverifiable:
 
         assert tab.select.await_count == 1
         element.send_keys.assert_awaited_once_with("v")
+
+
+class TestPublicFillField:
+    """``graftpunk.plugins.fill_field``: the same fill, for a hand-written login()."""
+
+    @pytest.mark.asyncio
+    async def test_retypes_when_the_page_replaced_the_field(self) -> None:
+        stale, live = _make_element(), _make_element()
+        tab = _make_tab([stale, live], [_rb(""), _rb(""), _rb(""), _rb("alice")])
+
+        await fill_field(tab, "#user", "alice")
+
+        live.send_keys.assert_awaited_once_with("alice")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("name", "called"), [("", "#pw"), ("password", "password")])
+    async def test_a_field_that_stays_empty_raises_without_a_step(
+        self, name: str, called: str
+    ) -> None:
+        tab = _make_tab([_make_element() for _ in range(N)], [_rb("")] * (2 * N))
+
+        with pytest.raises(PluginError, match="did not accept input") as excinfo:
+            await fill_field(tab, "#pw", "hunter2", name=name)
+
+        said = str(excinfo.value)
+        assert said.startswith(f"Field '{called}'")
+        assert "step" not in said.lower()
+        assert "hunter2" not in said
+
+    @pytest.mark.asyncio
+    async def test_a_missing_field_is_named(self) -> None:
+        tab = _make_tab([], [])
+        tab.select = AsyncMock(return_value=None)
+
+        with pytest.raises(PluginError, match=r"Field 'user' not found using selector '#gone'"):
+            await fill_field(tab, "#gone", "x", name="user")
+
+    @pytest.mark.asyncio
+    async def test_a_browser_error_reaches_the_plugin_as_one_type(self) -> None:
+        elements = [_make_element() for _ in range(N)]
+        for el in elements:
+            el.click = AsyncMock(side_effect=RuntimeError("node gone"))
+
+        with pytest.raises(PluginError, match="could not be filled: node gone") as excinfo:
+            await fill_field(_make_tab(elements, []), "#user", "alice")
+
+        assert isinstance(excinfo.value.__cause__, RuntimeError)
+
+    @pytest.mark.asyncio
+    async def test_no_log_gives_the_length_of_a_value(self) -> None:
+        """Retried, then accepted as something else: every warning the fill can log."""
+        tab = _make_tab([_make_element() for _ in range(N)], [_rb("left"), _rb("HUNTER")] * N)
+
+        with patch("graftpunk.plugins.login_engine.LOG") as log:
+            await fill_field(tab, "#pw", "hunter", name="password")
+
+        calls = [*log.debug.call_args_list, *log.info.call_args_list, *log.warning.call_args_list]
+        assert [c.args[0] for c in calls].count("login_field_value_mismatch") == N
+        logged = [v for c in calls for v in c.kwargs.values()]
+        assert not {6, 4, "6", "4", "hunter", "HUNTER", "left"} & set(logged)
