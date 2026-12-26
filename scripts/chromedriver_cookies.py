@@ -6,15 +6,16 @@ Starts one headless Chrome through ChromeDriver against two local servers
 and one with ``Domain=site.localhost``, and has ``[::1]`` set one, and prints how
 ``driver.get_cookies()`` reports each. It stores those reports as a selenium login
 does (``graftpunk.cookies.cookie_from_browser``) and compares, for each host, the
-cookies the stored session would send with the ones Chrome sent. Requests go to
-this machine only, and Chrome runs on a temporary profile.
+cookies the stored session would send with the ones Chrome sent. The cookie
+requests go to this machine only, and Chrome runs on a temporary profile.
 
 Usage: python scripts/chromedriver_cookies.py [--chromedriver PATH]
 
 Without ``--chromedriver``, webdriver-manager finds or downloads the ChromeDriver
 of the installed Chrome, as the selenium backend does.
 Exit 0 when every host gets the same cookies from both, 1 when one does not, and
-2 on a usage error or when Chrome does not start.
+2 on a usage error or when the measurement could not be made, which includes a
+cookie Chrome did not store.
 """
 
 from __future__ import annotations
@@ -38,6 +39,8 @@ _SETS = {
     APP: ("host=1; Path=/", "dom=1; Path=/; Domain=site.localhost"),
     "[::1]": ("six=1; Path=/",),
 }
+
+_COOKIES = [cookie.partition("=")[0] for cookies in _SETS.values() for cookie in cookies]
 
 
 def names(cookie_header: str | None) -> tuple[str, ...]:
@@ -66,6 +69,13 @@ def differences(
         if ours != sent:
             found.append(f"{host}: Chrome sent {list(sent)}, the session sends {list(ours)}")
     return found
+
+
+def missing(reported: Iterable[Mapping[str, Any]]) -> list[str]:
+    """The cookies the servers set that are not among the *reported* ones. Without
+    one of them both sides send nothing for it, and agree about nothing."""
+    seen = {record["name"] for record in reported}
+    return [name for name in _COOKIES if name not in seen]
 
 
 class _SixServer(ThreadingHTTPServer):
@@ -140,6 +150,9 @@ def measure(driver_path: str) -> int:
         print(f"reported: {cookie['name']} domain={cookie['domain']!r}")
     for host in HOSTS:
         print(f"Chrome sent {host}: {list(received[host])}")
+    if absent := missing(reported):
+        print(f"not measured: Chrome did not report {', '.join(absent)}", file=sys.stderr)
+        return 2
     found = differences(received, reported, port)
     print("\n".join(found) or "the stored session sends the same cookies to every host")
     return 1 if found else 0
@@ -149,12 +162,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").partition("\n")[0])
     parser.add_argument("--chromedriver", metavar="PATH", help="the ChromeDriver to run")
     arguments = parser.parse_args(argv)
-    from selenium.common.exceptions import WebDriverException
-
     try:
         return measure(arguments.chromedriver or _driver_path())
-    except WebDriverException as exc:
-        print(f"Chrome did not start: {exc.msg}", file=sys.stderr)
+    except Exception as exc:  # exit 1 is a difference, so no failure may end with it
+        reason = str(exc).partition("\n")[0]
+        print(f"not measured: {type(exc).__name__}: {reason}", file=sys.stderr)
         return 2
 
 

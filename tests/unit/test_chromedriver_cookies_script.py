@@ -54,6 +54,22 @@ def test_a_domain_cookie_reported_without_its_dot_is_a_difference(script) -> Non
     assert found[1].endswith("Chrome sent ['dom'], the session sends []")
 
 
+@pytest.mark.parametrize("absent", ["host", "dom", "six"])
+def test_a_cookie_chrome_did_not_store_is_missing(script, absent: str) -> None:
+    reported = _reported(".site.localhost")
+    assert script.missing(reported) == []
+    assert script.missing([r for r in reported if r["name"] != absent]) == [absent]
+
+
+def test_a_run_that_fails_is_no_difference(script, monkeypatch, capsys) -> None:
+    def refuse(_path: str) -> int:
+        raise OSError("no ::1 on this machine\nmore")
+
+    monkeypatch.setattr(script, "measure", refuse)
+    assert script.main(["--chromedriver", "x"]) == 2
+    assert capsys.readouterr().err == "not measured: OSError: no ::1 on this machine\n"
+
+
 @pytest.mark.parametrize(("header", "names"), [("b=1; a=x=y", ("a", "b")), ("", ()), (None, ())])
 def test_the_names_of_a_cookie_header(script, header, names) -> None:
     assert script.names(header) == names

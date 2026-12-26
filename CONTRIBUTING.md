@@ -216,7 +216,7 @@ python scripts/chromedriver_cookies.py
 python scripts/chromedriver_cookies.py --chromedriver PATH
 ```
 
-Run it after a change to `cookie_from_browser` in `src/graftpunk/cookies.py`, or when a new Chrome is suspected of reporting cookies another way. It exits 0 when every host gets the same cookies from both, 1 when one does not, and 2 on a usage error or when Chrome does not start.
+Run it after a change to `cookie_from_browser` or `BrowserCookiePolicy` in `src/graftpunk/cookies.py`, or when a new Chrome is suspected of reporting cookies another way. It exits 0 when every host gets the same cookies from both, 1 when one does not, and 2 on a usage error or when the measurement could not be made.
 
 ### Writing Tests
 
