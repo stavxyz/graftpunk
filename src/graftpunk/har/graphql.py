@@ -35,17 +35,21 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import Any
+from typing import Any, Final, Literal
 
 from graftpunk.har.paths import holds_an_id
 
 __all__ = [
     "ANONYMOUS_OPERATION",
     "MAX_OPERATION_NAME",
+    "UNPARSED",
     "DocumentFill",
     "FilledDocument",
     "GraphQLOperation",
+    "document_argument_names",
+    "document_definitions",
     "document_operation",
+    "document_strings",
     "filled_document",
     "form_state_value",
     "operation_kind",
@@ -57,6 +61,11 @@ ANONYMOUS_OPERATION = "(anonymous)"
 """The key of every operation without a usable name; never a GraphQL Name."""
 
 MAX_OPERATION_NAME = 128
+
+Unparsed = Literal["unparsed"]
+UNPARSED: Final[Unparsed] = "unparsed"
+"""What :func:`document_definitions` answers for text that is not an executable
+GraphQL document."""
 
 _NAME_RE = re.compile(r"[_A-Za-z][_0-9A-Za-z]*")
 _OPERATION_KEYWORDS = frozenset({"query", "mutation", "subscription"})
@@ -221,6 +230,9 @@ class _Definition:
 class _Document:
     definitions: tuple[_Definition, ...]
     literals: tuple[_Literal, ...]
+    # The name of every argument and input object field, whatever its value, and of
+    # every variable with a default, which the document sends a value for.
+    argument_names: tuple[str, ...]
 
 
 def _tokens(document: str) -> list[_Token] | None:
@@ -248,6 +260,7 @@ class _Parser:
         self.tokens = tokens
         self.at = 0
         self.literals: list[_Literal] = []
+        self.argument_names: list[str] = []
         self.definition = 0
         self.spreads: list[str] = []
         self.depth = 0
@@ -296,7 +309,9 @@ class _Parser:
         # The spec's Lone Anonymous Operation rule: "{brand} {color}" is no request.
         if not definitions or (len(operations) > 1 and any(not d.name for d in operations)):
             raise _NotADocumentError
-        return _Document(tuple(definitions), tuple(self.literals))
+        return _Document(
+            tuple(definitions), tuple(self.literals), tuple(dict.fromkeys(self.argument_names))
+        )
 
     def definition_(self) -> _Definition:
         first = self.peek()
@@ -357,6 +372,7 @@ class _Parser:
             span = None
             if self.is_punct("="):
                 self.take()
+                self.argument_names.append(variable)
                 self.value(variable, const=True, default_of=variable)
                 span = (type_end.end, self.tokens[self.at - 1].end)
             self.directives(const=True)
@@ -390,6 +406,7 @@ class _Parser:
         count = 0
         while not self.is_punct(")"):
             name = self.name().text
+            self.argument_names.append(name)
             self.punct(":")
             self.value(name, const=const, default_of=None)
             count += 1
@@ -468,6 +485,7 @@ class _Parser:
             self.nest()
             while not self.is_punct("}"):
                 key = self.name().text
+                self.argument_names.append(key)
                 self.punct(":")
                 self.value(key, const=const, default_of=default_of)
             self.take()
@@ -497,6 +515,45 @@ def _usable_name(name: str) -> bool:
     )
 
 
+def document_definitions(document: str) -> tuple[tuple[str, str], ...] | Unparsed:
+    """``(name, kind)`` of every definition in *document*, in document order, or
+    :data:`UNPARSED` when *document* is not an executable GraphQL document. *kind*
+    is ``query``, ``mutation``, ``subscription``, or ``fragment`` (``query`` for the
+    ``{ ... }`` shorthand); *name* is gated as :func:`document_operation` gates it."""
+    parsed = _parsed(document)
+    if parsed is None:
+        return UNPARSED
+    return tuple(
+        (definition.name if _usable_name(definition.name) else ANONYMOUS_OPERATION, definition.kind)
+        for definition in parsed.definitions
+    )
+
+
+def document_argument_names(document: str) -> tuple[str, ...]:
+    """The name of each argument and input object field written in *document*, whether
+    its value is inline or a variable, and of each variable declared with a default,
+    each once; none for text that is not an executable GraphQL document."""
+    parsed = _parsed(document)
+    return () if parsed is None else parsed.argument_names
+
+
+def document_strings(document: str) -> tuple[str, ...]:
+    """Each string written inline in *document*, unescaped; none for text that is not
+    an executable GraphQL document."""
+    parsed = _parsed(document)
+    literals = () if parsed is None else parsed.literals
+    return tuple(_unescaped(v) for v in literals if v.kind in ("string", "block"))
+
+
+def _unescaped(literal: _Literal) -> str:
+    if literal.kind == "block":
+        return literal.text[3:-3].replace('\\"""', '"""')
+    try:
+        return json.loads(literal.text, strict=False)
+    except ValueError:  # an escape GraphQL does not have, or \u{...}
+        return literal.text[1:-1]
+
+
 def document_operation(document: str) -> tuple[str, str] | None:
     """``(name, kind)`` of *document*'s first operation definition, or None when
     *document* is not an executable GraphQL document or holds no operation.
@@ -505,14 +562,10 @@ def document_operation(document: str) -> tuple[str, str] | None:
     :data:`ANONYMOUS_OPERATION` when it has none or one this module's gate files as
     anonymous (see the module docstring). Fragment definitions before it are
     skipped."""
-    parsed = _parsed(document)
-    if parsed is None:
+    definitions = document_definitions(document)
+    if definitions == UNPARSED:
         return None
-    for definition in parsed.definitions:
-        if definition.kind != "fragment":
-            name = definition.name if _usable_name(definition.name) else ANONYMOUS_OPERATION
-            return name, definition.kind
-    return None
+    return next((pair for pair in definitions if pair[1] != "fragment"), None)
 
 
 def operation_kind(document: str | None) -> str:

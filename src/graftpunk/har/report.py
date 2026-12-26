@@ -46,6 +46,7 @@ from graftpunk.har.digest import (
 )
 from graftpunk.har.documents import LoginForm, printable_selectors, printable_unresolved_roles
 from graftpunk.har.graphql import operation_kind
+from graftpunk.har.logged_out import describe, describe_summary
 from graftpunk.har.paths import printable_name, templated_url, templates_a_segment
 
 __all__ = [
@@ -230,6 +231,8 @@ def _endpoint_block(endpoint: Endpoint, spellings: Mapping[str, str]) -> list[st
             f"- inline JSON state: `{endpoint.inline_json.target}`, "
             f"{summarize_shape(endpoint.inline_json.shape)}"
         )
+    if endpoint.logged_out is not None:
+        lines.append(f"- {describe(endpoint.logged_out)}")
     if endpoint.examples:
         lines.append(f"- examples: {', '.join(endpoint.examples)}")
     lines.append("")
@@ -386,6 +389,14 @@ def render_markdown(d: RunDigest, *, limit: int = DEFAULT_ENDPOINT_LIMIT) -> str
         lines.append(
             f"... and {more_endpoints} more endpoint(s){family_note} (raise --limit to see them)"
         )
+        lines.append("")
+
+    if d.logged_out_summary is not None or d.logged_out_ignored is not None:
+        lines.append("## Logged out")
+        if d.logged_out_ignored is not None:
+            lines.append(f"- {d.logged_out_ignored.line}")
+        if d.logged_out_summary is not None:
+            lines.extend(f"- {line}" for line in describe_summary(d.logged_out_summary))
         lines.append("")
 
     if d.shared_values:
@@ -557,7 +568,8 @@ def _projected_endpoint(
     row (``Endpoint.family_members``) also carries ``family_members``, its members'
     templates, and an HTML page holding inline JSON state (``Endpoint.inline_json``)
     carries ``inline_json``, its target and shape summary; every other entry leaves
-    them out."""
+    them out. A row the logged-out probe sent a request for carries ``logged_out``;
+    a row it skipped, and every row of a run that was not probed, does not."""
     projected: dict[str, Any] = {
         "method": method,
         "host": endpoint.host,
@@ -584,6 +596,18 @@ def _projected_endpoint(
         projected["inline_json"] = {
             "target": endpoint.inline_json.target,
             "shape": summarize_shape(endpoint.inline_json.shape),
+        }
+    logged_out = endpoint.logged_out
+    if logged_out is not None and logged_out.probe_class is not None:
+        projected["logged_out"] = {
+            "class": logged_out.probe_class,
+            "login_signal": logged_out.login_signal,
+            "final_status": logged_out.final_status,
+            "media_type": logged_out.media_type,
+            "emptied_paths": list(logged_out.emptied_paths),
+            "emptied_lists": list(logged_out.emptied_lists),
+            "withheld_headers": list(logged_out.withheld_headers),
+            "withheld_unnamed": logged_out.withheld_unnamed,
         }
     return projected
 
@@ -624,6 +648,20 @@ def endpoints_projection(d: RunDigest) -> dict[str, Any]:
     (:func:`graftpunk.har.digest.printable_custom_headers`, #347), and an entry
     that left any out carries ``custom_headers_not_shown``, how many. Added within
     schema 1, on those entries only.
+
+    A row ``gp observe probe`` sent a request for carries ``logged_out``: ``class``
+    (one of ``graftpunk.har.logged_out``'s probe classes), ``login_signal`` (null
+    unless the class is ``login_page``), ``final_status``, ``media_type``,
+    ``emptied_paths`` (the dotted paths that held a value in the logged-in JSON
+    answer, GraphQL or not, and are empty logged out, less those whose names are not
+    printed), ``emptied_lists`` (the same for a list answered ``[]``, which a
+    live session may answer too), ``withheld_headers`` (the custom headers, and
+    ``X-Requested-With``, that the recording sent and the probe did not, for whose lack
+    a site may answer 401 or 403), and ``withheld_unnamed`` (how many more have a name
+    that is not printed).
+    Added within schemas 1 and 2, on probed entries only,
+    so a run that was not probed, or a row the probe skipped, prints what it
+    printed before.
 
     Schema 2 (#367) adds ``operation`` on a GraphQL operation row, the operation's
     name or ``(anonymous)``, whose ``body_params`` are the operation's variables. On

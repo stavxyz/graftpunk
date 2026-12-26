@@ -83,6 +83,12 @@ def normalize_media_type(content_type: str) -> str:
     return mime or UNNAMED_CONTENT_TYPE
 
 
+def declared_media_type(content_type: str) -> str:
+    """:func:`normalize_media_type` of *content_type*, and empty when it names none:
+    for a record of what a response said, where a stand-in would be read as a fact."""
+    return normalize_media_type(content_type) if content_type.split(";", 1)[0].strip() else ""
+
+
 def _extension_for_content_type(content_type: str) -> str:
     mime = normalize_media_type(content_type)
     if mime in _EXTENSION_BY_MIME:

@@ -11,7 +11,13 @@ import functools
 import re
 import unicodedata
 from collections.abc import Callable, Iterable
+from typing import Literal
 from urllib.parse import unquote, unquote_plus, urlsplit, urlunsplit
+
+import idna
+import urllib3.util
+
+from graftpunk.public_suffix import is_ip_address
 
 # The name rule's length thresholds (see holds_an_id): mixed hex, a prefixed id's
 # tail, and a base64-like token.
@@ -37,11 +43,17 @@ _SINGULAR_BEFORE_FINAL_S = frozenset("sui")
 _EMAIL_SEARCH_RE = re.compile(r"(?<=[^@\s/])@[^@\s/]+\.[^@\s/.]+")
 
 __all__ = [
+    "authority_problem",
     "bare_host",
     "bare_path",
     "bare_url",
     "family_param_name",
     "holds_an_id",
+    "host_in_scope",
+    "idna_host",
+    "ip_literal",
+    "is_auth_path",
+    "is_logout_path",
     "is_placeholder",
     "keys_are_ids",
     "looks_dynamic",
@@ -50,6 +62,8 @@ __all__ = [
     "printable_name",
     "reads_as_cased_words",
     "reads_as_words",
+    "scope_host",
+    "sent_host",
     "split_parts",
     "template_path",
     "templated_url",
@@ -67,6 +81,55 @@ def bare_path(path: str) -> str:
     the last, and it carries a session id or a token rather than a route.
     """
     return _PATH_PARAMS_RE.sub("", path)
+
+
+def sent_host(url: str) -> str:
+    """The host and port urllib3 (and so requests) connects to for *url*, spelled
+    as :func:`normal_host` spells a host, or an empty string when urllib3 cannot
+    read one."""
+    try:
+        parsed = urllib3.util.parse_url(url)
+    except ValueError:
+        return ""
+    if not parsed.host:
+        return ""
+    netloc = f"{parsed.host}:{parsed.port}" if parsed.port is not None else parsed.host
+    return normal_host(parsed.scheme or "", netloc)
+
+
+def idna_host(host: str) -> str:
+    """*host* (a port allowed) in the ASCII form urllib3 connects to, by the call
+    urllib3 makes, or *host* itself when it is ASCII already or has no such form."""
+    if host.isascii():
+        return host
+    name = scope_host(host)
+    try:
+        encoded = idna.encode(name.lower(), strict=True, std3_rules=True).decode("ascii")
+    except UnicodeError:  # idna.IDNAError is one
+        return host
+    return encoded + host[len(name) :]
+
+
+def authority_problem(url: str) -> Literal["host_mismatch", "userinfo"] | None:
+    """Why *url* may not be sent as it reads, or None.
+
+    ``"host_mismatch"``: the host ``urlsplit`` reads, which every scope check
+    sees, is not the host requests would connect to (a backslash before ``@``
+    ends the authority for urllib3 only), or either parser cannot read *url*.
+    The two are compared in their IDNA form, which is what urllib3 answers for a
+    non-ASCII host.
+    ``"userinfo"``: *url* carries a username or password, which requests sends
+    as an ``Authorization`` header.
+    """
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "host_mismatch"
+    if idna_host(normal_host(parts.scheme, parts.netloc)) != sent_host(url):
+        return "host_mismatch"
+    if "@" in parts.netloc:
+        return "userinfo"
+    return None
 
 
 def bare_host(netloc: str) -> str:
@@ -1356,3 +1419,73 @@ def printable_name(text: str) -> bool:
 def _long_capitals(part: str) -> bool:
     letters = part.rstrip("0123456789")
     return letters.isupper() and len(letters) > 3 and letters not in _ACRONYMS
+
+
+_AUTH_URL_PATTERNS = [
+    r"/login",
+    r"/signin",
+    r"/sign-in",
+    r"/auth",
+    r"/oauth",
+    r"/authenticate",
+    r"/session",
+    r"/api/auth",
+    r"/api/login",
+    r"/api/session",
+    r"/token",
+    r"/callback",
+    r"/sso",
+]
+# Each pattern ends at a segment boundary: as bare substrings they labelled
+# /api/tokens/list an auth endpoint. Every pattern
+# already begins with "/", which anchors the left side.
+_AUTH_URL_REGEX = re.compile(
+    "|".join(f"(?:{pattern})(?=/|$)" for pattern in _AUTH_URL_PATTERNS), re.IGNORECASE
+)
+# A logout's path, on the same segment-boundary rule: a redirect chain through one
+# never names the page a login opens at (LoginForm.opened_from).
+_LOGOUT_URL_REGEX = re.compile(r"/(?:log[-_]?out|sign[-_]?out|log[-_]?off)(?=/|$)", re.IGNORECASE)
+
+
+def is_auth_path(path: str) -> bool:
+    """True when *path* names an authentication endpoint (login, SSO, session,
+    token, callback), each matched at a segment boundary."""
+    return _AUTH_URL_REGEX.search(path) is not None
+
+
+def is_logout_path(path: str) -> bool:
+    """True when *path* names a logout endpoint."""
+    return _LOGOUT_URL_REGEX.search(path) is not None
+
+
+def scope_host(host: str) -> str:
+    """*host*, as :func:`normal_host` spells it, without its port:
+    ``myshop.example.com:8443`` gives ``myshop.example.com`` and
+    ``[::1]:8000`` gives ``[::1]``."""
+    if host.startswith("["):
+        end = host.find("]")
+        return host[: end + 1] if end != -1 else host
+    if is_ip_address(host):
+        return host
+    name, colon, port = host.rpartition(":")
+    return name if colon and port.isdigit() else host
+
+
+def ip_literal(host: str) -> bool:
+    """True when *host*, with or without a port, is an IPv4 or a bracketed IPv6
+    address."""
+    return is_ip_address(scope_host(host))
+
+
+def host_in_scope(host: str, scope_root: str) -> bool:
+    """True when *host* is *scope_root* or a subdomain of it, by name: a port on
+    either is not part of the comparison, so ``api.myshop.example:8443`` is in
+    scope under ``myshop.example`` as ``api.myshop.example`` is. An IP address has
+    no subdomains: when either is one, *host* is in scope only when it equals
+    *scope_root*, port and all. A non-ASCII name and its IDNA form are one host."""
+    if not scope_root:
+        return False
+    if ip_literal(scope_root) or ip_literal(host):
+        return host == scope_root
+    name, root_name = scope_host(idna_host(host)), scope_host(idna_host(scope_root))
+    return name == root_name or name.endswith(f".{root_name}")

@@ -31,7 +31,8 @@ Offer those rules; never add a rule to a settings file yourself.
 The live login and the first command against the live site are asked for in
 words at the kick-the-tires step, whatever the user's settings allow. That
 question, not a permission rule, is the consent for the live site and for a
-credential.
+credential. The logged-out probe, which also reaches the live site, has a
+question of its own at the understand step.
 
 ## Start with preflight
 
@@ -56,7 +57,8 @@ Your first message after preflight offers the allow rules under "Allow rules for
 a prompt-free run" in `references/commands.md` that hold no `<site-name>`, and
 says that the user can add them to this project's settings with `/permissions`
 so no `gp` command, no leak check in the harden step, and no HAR question asks
-first; the gate's other commands ask, and so does writing a file unless the user
+first; the logged-out probe, the live read-only command, and the gate's other
+commands ask, and so does writing a file unless the user
 accepts edits for the session. Offer the rules of the skill's two scripts, the
 leak check and the HAR reader, with this skill's directory,
 `${CLAUDE_SKILL_DIR}`, in place of the variable: that path names this version of
@@ -100,9 +102,10 @@ run the `gp` on PATH. Run no command the references do not declare, a
 look-around such as `command -v gp` included, and read and write files with the
 file tools. Read a reference only at the step that names it. Never fetch a page
 of the site yourself, at any step: what the site shows comes from the recording
-(`references/har.md`), from the live calls the user agrees to at the
-kick-the-tires step, or, for anything the recording does not show, from the
-user, read off it in their own browser.
+(`references/har.md`), from the logged-out probe the user agrees to at the
+understand step, from the live calls the user agrees to at the kick-the-tires
+step, or, for anything the recording does not show, from the user, read off it
+in their own browser.
 
 ## The steps
 
@@ -127,7 +130,22 @@ user, read off it in their own browser.
    ("The base host"). A row whose `host` differs from the base host shows its
    host, so the user sees which commands call another host; the generator
    targets each endpoint's own host. The user keeps, renames, or drops rows in
-   one answer.
+   one answer. After that answer, and before scaffolding, run the probe's
+   `--dry-run` line of the Understand block, which sends nothing, and show the
+   user its plan. When `gp` says it has no `probe` command, it is older than the
+   probe: say so and go on to the next step without it. Then ask in words,
+   whatever the user's settings allow: "send the requests in this plan to the
+   live site from this machine, without cookies or credential headers, to learn
+   what a dead session gets?" Say that the plan covers every recorded endpoint
+   the probe's rules allow, including rows the user dropped, that URLs and
+   GraphQL bodies go out as recorded and may hold account ids, that a request
+   that holds a recorded secret or password, or a credential's name, is skipped,
+   and that a redirect within the site is followed (up to five for each
+   endpoint) unless its target names an action such as `delete` or leaves https.
+   On yes, run its
+   `--yes` line, then the `--endpoints-json` line again, and show each kept row
+   with what it answered. On no, go on without the probe; the later steps work
+   without it.
 4. **Scaffold** (guide: Scaffold). Run the `gp plugin new` line of the Scaffold
    block in `references/commands.md` without `--url`, or the one with it when
    the user chose the site URL's host at the understand step, with the chosen

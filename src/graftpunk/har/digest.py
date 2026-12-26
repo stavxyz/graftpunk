@@ -35,12 +35,20 @@ from graftpunk.har.documents import (
     selector_attribute_value,
 )
 from graftpunk.har.graphql import (
-    ANONYMOUS_OPERATION,
     GraphQLOperation,
     form_state_value,
     operations_in,
 )
 from graftpunk.har.inline_state import inline_json
+from graftpunk.har.logged_out import (
+    LOGGED_OUT_FILE,
+    Ignored,
+    LoggedOutEntry,
+    LoggedOutSummary,
+    join,
+    read_logged_out,
+    summarize,
+)
 from graftpunk.har.login_signals import (
     account_needles,
     asks_for_a_code,
@@ -49,6 +57,10 @@ from graftpunk.har.login_signals import (
     is_login_step_post,
     success_candidates,
 )
+
+# INTERNAL, OMIT_EMPTY, ShapeNode and endpoint_key moved to graftpunk.har.model; they are
+# re-exported here for the code that imports them from the digest.
+from graftpunk.har.model import INTERNAL, OMIT_EMPTY, RowRef, ShapeNode, endpoint_key, shape_of
 from graftpunk.har.naming import capture_text, fixture_rank, normalize_media_type
 from graftpunk.har.parser import (
     FAILURE_TEXT_LENGTH,
@@ -65,14 +77,18 @@ from graftpunk.har.paths import (
     bare_url,
     family_param_name,
     holds_an_id,
+    host_in_scope,
+    ip_literal,
+    is_auth_path,
+    is_logout_path,
     is_placeholder,
-    keys_are_ids,
     looks_dynamic,
     normal_host,
     param_name_for_segment,
     printable_name,
     reads_as_cased_words,
     reads_as_words,
+    scope_host,
     split_parts,
     template_path,
 )
@@ -80,7 +96,7 @@ from graftpunk.har.selectors import bounded_selector, selector_holds_an_id, sele
 from graftpunk.har.token_pairing import TokenPairing, TokenValueTracker
 from graftpunk.logging import get_logger
 from graftpunk.plugins.login_settle import failure_text_on_lowered_page
-from graftpunk.public_suffix import is_ip_address, is_public_suffix
+from graftpunk.public_suffix import is_public_suffix
 from graftpunk.session_identity import identifier_key, is_identifier_field
 
 LOG = get_logger(__name__)
@@ -118,19 +134,24 @@ __all__ = [
     "body_params",
     "body_values",
     "digest",
+    "in_primary_scope",
     "is_credential_body",
     "is_credential_post",
+    "is_custom_header",
+    "is_static_entry",
     "login_form_targets",
     "multipart_delimiter",
     "password_field_names",
     "post_account_values",
     "post_every_value",
+    "primary_scope_root",
     "header_names_not_shown",
     "header_spellings",
     "held_back_token_count",
     "meta_names_not_shown",
     "hidden_names_not_shown",
     "field_names_not_shown",
+    "names_a_credential",
     "names_not_shown",
     "body_params_not_shown",
     "login_fields_not_shown",
@@ -143,6 +164,7 @@ __all__ = [
     "printable_token_pairs",
     "printable_tokens",
     "read_body_values",
+    "request_content_type",
     "BodyValue",
     "post_identifier_values",
     "posted_account_values",
@@ -160,15 +182,6 @@ __all__ = [
     "redacted_names_of",
 ]
 
-INTERNAL = "internal"
-"""The dataclass field metadata key marking a field that is a lookup for code, not
-part of the digest a reader sees: ``render_json`` skips a field that carries it."""
-
-OMIT_EMPTY = "omit_empty"
-"""The dataclass field metadata key marking a field ``render_json`` leaves out while
-it holds an empty value: a field added for a finding most runs do not have, so a
-run without that finding renders as it did before the field existed."""
-
 # Thresholds, every one a named constant (plugin tooling spec, "Rules the digest applies").
 # A body over this size that does not parse is reported as "shape unavailable"
 # rather than as non-JSON: a capture routinely truncates a body this large, and
@@ -177,8 +190,6 @@ _BODY_SAMPLE_THRESHOLD = 256 * 1024
 _HIGH_CARDINALITY_THRESHOLD = 8  # a segment with more distinct values than this collapses too
 _DYNAMIC_MAJORITY = 0.5  # ... but only when more than this fraction of them look like identifiers
 _LOGIN_WINDOW = 20  # entries after a credential post that may carry a redirect/set_cookie
-_SHAPE_MAX_DEPTH = 3
-_SHAPE_MAX_KEYS = 12
 _MAX_ENDPOINT_EXAMPLES = 3  # example paths kept per endpoint, first seen wins
 _REDIRECT_STATUSES = (301, 302, 303, 307, 308)
 
@@ -235,31 +246,6 @@ _STATIC_CONTENT_TYPES = frozenset(
     }
 )
 
-_AUTH_URL_PATTERNS = [
-    r"/login",
-    r"/signin",
-    r"/sign-in",
-    r"/auth",
-    r"/oauth",
-    r"/authenticate",
-    r"/session",
-    r"/api/auth",
-    r"/api/login",
-    r"/api/session",
-    r"/token",
-    r"/callback",
-    r"/sso",
-]
-# Each pattern ends at a segment boundary: as bare substrings they labelled
-# /api/tokens/list an auth endpoint. Every pattern
-# already begins with "/", which anchors the left side.
-_AUTH_URL_REGEX = re.compile(
-    "|".join(f"(?:{pattern})(?=/|$)" for pattern in _AUTH_URL_PATTERNS), re.IGNORECASE
-)
-# A logout's path, on the same segment-boundary rule: a redirect chain through one
-# never names the page a login opens at (LoginForm.opened_from).
-_LOGOUT_URL_REGEX = re.compile(r"/(?:log[-_]?out|sign[-_]?out|log[-_]?off)(?=/|$)", re.IGNORECASE)
-
 # Browser-set request headers a stub does not list. The ones the HTTP client
 # sets itself are graftpunk.client_headers.client_sets_header's.
 _STANDARD_REQUEST_HEADERS = frozenset(
@@ -297,6 +283,17 @@ _MAX_FIELD_NAME_LEN = 64  # a form field name past this is not a field name
 _FORM_FIELD_NAME_RE = re.compile(r"[A-Za-z_$][A-Za-z0-9_.\-\[\]$:]*")
 
 
+def _sidecar(run_dir: Path, name: str, event: str, run_id: str) -> Path | None:
+    """``run_dir / name`` when it is a file resolving inside *run_dir*, else None."""
+    path = run_dir / name
+    # A sidecar that resolves outside the run (a symlink) is not read, as the HAR
+    # parser reads no body file outside the HAR's directory.
+    inside = path.resolve().is_relative_to(run_dir.resolve())
+    if not inside:
+        LOG.warning(event, run_id=run_id)
+    return path if inside and path.is_file() else None
+
+
 @dataclass(frozen=True)
 class DigestSource:
     """Where the digest reads a HAR from, and what else a run adds to it."""
@@ -306,47 +303,29 @@ class DigestSource:
     page_source: Path | None = None
     session: str | None = None
     run_id: str | None = None
+    # The run's logged-out.json (graftpunk.har.logged_out); None when the run has
+    # none, and then left out of render_json, so an unprobed run renders as before.
+    logged_out: Path | None = field(default=None, metadata={OMIT_EMPTY: True})
 
     @classmethod
     def from_run_dir(cls, run_dir: Path, *, session: str, run_id: str) -> DigestSource:
         bodies_dir = run_dir / "bodies"
-        page_source = run_dir / "page-source.html"
-        # A page source that resolves outside the run (a symlink) is not read, as
-        # the HAR parser reads no body file outside the HAR's directory.
-        inside = page_source.resolve().is_relative_to(run_dir.resolve())
-        if not inside:
-            LOG.warning("digest_page_source_outside_run_dir", run_id=run_id)
         return cls(
             har_path=run_dir / "network.har",
             bodies_dir=bodies_dir if bodies_dir.is_dir() else None,
-            page_source=page_source if inside and page_source.is_file() else None,
+            page_source=_sidecar(
+                run_dir, "page-source.html", "digest_page_source_outside_run_dir", run_id
+            ),
             session=session,
             run_id=run_id,
+            logged_out=_sidecar(
+                run_dir, LOGGED_OUT_FILE, "digest_logged_out_outside_run_dir", run_id
+            ),
         )
 
     @classmethod
     def from_har(cls, har_path: Path) -> DigestSource:
         return cls(har_path=har_path)
-
-
-@dataclass(frozen=True)
-class ShapeNode:
-    """The shape of one JSON value: its kind, and (for objects/arrays) its children.
-
-    ``kind="unavailable"`` is the one node that is not a JSON value: it marks a
-    JSON response whose shape could not be read (see
-    :data:`SHAPE_UNAVAILABLE` and :data:`SHAPE_TOO_DEEP`), distinct from
-    ``shape=None``, which means the endpoint does not return JSON at all.
-    """
-
-    kind: Literal["object", "array", "string", "number", "boolean", "null", "unavailable"]
-    children: dict[str, ShapeNode] | None = None  # objects: key -> node, at most _SHAPE_MAX_KEYS
-    item: ShapeNode | None = None  # arrays: the first element's node
-    truncated: bool = False  # keys beyond the cap or depth beyond the cap were dropped
-    # An unavailable node only: the body was nested past the JSON parser's limit,
-    # not too large. Left out of --json while False, so every other node renders
-    # as it did before the field existed.
-    too_deep: bool = field(default=False, metadata={OMIT_EMPTY: True})
 
 
 @dataclass(frozen=True)
@@ -466,6 +445,10 @@ class Endpoint:
     # never made (an out-of-scope or a static entry sharing the same method and
     # template). None when fixture_written is False.
     fixture_entry_index: int | None = field(default=None, metadata={INTERNAL: True})
+    # The position of every recording of the row in the run's HAR entries, ascending,
+    # less the batches (a batch answers several operations at once): what the
+    # logged-out probe picks its logged-in baseline from. Internal.
+    recording_indices: tuple[int, ...] = field(default=(), metadata={INTERNAL: True})
     # The literal templates this endpoint stands for when it is a family row
     # (_family_endpoints): two or more recorded paths that differ only in one
     # letters-only segment, which this template holds as the placeholder
@@ -520,21 +503,17 @@ class Endpoint:
     # when every recording was a redirect; either then takes ``base_url``'s. A
     # lookup for the generator, so render_json leaves it out.
     scheme: str = field(default="", metadata={INTERNAL: True})
+    # What this row answered logged out (graftpunk.har.logged_out), joined from
+    # the run's logged-out.json by _with_logged_out. None when no entry joins the
+    # row (always on a family row, and on every row of a run that was not probed),
+    # and then left out of render_json.
+    logged_out: LoggedOutEntry | None = field(default=None, metadata={OMIT_EMPTY: True})
 
     @property
     def key(self) -> str:
         """The row as the digest prints it and as ``--command`` and ``--match`` take
         it: ``METHOD template``, plus `` (Operation)`` on an operation row."""
         return endpoint_key("/".join(self.methods), self.template, self.operation)
-
-
-def endpoint_key(method: str, template: str, operation: str = "") -> str:
-    """``METHOD template``, plus `` (Operation)`` for a GraphQL operation (#367);
-    the anonymous one reads ``(anonymous)``."""
-    if not operation:
-        return f"{method} {template}"
-    label = operation if operation == ANONYMOUS_OPERATION else f"({operation})"
-    return f"{method} {template} {label}"
 
 
 @dataclass(frozen=True)
@@ -573,6 +552,10 @@ class LoginObservation:
     # so the login flow owns a credential post's operation row and not the whole
     # GraphQL template (#367). A lookup, so render_json leaves it out.
     operations: tuple[str, ...] = field(default=(), metadata={INTERNAL: True})
+    # The observed request's position in the run's HAR entries, None for a page read
+    # from a DOM snapshot: the logged-out probe reads from it where the logged-in part
+    # of the run starts. A lookup, so render_json leaves it out.
+    entry_index: int | None = field(default=None, metadata={INTERNAL: True})
 
 
 @dataclass(frozen=True)
@@ -753,6 +736,14 @@ class RunDigest:
     token_mismatches: tuple[tuple[str, TokenKind, str], ...] = field(
         default=(), repr=False, metadata={INTERNAL: True}
     )
+    # The run's logged-out.json in counts and the suggested session check;
+    # None for a run that was not probed or whose file is ignored, and then left
+    # out of render_json.
+    logged_out_summary: LoggedOutSummary | None = field(default=None, metadata={OMIT_EMPTY: True})
+    # A logged-out.json that is present and ignored (unreadable, or of a schema
+    # this graftpunk does not read), as the one line saying so. The markdown
+    # prints it; render_json leaves it out.
+    logged_out_ignored: Ignored | None = field(default=None, repr=False, metadata={INTERNAL: True})
 
 
 def _scope_root(primary_host: str) -> str:
@@ -764,7 +755,7 @@ def _scope_root(primary_host: str) -> str:
     gives ``example.com``, and ``example.com`` and ``myshop.co.uk`` are their
     own roots (:func:`graftpunk.public_suffix.is_public_suffix`, a fixed list
     of two-label suffixes). A host is in scope when it equals the root or is a
-    subdomain of it (:func:`_in_scope`).
+    subdomain of it (:func:`graftpunk.har.paths.host_in_scope`).
 
     Taking the last two labels instead needs the full public suffix list to
     be correct, and without it a site under a two-label public suffix (a
@@ -778,32 +769,29 @@ def _scope_root(primary_host: str) -> str:
     own root: its dotted parts are not labels, and dropping the first gave
     ``168.1.10``, under which ``10.168.1.10`` counted as in scope.
     """
-    if _ip_literal(primary_host):
+    if ip_literal(primary_host):
         return primary_host
     labels = primary_host.split(".")
     if len(labels) <= 2:
         return primary_host
     parent = ".".join(labels[1:])
-    return primary_host if is_public_suffix(_host_name(parent)) else parent
+    return primary_host if is_public_suffix(scope_host(parent)) else parent
 
 
-def _host_name(host: str) -> str:
-    """*host*, as :func:`graftpunk.har.paths.normal_host` spells it, without its
-    port: ``myshop.example.com:8443`` gives ``myshop.example.com`` and
-    ``[::1]:8000`` gives ``[::1]``."""
-    if host.startswith("["):
-        end = host.find("]")
-        return host[: end + 1] if end != -1 else host
-    if is_ip_address(host):
-        return host
-    name, colon, port = host.rpartition(":")
-    return name if colon and port.isdigit() else host
+def primary_scope_root(d: RunDigest) -> str:
+    """The scope root of the run's primary host (:func:`_scope_root`): without a
+    port for a named host, and exactly the recorded host and port for an IP
+    address, since another port of an IP is another service."""
+    if ip_literal(d.primary_host):
+        return d.primary_host
+    return _scope_root(scope_host(d.primary_host))
 
 
-def _ip_literal(host: str) -> bool:
-    """True when *host*, with or without a port, is an IPv4 or a bracketed IPv6
-    address."""
-    return is_ip_address(_host_name(host))
+def in_primary_scope(d: RunDigest, host: str) -> bool:
+    """True when *host* is the run's primary host's site or a subdomain of it, its
+    port ignored; under an IP primary host, only when it is that host, port and
+    all. ``all_hosts`` does not change the answer."""
+    return host_in_scope(host, primary_scope_root(d))
 
 
 def _primary_host(non_static_hosts: dict[str, int], document_hosts: set[str]) -> str:
@@ -828,21 +816,7 @@ def _primary_host(non_static_hosts: dict[str, int], document_hosts: set[str]) ->
     )
 
 
-def _in_scope(host: str, root: str) -> bool:
-    """True when *host* is *root* or a subdomain of it, by name: a port on either
-    is not part of the comparison, so ``api.myshop.example:8443`` is in scope under
-    ``myshop.example`` as ``api.myshop.example`` is. An IP address has no
-    subdomains: when either is one, *host* is in scope only when it equals *root*,
-    port and all."""
-    if not root:
-        return False
-    if _ip_literal(root) or _ip_literal(host):
-        return host == root
-    name, root_name = _host_name(host), _host_name(root)
-    return name == root_name or name.endswith(f".{root_name}")
-
-
-def _is_static(entry: HAREntry) -> bool:
+def is_static_entry(entry: HAREntry) -> bool:
     """True when *entry* is an asset, a tracker, or a beacon rather than an endpoint.
 
     The content-type rule reads the response's type rather than its file
@@ -1025,7 +999,7 @@ def _plausible_field_name(name: str) -> bool:
     return _field_name_shaped(name) and not holds_an_id(name)
 
 
-def _request_content_type(entry: HAREntry) -> str:
+def request_content_type(entry: HAREntry) -> str:
     """The request's ``Content-Type`` header as sent, parameters included, or HAR's
     own ``postData.mimeType`` when the capture carries no such header. Empty when
     the request declared neither."""
@@ -1036,9 +1010,9 @@ def _request_content_type(entry: HAREntry) -> str:
 
 
 def _declared_request_content_type(entry: HAREntry) -> str:
-    """What the request said its body was (:func:`_request_content_type`), lowered
+    """What the request said its body was (:func:`request_content_type`), lowered
     and without parameters."""
-    return _request_content_type(entry).split(";")[0].strip().lower()
+    return request_content_type(entry).split(";")[0].strip().lower()
 
 
 def _json_body_types(parsed: Mapping[str, Any]) -> tuple[dict[str, str], set[str]]:
@@ -1363,40 +1337,6 @@ def body_params(entry: HAREntry) -> dict[str, str]:
     return types
 
 
-_ID_KEY = "{key}"
-
-
-def _shape_of(value: Any, depth: int = 0) -> ShapeNode:
-    if isinstance(value, dict):
-        if depth >= _SHAPE_MAX_DEPTH:
-            return ShapeNode(kind="object", truncated=bool(value))
-        # A key holding an id (a map keyed by account or order ids) is data, not
-        # a field: every such key becomes one "{key}", whose shape is the first
-        # such sibling's. A map whose keys are ids as a group (keys_are_ids) has
-        # every key replaced.
-        children: dict[str, ShapeNode] = {}
-        map_of_ids = keys_are_ids(value)
-        for key, child in value.items():
-            name = _ID_KEY if map_of_ids or holds_an_id(key) else key
-            if name not in children:
-                children[name] = _shape_of(child, depth + 1)
-        truncated = len(children) > _SHAPE_MAX_KEYS
-        kept = dict(list(children.items())[:_SHAPE_MAX_KEYS])
-        return ShapeNode(kind="object", children=kept, truncated=truncated)
-    if isinstance(value, list):
-        if depth >= _SHAPE_MAX_DEPTH:
-            return ShapeNode(kind="array", truncated=bool(value))
-        item = _shape_of(value[0], depth + 1) if value else None
-        return ShapeNode(kind="array", item=item)
-    if isinstance(value, bool):
-        return ShapeNode(kind="boolean")
-    if isinstance(value, (int, float)):
-        return ShapeNode(kind="number")
-    if isinstance(value, str):
-        return ShapeNode(kind="string")
-    return ShapeNode(kind="null")
-
-
 def _body_missing(entry: HAREntry) -> bool:
     return entry.response.body_file is not None and entry.response.body is None
 
@@ -1426,7 +1366,7 @@ def _response_shape(entry: HAREntry) -> ShapeNode | None:
         # JSON nested past the parser's limit (platform-dependent): its shape
         # cannot be read, but it is a JSON response.
         return SHAPE_TOO_DEEP
-    return _shape_of(parsed)
+    return shape_of(parsed)
 
 
 _HTML_MEDIA_TYPES = frozenset({"text/html", "application/xhtml+xml"})
@@ -1436,13 +1376,24 @@ def _inline_json_of(media_type: str, text: str) -> InlineJson | None:
     """The inline JSON state *text*, a recorded response body of normalised
     *media_type*, carries when it is an HTML page
     (:func:`graftpunk.har.inline_state.inline_json`), with its object's shape
-    read by :func:`_shape_of`; None for any other body or a page holding none."""
+    read by :func:`shape_of`; None for any other body or a page holding none."""
     if media_type not in _HTML_MEDIA_TYPES or not text:
         return None
     state = inline_json(text)
     if state is None:
         return None
-    return InlineJson(target=state.target, shape=_shape_of(state.value))
+    return InlineJson(target=state.target, shape=shape_of(state.value))
+
+
+def is_custom_header(name: str) -> bool:
+    """True when request header *name* is one a site's own code sends: neither a
+    standard one of any browser request nor one the HTTP client sets."""
+    lowered = name.lower()
+    return not (
+        lowered in _STANDARD_REQUEST_HEADERS
+        or client_sets_header(name)
+        or lowered.startswith(_STANDARD_REQUEST_HEADER_PREFIXES)
+    )
 
 
 def _custom_headers(entry: HAREntry) -> tuple[tuple[str, ...], set[str]]:
@@ -1451,10 +1402,7 @@ def _custom_headers(entry: HAREntry) -> tuple[tuple[str, ...], set[str]]:
     names: list[str] = []
     dropped: set[str] = set()
     for name in entry.request.headers:
-        lowered = name.lower()
-        if lowered in _STANDARD_REQUEST_HEADERS or client_sets_header(name):
-            continue
-        if any(lowered.startswith(p) for p in _STANDARD_REQUEST_HEADER_PREFIXES):
+        if not is_custom_header(name):
             continue
         if holds_an_id(name):
             dropped.add(name)
@@ -2615,7 +2563,7 @@ def _account_values(entry: HAREntry, username_names: frozenset[str]) -> list[str
     request = entry.request
     if request.post_data_not_captured or request.post_data_omitted or request.post_data_binary:
         return None
-    return post_account_values(request.post_data, _request_content_type(entry), username_names)
+    return post_account_values(request.post_data, request_content_type(entry), username_names)
 
 
 def post_account_values(
@@ -2816,7 +2764,7 @@ def _opened_from(via: tuple[str, ...], here_host: str) -> str:
         (
             hop
             for hop in reversed(via)
-            if _host_of(hop) != here_host and not _LOGOUT_URL_REGEX.search(urlparse(hop).path)
+            if _host_of(hop) != here_host and not is_logout_path(urlparse(hop).path)
         ),
         "",
     )
@@ -2885,9 +2833,7 @@ def _posted_needles(
     for entry in credential_entries:
         values = _account_values(entry, username_names)
         if values is None:
-            read, _by_names = read_body_values(
-                entry.request.post_data, _request_content_type(entry)
-            )
+            read, _by_names = read_body_values(entry.request.post_data, request_content_type(entry))
             values = [value for _names, value, _named in read]
         found.extend(values)
     return account_needles(found)
@@ -2944,7 +2890,7 @@ def _unique_forms(forms: list[LoginForm]) -> list[LoginForm]:
 
 def _has_password_field(entry: HAREntry) -> list[str]:
     """The password-like field names of a POST's body (:func:`password_field_names`)."""
-    return password_field_names(entry.request.post_data, _request_content_type(entry))
+    return password_field_names(entry.request.post_data, request_content_type(entry))
 
 
 def _password_like(names: Iterable[str]) -> list[str]:
@@ -3140,6 +3086,7 @@ class _EndpointAccumulator:
         # fixture recording finish() picks has one.
         self.bodied = False
         self.fixture_candidates: dict[str, _FixtureCandidate] = {}
+        self.recording_indices: list[int] = []
         # Each recorded spelling of a custom header name, with the step it was
         # first recorded at: the outputs list a name once, in the first spelling
         # recorded (printable_custom_headers).
@@ -3172,6 +3119,8 @@ class _EndpointAccumulator:
         batched = any(operation.batched for operation in operations)
         if batched:
             self.operation_batched += 1
+        else:
+            self.recording_indices.append(entry_index)
         # A recording gp observe fixtures writes nothing for is never the fixture,
         # and neither is a batch, whose response answers several operations.
         if text is not None and not batched:
@@ -3259,6 +3208,7 @@ class _EndpointAccumulator:
         self.take_scheme(acc.scheme)
         self.count += acc.count
         self.operation_batched += acc.operation_batched
+        self.recording_indices.extend(acc.recording_indices)
         if self.document is None:
             self.document = acc.document
         if self.persisted is None:
@@ -3363,6 +3313,7 @@ class _EndpointAccumulator:
             fixture_content_type="" if fixture_type is None else fixture_type,
             fixture_written=bool(candidates),
             fixture_entry_index=None if fixture_type is None else candidates[fixture_type][3],
+            recording_indices=tuple(sorted(self.recording_indices)),
             inline_json=None if fixture_type is None else candidates[fixture_type][4],
         )
 
@@ -3473,7 +3424,7 @@ def _held_values(
     token-named request header value the recording holds. In memory only."""
     held: set[str] = set()
     for entry in credential_entries:
-        values, _by_names = read_body_values(entry.request.post_data, _request_content_type(entry))
+        values, _by_names = read_body_values(entry.request.post_data, request_content_type(entry))
         # A GraphQL login's document, name and client extensions are the same
         # on every request of the site, not the account's.
         held.update(
@@ -3840,7 +3791,7 @@ def digest(source: DigestSource, *, all_hosts: bool = False) -> RunDigest:
         # with, and is in scope with, api.example.com.
         host = normal_host(parsed_url.scheme, parsed_url.netloc)
         hosts[host] = hosts.get(host, 0) + 1
-        static = _is_static(entry)
+        static = is_static_entry(entry)
         if not static:
             non_static_hosts[host] = non_static_hosts.get(host, 0) + 1
             # Only a page that was actually served counts as a document: a
@@ -3956,7 +3907,7 @@ def digest(source: DigestSource, *, all_hosts: bool = False) -> RunDigest:
         if static:
             dropped["static"] += 1
             continue
-        in_scope = all_hosts or _in_scope(host, scope_root)
+        in_scope = all_hosts or host_in_scope(host, scope_root)
         if not in_scope:
             dropped["third_party"] += 1
             continue
@@ -4087,7 +4038,7 @@ def digest(source: DigestSource, *, all_hosts: bool = False) -> RunDigest:
                     *(
                         name
                         for names, _value in body_values(
-                            entry.request.post_data, _request_content_type(entry)
+                            entry.request.post_data, request_content_type(entry)
                         )
                         for name in names
                     ),
@@ -4175,7 +4126,7 @@ def digest(source: DigestSource, *, all_hosts: bool = False) -> RunDigest:
             kind = "form_page"
         elif method == "POST" and is_credential_post(
             entry.request.post_data,
-            _request_content_type(entry),
+            request_content_type(entry),
             entry.request.url,
             login_action_targets,
         ):
@@ -4220,7 +4171,7 @@ def digest(source: DigestSource, *, all_hosts: bool = False) -> RunDigest:
             elif _response_cookie_names(entry):
                 kind = "set_cookie"
                 fields = tuple(n for n in _response_cookie_names(entry) if not holds_an_id(n))
-        fallback: ObservationKind | None = "auth_api" if _AUTH_URL_REGEX.search(path) else None
+        fallback: ObservationKind | None = "auth_api" if is_auth_path(path) else None
         if kind is None:
             kind = fallback
 
@@ -4238,6 +4189,7 @@ def digest(source: DigestSource, *, all_hosts: bool = False) -> RunDigest:
                         fields=fields,
                         redirect_to=_redirect_target_path(entry),
                         operations=tuple(operation_groups(operations)),
+                        entry_index=entry_index,
                     ),
                     {form.action_target for form in forms_in_entry},
                     bool(_script_driven_forms(entry.request.url, forms_in_entry)),
@@ -4514,11 +4466,17 @@ def digest(source: DigestSource, *, all_hosts: bool = False) -> RunDigest:
     )
 
     literal_endpoints = _with_login_flow(endpoints, tuple(login))
+    all_endpoints = literal_endpoints + _family_endpoints(literal_endpoints, merged)
+    all_endpoints, logged_out_summary, logged_out_ignored = _with_logged_out(
+        source, all_endpoints, primary_host
+    )
     run = RunDigest(
         source=source,
         primary_host=primary_host,
         hosts=hosts,
-        endpoints=literal_endpoints + _family_endpoints(literal_endpoints, merged),
+        endpoints=all_endpoints,
+        logged_out_summary=logged_out_summary,
+        logged_out_ignored=logged_out_ignored,
         login=tuple(login),
         login_forms=tuple(ranked_forms),
         tokens=tokens,
@@ -4570,7 +4528,7 @@ def digest(source: DigestSource, *, all_hosts: bool = False) -> RunDigest:
                 for entry in bodied_entries[:bodied_through_login]
                 for value in posted_account_values(
                     entry.request.post_data,
-                    _request_content_type(entry),
+                    request_content_type(entry),
                     entry.request.method,
                     username_names,
                 )
@@ -4583,6 +4541,32 @@ def digest(source: DigestSource, *, all_hosts: bool = False) -> RunDigest:
         field_names_not_shown=field_names_not_shown(run),
         names_not_shown=names_not_shown(run),
     )
+
+
+def _with_logged_out(
+    source: DigestSource, endpoints: tuple[Endpoint, ...], primary_host: str
+) -> tuple[tuple[Endpoint, ...], LoggedOutSummary | None, Ignored | None]:
+    """*endpoints* with each literal row's logged-out entry joined on, the run's
+    summary, and the ignored file's line. A family row is a suggestion with no
+    recording of its own, so no entry joins it."""
+    if source.logged_out is None:
+        return endpoints, None, None
+    read = read_logged_out(source.logged_out)
+    if read is None:
+        return endpoints, None, None
+    if isinstance(read, Ignored):
+        return endpoints, None, read
+    rows = [
+        RowRef(i, endpoint.fixture_entry_index, endpoint.key)
+        for i, endpoint in enumerate(endpoints)
+        if not endpoint.family_members
+    ]
+    joined, unjoined = join(read.entries, rows)
+    endpoints = tuple(
+        replace(endpoint, logged_out=joined[i]) if i in joined else endpoint
+        for i, endpoint in enumerate(endpoints)
+    )
+    return endpoints, summarize(read, unjoined=unjoined, primary_host=primary_host), None
 
 
 # A segment that names a fixed part of a site's routing rather than a value: when
@@ -4918,8 +4902,9 @@ def flagged_reasons_of(
       cookie and the digest's own list does not name it;
     - ``out_of_scope_only``: alongside another reason, every entry of *entries*
       whose request sent the cookie or whose response set it was addressed to a
-      host outside the run's scope (:func:`_in_scope` of the scope root of
-      ``d.primary_host``), at least one such entry exists, and the digest's own
+      host outside the run's scope (:func:`graftpunk.har.paths.host_in_scope` against
+      the scope root of ``d.primary_host``, ports left out of both), at least one
+      such entry exists, and the digest's own
       list, which holds the in-scope hosts' cookies, does not name it. A cookie
       set by an out-of-scope response and sent to an in-scope host is in scope.
       Never written for a digest with no primary host, which has no scope.
@@ -4974,7 +4959,7 @@ def _out_of_scope_cookies(d: RunDigest, entries: Sequence[HAREntry]) -> set[str]
     ``localhost:8000``, is the site's own."""
     if not d.primary_host:
         return set()
-    root = _scope_root(_host_name(d.primary_host))
+    root = _scope_root(scope_host(d.primary_host))
     outside: set[str] = set()
     inside: set[str] = set(d.cookies)
     for entry in entries:
@@ -4991,7 +4976,7 @@ def _out_of_scope_cookies(d: RunDigest, entries: Sequence[HAREntry]) -> set[str]
         host = ""
         if parsed.scheme.lower() in _HTTP_SCHEMES:
             host = normal_host(parsed.scheme, parsed.netloc)
-        (outside if host and not _in_scope(_host_name(host), root) else inside).update(names)
+        (outside if host and not host_in_scope(scope_host(host), root) else inside).update(names)
     return outside - inside
 
 
@@ -5031,10 +5016,57 @@ def _names_a_session(name: str) -> bool:
     each change of case and between letters and digits, is in
     ``_SESSION_NAME_PARTS``, case-insensitively (``ASP.NET_SessionId`` holds
     ``Session``, ``rememberMe`` holds ``remember``)."""
+    return _has_name_part(name, _SESSION_NAME_PARTS)
+
+
+def _has_name_part(name: str, parts: frozenset[str]) -> bool:
     return any(
-        part.lower() in _SESSION_NAME_PARTS
+        part.lower() in parts
         for chunk in _NAME_CHUNK_RE.findall(name)
         for part in (chunk, *_NAME_PART_RE.findall(chunk))
+    )
+
+
+# The words of a name, beside _SESSION_NAME_PARTS, that say its value is a
+# credential, compared as _names_a_session compares its parts.
+_CREDENTIAL_NAME_PARTS = frozenset(
+    {"key", "apikey", "accesskey", "authkey", "privatekey", "secretkey", "sessionkey"}
+    | {"sig", "signature", "hmac", "saml", "bearer", "oauth", "authorization", "otp"}
+    | {"password", "passwd", "pwd", "passcode", "passphrase", "credential", "credentials"}
+    | {"pass", "passkey", "pin", "ticket", "appkey", "authcode"}
+    | {"pw", "assertion", "samlresponse"}
+)
+# A key by which a site sorts, groups or caches: no credential, and sortKey is on most
+# shops' product queries. Matched once "_" is put at each change of case.
+_PLAIN_KEY_RE = re.compile(
+    r"(?<![a-z])(?:sort|order|group|cache)[_\-.\s]?key(?![a-z])", re.IGNORECASE
+)
+_CAMEL_CHANGE_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_CREDENTIAL_NAME_HINTS = ("token", "secret", *PASSWORD_NAME_HINTS)
+# Every parameter of a presigned storage URL is part of the credential.
+_SIGNED_URL_PREFIXES = ("x-amz-", "x-goog-")
+
+
+def names_a_credential(name: str) -> bool:
+    """True when *name* (a query parameter's or a request header's) reads as holding a
+    credential: it names a session (:func:`_names_a_session`), a word of it is in
+    ``_CREDENTIAL_NAME_PARTS``, it holds a ``_CREDENTIAL_NAME_HINTS`` text, it is a
+    parameter of a presigned storage URL, or it is ``code``, an OAuth code. Only the
+    whole name, or a whole bracketed part of it (``user[code]``), counts for ``code``:
+    ``country_code`` and ``zipCode`` hold none. The key of a sort, an order, a group,
+    or a cache (``sortKey``, ``cache_key``) is no credential.
+
+    Wider than :func:`flagged_names_of` on purpose: it decides what must not be
+    sent, so a doubtful name reads as a credential."""
+    lowered = name.strip().lower()
+    return (
+        "code" in re.split(r"[\[\]]", lowered)
+        or lowered.startswith(_SIGNED_URL_PREFIXES)
+        or any(hint in lowered for hint in _CREDENTIAL_NAME_HINTS)
+        or _names_a_session(name)
+        or _has_name_part(
+            _PLAIN_KEY_RE.sub("", _CAMEL_CHANGE_RE.sub("_", name)), _CREDENTIAL_NAME_PARTS
+        )
     )
 
 

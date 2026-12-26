@@ -35,9 +35,14 @@ from graftpunk.har.digest import (
 )
 from graftpunk.har.graphql import (
     ANONYMOUS_OPERATION,
+    UNPARSED,
+    document_argument_names,
+    document_definitions,
     document_operation,
+    document_strings,
     filled_document,
     form_state_value,
+    operation_kind,
     operations_in,
     request_operation,
 )
@@ -173,6 +178,51 @@ class TestTheReader:
             operations_in({"query": graphql_har.ORDERS_DOCUMENT}, path=_PATH)
         info = graphql._parsed.cache_info()
         assert info.misses == 1
+
+
+class TestDocumentDefinitions:
+    def test_every_definition_in_order(self) -> None:
+        doc = "fragment F on T { a } query A { ...F } mutation B { b }"
+        assert document_definitions(doc) == (
+            ("F", "fragment"),
+            ("A", "query"),
+            ("B", "mutation"),
+        )
+        assert document_definitions("subscription S { s }") == (("S", "subscription"),)
+
+    def test_the_shorthand_is_an_anonymous_query(self) -> None:
+        assert document_definitions("{ viewer { id } }") == ((ANONYMOUS_OPERATION, "query"),)
+
+    def test_a_fragments_only_document_has_no_operation(self) -> None:
+        document = "fragment F on T { a }"
+        definitions = document_definitions(document)
+        assert definitions != UNPARSED
+        assert definitions
+        assert {kind for _, kind in definitions} == {"fragment"}
+        assert document_operation(document) is None
+
+    def test_an_unusable_name_is_anonymous_with_its_kind(self) -> None:
+        # The six-digit run makes holds_an_id reject the name, so the module files it
+        # as anonymous while the kind of the definition stays.
+        assert document_definitions("mutation Order_40912873 { cancel }") == (
+            (ANONYMOUS_OPERATION, "mutation"),
+        )
+
+    @pytest.mark.parametrize("text", ["red shoes", "{}", "query {"])
+    def test_a_document_that_does_not_parse_is_unparsed(self, text: str) -> None:
+        assert document_definitions(text) == UNPARSED
+        assert operation_kind(text) == "query"
+
+    def test_document_operation_is_the_first_operation_of_the_definitions(self) -> None:
+        for doc in (
+            graphql_har.ORDERS_DOCUMENT,
+            graphql_har.ADD_TO_CART_DOCUMENT,
+            "fragment F on T { a } mutation M { ...F }",
+        ):
+            definitions = document_definitions(doc)
+            assert definitions != UNPARSED
+            first = next(d for d in definitions if d[1] != "fragment")
+            assert document_operation(doc) == first
 
 
 class TestTheDocumentFile:
@@ -1158,3 +1208,19 @@ class TestALongDocument:
         row = _row(_digest(tmp_path, entries), "POST /graphql (LongOne)")
         assert row.graphql_document == document
         assert filled_document(document).text == document
+
+
+def test_a_documents_argument_names_and_strings_are_read() -> None:
+    document = """
+    query Q($bare: Int, $id: ID = "a\\u0062c", $in: In = {code: 1}) {
+      one(token: $id, first: null) @include(if: true)
+      two(input: {list: [{key: "x", kind: OPEN}]}, text: \"\"\"two "words\"\"\")
+      two(input: 3, odd: "\\u{61}")
+    }
+    """
+    assert document_argument_names(document) == (
+        *("id", "in", "code", "token", "first", "if"),
+        *("input", "list", "key", "kind", "text", "odd"),
+    )
+    assert document_strings(document) == ("abc", "x", 'two "words', "\\u{61}")
+    assert document_argument_names("red (key: 1)") == document_strings('red "shoes"') == ()

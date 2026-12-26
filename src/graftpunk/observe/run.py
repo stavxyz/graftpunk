@@ -11,7 +11,6 @@ import json
 import os
 import re
 import stat
-import tempfile
 import urllib.parse
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
@@ -22,7 +21,7 @@ from requests.utils import requote_uri
 
 from graftpunk.har.documents import names_a_password as names_a_password
 from graftpunk.logging import get_logger
-from graftpunk.observe.storage import ObserveStorage, write_private_file
+from graftpunk.observe.storage import ObserveStorage, replacing, write_private_file
 
 # The identifier allowlist lives with the account label, which derives from the
 # same definition (#293); it is re-exported here for existing importers.
@@ -353,19 +352,10 @@ def _scrub_basic(value: str, secrets: tuple[str, ...]) -> str:
 
 
 def _replace_file(path: Path, data: bytes) -> None:
-    """Write *data* over *path* atomically: a temporary file in the same directory,
-    then a rename, so a failed write leaves the original whole, never truncated.
-    The file keeps its mode: mkstemp creates the temporary file as 0600."""
-    mode = stat.S_IMODE(path.stat().st_mode)
-    fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-        os.chmod(temp_name, mode)
-        os.replace(temp_name, path)
-    except BaseException:
-        Path(temp_name).unlink(missing_ok=True)
-        raise
+    """Write *data* over *path* atomically, keeping its mode, so a failed write leaves
+    the original whole, never truncated (:func:`~graftpunk.observe.storage.replacing`)."""
+    with replacing(path, mode=stat.S_IMODE(path.stat().st_mode)) as handle:
+        handle.write(data)
 
 
 def _scrub_bytes(raw: bytes, ordered: list[str]) -> bytes:

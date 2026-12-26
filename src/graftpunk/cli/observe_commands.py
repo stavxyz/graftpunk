@@ -1,15 +1,16 @@
 """The ``gp observe`` sub-app: every command, and the shared run resolver.
 
-Owns ``observe_app`` and all seven commands (``list``, ``show``, ``clean``,
-``go``, ``interactive``, ``digest``, ``fixtures``). ``main.py`` imports the
-sub-app and attaches it; the browser machinery the capture commands drive
-lives in the leaf module ``observe_browser``.
+Owns ``observe_app`` and all eight commands (``list``, ``show``, ``clean``,
+``go``, ``interactive``, ``digest``, ``fixtures``, ``probe``). ``main.py``
+imports the sub-app and attaches it; the browser machinery the capture commands
+drive lives in the leaf module ``observe_browser``.
 """
 
 from __future__ import annotations
 
 import asyncio
 import fnmatch
+import math
 import shutil
 from pathlib import Path
 from typing import Annotated, NoReturn
@@ -35,6 +36,7 @@ from graftpunk.devtools.captures import (
     write_sidecar,
 )
 from graftpunk.devtools.captures_rule import CAPTURES_DIR
+from graftpunk.devtools.probe_secrets import plan_for
 from graftpunk.har.digest import (
     DigestSource,
     RunDigest,
@@ -47,6 +49,7 @@ from graftpunk.har.digest import (
     flagged_values_of,
     redacted_names_of,
 )
+from graftpunk.har.logged_out import LOGGED_OUT_FILE, describe_summary
 from graftpunk.har.naming import (
     UNNAMED_CONTENT_TYPE,
     EndpointSpecError,
@@ -57,6 +60,12 @@ from graftpunk.har.naming import (
     parse_endpoint_key,
 )
 from graftpunk.har.parser import HAREntry, HARParseError, parse_har_file
+from graftpunk.har.probe_select import (
+    MissingUserAgentError,
+    ProbeItem,
+    describe_plan,
+    describe_request,
+)
 from graftpunk.har.report import (
     DEFAULT_ENDPOINT_LIMIT,
     render_endpoints_json,
@@ -65,10 +74,12 @@ from graftpunk.har.report import (
 )
 from graftpunk.logging import get_logger
 from graftpunk.observe import OBSERVE_BASE_DIR
+from graftpunk.observe import probe as probe_module  # observe_probe is the command's name
 from graftpunk.observe.storage import run_dir_of, session_dirname
 from graftpunk.plugins import infer_site_name
 from graftpunk.session_context import resolve_session
 from graftpunk.session_identity import split_session_name, validate_session_name
+from graftpunk.testing.recorded import RunUnreadableError
 from graftpunk.testing.sidecar import ObserveRun, SidecarError
 
 console = Console(emoji=False)
@@ -145,6 +156,13 @@ def _digest_source(session_name: str | None, run_id: str | None, har: Path | Non
     return DigestSource.from_run_dir(run_dir, session=session_name, run_id=run_dir.name)
 
 
+def print_ignored_probe(run_digest: RunDigest) -> None:
+    """Say on stderr that the run's ``logged-out.json`` was ignored, when it was."""
+    if run_digest.logged_out_ignored is not None:
+        line = escape(run_digest.logged_out_ignored.line)
+        err_console.print(line, soft_wrap=True, highlight=False)
+
+
 def digest_cmd(
     session: Annotated[str | None, typer.Argument(metavar="SESSION")] = None,
     run: Annotated[str | None, typer.Argument(metavar="RUN_ID")] = None,
@@ -183,6 +201,9 @@ def digest_cmd(
         result = digest(source, all_hosts=all_hosts)
     except (FileNotFoundError, HARParseError) as exc:
         _refuse_recording(exc)
+    if as_json or endpoints_json:
+        # The markdown form has the line in its text; JSON has no place for it.
+        print_ignored_probe(result)
     if endpoints_json:
         text = render_endpoints_json(result)
     elif as_json:
@@ -762,6 +783,111 @@ def observe_show(
         info += "[dim]Contents:[/dim]\n" + "\n".join(file_list)
 
     console.print(Panel(info.strip(), border_style="cyan"))
+
+
+_MAX_PROBE_DELAY = 3600
+
+
+def _check_delay(value: float) -> float:
+    """Refuse a ``--delay`` that ``time.sleep`` would raise on after the first request had
+    already gone out. A callback because ``min`` and ``max`` let ``nan`` through."""
+    if not (math.isfinite(value) and 0 <= value <= _MAX_PROBE_DELAY):
+        raise typer.BadParameter(f"must be between 0 and {_MAX_PROBE_DELAY} seconds")
+    return value
+
+
+@observe_app.command("probe")
+def observe_probe(
+    ctx: typer.Context,
+    session_name: Annotated[
+        str | None,
+        typer.Argument(help="Session name whose run to probe", metavar="SESSION"),
+    ] = None,
+    run_id: Annotated[
+        str | None,
+        typer.Argument(help="Specific run ID (default: latest)", metavar="RUN_ID"),
+    ] = None,
+    yes: Annotated[bool, typer.Option("--yes", help="Send without asking first")] = False,
+    limit: Annotated[int, typer.Option("--limit", min=1, help="Max endpoints to probe")] = 50,
+    delay: Annotated[
+        float,
+        typer.Option(
+            "--delay",
+            callback=_check_delay,
+            help=f"Seconds to wait between requests (0 to {_MAX_PROBE_DELAY})",
+        ),
+    ] = 1.0,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Print the plan and send nothing")
+    ] = False,
+) -> None:
+    """Replay the run's safe requests without the session and record what each endpoint answers
+    logged out."""
+    if session_name is None:
+        session_name = ctx.ensure_object(dict).get("observe_session")
+    if session_name is None:
+        console.print("[red]Session name required. Use --session or pass SESSION argument.[/red]")
+        raise typer.Exit(1)
+    run_dir = resolve_run(session_name, run_id)
+    source = DigestSource.from_run_dir(run_dir, session=session_name, run_id=run_dir.name)
+    try:
+        har = parse_har_file(source.har_path).entries
+        run_digest = digest(source)
+    except (FileNotFoundError, HARParseError) as exc:
+        _refuse_recording(exc)
+    try:
+        plan = plan_for(run_digest, har, limit=limit)
+    except RunUnreadableError as exc:
+        console.print(f"[red]Could not read the run: {escape(str(exc))}[/red]", soft_wrap=True)
+        raise typer.Exit(1) from None
+    except MissingUserAgentError as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]", soft_wrap=True)
+        raise typer.Exit(1) from None
+
+    for line in describe_plan(plan):
+        console.print(escape(line), soft_wrap=True, highlight=False)
+    if dry_run:
+        raise typer.Exit(0)
+    if plan.items and not yes:
+        typer.confirm("Send these requests?", default=False, abort=True)
+
+    def announce(number: int, item: ProbeItem) -> None:
+        line = describe_request(plan, number, item)
+        console.print(escape(line), soft_wrap=True, highlight=False)
+
+    try:
+        outcomes = probe_module.send(plan, delay=delay, on_request=announce)
+    except KeyboardInterrupt:
+        console.print("Interrupted: nothing was written.")
+        raise typer.Exit(130) from None
+    entries, facts = probe_module.finish(plan, outcomes)
+    try:
+        path = probe_module.write_logged_out(run_dir, entries, facts)
+    except OSError as exc:
+        # Named here: the error's own filename may be the writer's temporary file.
+        target = run_dir / LOGGED_OUT_FILE
+        console.print(
+            f"[red]Could not write {escape(str(target))}: {escape(exc.strerror or str(exc))}[/red]",
+            soft_wrap=True,
+            highlight=False,
+        )
+        raise typer.Exit(1) from None
+    console.print(f"Written: {escape(str(path))}", soft_wrap=True, highlight=False)
+
+    written = digest(DigestSource.from_run_dir(run_dir, session=session_name, run_id=run_dir.name))
+    if written.logged_out_ignored is not None:
+        lines = [written.logged_out_ignored.line]
+    elif written.logged_out_summary is not None:
+        lines = describe_summary(written.logged_out_summary)
+    else:
+        console.print(
+            f"[red]The file just written could not be read back: {escape(str(path))}[/red]",
+            soft_wrap=True,
+            highlight=False,
+        )
+        raise typer.Exit(1)
+    for line in lines:
+        console.print(escape(line), soft_wrap=True, highlight=False)
 
 
 @observe_app.command("clean")

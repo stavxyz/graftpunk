@@ -78,6 +78,16 @@ from graftpunk.har.graphql import (
     FilledDocument,
     filled_document,
 )
+from graftpunk.har.logged_out import (
+    GRAPHQL_ERROR_CHECK,
+    LoggedOutEntry,
+    RuntimeCall,
+    emptied_names,
+    may_be_for_a_header,
+    runtime_catches,
+    runtime_raises,
+    withheld_names,
+)
 from graftpunk.har.naming import capture_filename, capture_slug
 from graftpunk.har.paths import (
     normal_host,
@@ -1772,6 +1782,7 @@ def _render_graphql_stub(
         *_graphql_operation_notes(endpoint),
         *_recording_gap_notes(endpoint, "", spellings),
         *flag_notes,
+        *_logged_out_notes(endpoint, "request_json"),
     ]
     for note in notes:
         lines.extend(wrapped_comment_lines(note, indent=len(L2)))
@@ -1932,7 +1943,11 @@ def _render_command_stub(
                 indent=len(L2),
             )
         )
-    for note in [*_recording_gap_notes(endpoint, bodies_where, spellings), *flag_notes]:
+    for note in [
+        *_recording_gap_notes(endpoint, bodies_where, spellings),
+        *flag_notes,
+        *_logged_out_notes(endpoint, call),
+    ]:
         lines.extend(wrapped_comment_lines(note, indent=len(L2)))
     for field_name, reason in sorted(undeclared.items()):
         lines.extend(
@@ -2188,6 +2203,148 @@ def render_command(
         files=tuple(_graphql_files([command]).items()),
         helper=helper,
     )
+
+
+def _logged_out_notes(endpoint: Endpoint, call: RuntimeCall) -> list[str]:
+    """The note a stub carries about what its endpoint answered logged out (``gp
+    observe probe``), for a stub that sends with *call*; empty when the endpoint was
+    not probed or its class calls for no advice. The exception a note names is
+    :func:`runtime_raises`'s answer. Paths and key names come from the run's files,
+    so each is made safe to sit in a comment."""
+    if endpoint.logged_out is None:
+        return []
+    notes = _logged_out_advice(endpoint.logged_out, call)
+    if notes and endpoint.logged_out.recorded_status is None:
+        notes.append(
+            "The run holds no answer from this endpoint known to come from a live session, "
+            "so a live session may be answered the same way."
+        )
+    return notes
+
+
+def _withheld_sentence(entry: LoggedOutEntry) -> str:
+    names = _comment_safe(withheld_names(entry))
+    answer = "the refusal" if entry.probe_class == "rejected" else "this answer"
+    return (
+        f"The probe did not send {names}, which the recording did, so {answer} may be for "
+        "the missing header rather than the missing session."
+    )
+
+
+def _logged_out_advice(entry: LoggedOutEntry, call: RuntimeCall) -> list[str]:
+    """What :func:`_logged_out_notes` says about *entry*'s answer itself."""
+    # Both calls raise a status error before reading the body, so advice about the
+    # answer would never run; a rejection is the one status they read as a session.
+    status = entry.final_status
+    if entry.probe_class != "rejected" and status is not None and status >= 400:
+        return []
+    if runtime_catches(entry, call):
+        if may_be_for_a_header(entry):
+            return [
+                f"Logged out, this endpoint answered HTTP {status}: {call} raises "
+                f"SessionRejectedError then (gp observe probe). {_withheld_sentence(entry)}"
+            ]
+        # A page with a form that is not classed by it: the recorded page holds one too.
+        if entry.probe_class != "rejected" and entry.login_signal != "login_form":
+            return [
+                f"Logged out, this endpoint answered a login form: {call} raises "
+                "SessionRejectedError then (gp observe probe). The page recorded logged in "
+                f"holds a login form too, so {call} raises it on that page as well."
+            ]
+        answered = f"HTTP {status}" if entry.probe_class == "rejected" else "a login form"
+        return [
+            f"Logged out, this endpoint answered {answered}: {call} raises "
+            "SessionRejectedError then, so it needs no session check of its own (gp observe "
+            "probe)."
+        ]
+    raised = runtime_raises(entry, call)
+    lead = f"{GP_FILL_MARKER}: logged out,"
+    if entry.probe_class == "login_page":
+        if call == "request_text":
+            return [
+                f"{lead} this endpoint answers a login page, and request_text decides by "
+                "status alone, so it returns that page on a dead session; check the text and "
+                "raise SessionRejectedError(...)."
+            ]
+        if entry.login_signal == "auth_path" and raised == "UnexpectedResponseError":
+            where = f", {_comment_safe(entry.final_path)}," if entry.final_path else ""
+            return [
+                f"{lead} this endpoint ends on an auth path{where} with a page that holds no "
+                f"password form, so {call} raises {raised} there, not SessionRejectedError; "
+                "catch it and raise SessionRejectedError(...) for a dead session."
+            ]
+    withheld = [_withheld_sentence(entry)] if withheld_names(entry) else []
+    # request_text hands a JSON answer back unparsed.
+    as_text = "request_text returns as text, deciding by status alone; parse what it returns"
+    if entry.probe_class == "empty_data":
+        paths, lists = entry.emptied_paths, entry.emptied_lists
+        shown = _comment_safe(emptied_names(entry)) or f"{entry.emptied_count} unnamed field(s)"
+        if not paths and lists and len(lists) == entry.emptied_count:
+            one = len(lists) == 1
+            return [
+                f"Logged out, this endpoint answers {status} with "
+                f"{'an empty list' if one else 'empty lists'} at {shown}. "
+                f"The {'list' if one else 'lists'} may also be empty with a live session, so "
+                f"{'it' if one else 'they'} cannot tell a dead session (gp observe probe)."
+            ]
+        condition = ""
+        if paths and entry.emptied_check:
+            *parents, last = (quoted_literal(key) for key in paths[0].split("."))
+            holder = "body" + "".join(f"[{key}]" for key in parents)
+            # .get(), because a key the logged-out answer lacks is one it emptied.
+            value = f"{holder}.get({last})"
+            condition = _comment_safe(
+                f"{value} is None" if entry.emptied_check == "null" else f"not {value}"
+            )
+        check = f"if {condition}: raise SessionRejectedError(...)"
+        fallback = (
+            "check the field that is empty logged out, unless it is a list, which may also be "
+            "empty with a live session"
+        )
+        opening = f"{lead} this endpoint answers {status} with {shown} empty, which"
+        if call == "request_json":
+            advice = f"check it, for example: {check}" if condition else fallback
+            return [f"{opening} no status check sees; {advice}"]
+        advice = (
+            f"and check it, for example: body = json.loads(text), then {check}"
+            if condition
+            else f"(body = json.loads(text)) and {fallback}"
+        )
+        return [f"{opening} {as_text} {advice}"]
+    if entry.probe_class == "graphql_error":
+        errors = "GraphQL errors" if entry.graphql else "errors"
+        if call == "request_json":
+            what = "operation" if entry.graphql else "endpoint"
+            return [
+                f"{lead} this {what} answers with {errors} and no data, which "
+                f"request_json returns as JSON; check it, for example: {GRAPHQL_ERROR_CHECK}"
+            ]
+        return [
+            f"{lead} this endpoint answers with {errors} and no data, which {as_text} "
+            f"and check it, for example: body = json.loads(text), then {GRAPHQL_ERROR_CHECK}"
+        ]
+    if entry.probe_class == "html_for_non_html":
+        if call == "request_text":
+            return [
+                f"{lead} this endpoint answers an HTML page where the recording held another "
+                "type, and status alone will not catch a dead session here; check the text and "
+                "raise SessionRejectedError(...).",
+                *withheld,
+            ]
+        if raised == "UnexpectedResponseError":
+            return [
+                f"{lead} this endpoint answers an HTML page that is not a login form, so "
+                f"{call} raises {raised}, not SessionRejectedError, on a dead session; catch "
+                "it and raise SessionRejectedError(...) for a dead session.",
+                *withheld,
+            ]
+    if entry.probe_class == "same_as_logged_in":
+        return [
+            "Logged out, this endpoint answers the same shape as logged in, so its shape cannot "
+            "tell a dead session; it may be public, or a value in it may differ (gp observe "
+            "probe)."
+        ]
+    return []
 
 
 def _recording_gap_notes(

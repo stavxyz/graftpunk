@@ -2,7 +2,8 @@
 
 Payloads a program reads carry a ``schema`` number: the ``gp observe digest
 --endpoints-json`` projection (``endpoints``), the ``gp plugin info --json``
-payload (``info``), and the fixture sidecar (``sidecar``). Within one schema
+payload (``info``), the probe's ``logged-out.json`` (``logged_out``), and the
+fixture sidecar (``sidecar``). Within one schema
 version, fields are added and never renamed or removed; a rename or a removal
 is a new version, and a reader accepts every version from 1 to the current
 one. The sidecar is stricter: its loader refuses a
@@ -50,6 +51,7 @@ __all__ = [
     "ENDPOINTS_SCHEMA",
     "ENDPOINTS_SCHEMA_WITHOUT_OPERATIONS",
     "INFO_SCHEMA",
+    "LOGGED_OUT_SCHEMA",
     "SIDECAR_SCHEMA",
     "SIDECAR_SCHEMA_WITHOUT_FAMILY",
     "SIDECAR_SCHEMA_WITHOUT_OPERATION",
@@ -64,10 +66,11 @@ __all__ = [
     "written_schemas",
 ]
 
-Surface = Literal["endpoints", "info", "sidecar"]
+Surface = Literal["endpoints", "info", "logged_out", "sidecar"]
 
 ENDPOINTS_SCHEMA: Final = 2
 INFO_SCHEMA: Final = 1
+LOGGED_OUT_SCHEMA: Final = 1
 SIDECAR_SCHEMA: Final = 6
 
 ENDPOINTS_SCHEMA_WITHOUT_OPERATIONS: Final = 1
@@ -87,6 +90,7 @@ readable by a graftpunk from 1.39.0 to 1.42.7 (#213)."""
 _CURRENT: Final[dict[Surface, int]] = {
     "endpoints": ENDPOINTS_SCHEMA,
     "info": INFO_SCHEMA,
+    "logged_out": LOGGED_OUT_SCHEMA,
     "sidecar": SIDECAR_SCHEMA,
 }
 
@@ -104,7 +108,8 @@ CLI_SURFACES: Final[tuple[Surface, ...]] = ("endpoints", "info")
 """The surfaces a caller reads through the CLI, which ``gp version --json`` lists.
 
 The sidecar is not one: it is read by ``graftpunk.testing`` from a plugin's
-committed fixtures, never through a ``gp`` command."""
+committed fixtures, never through a ``gp`` command. ``logged_out`` is not one
+either: ``logged-out.json`` is read by the digest from a run directory."""
 
 
 class UnknownSchemaError(ValueError):

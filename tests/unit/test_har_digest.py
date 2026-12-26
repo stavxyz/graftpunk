@@ -27,8 +27,6 @@ from graftpunk.har.digest import (
     _MAX_ENDPOINT_EXAMPLES,
     _MAX_FIELD_NAME_LEN,
     _PLAIN_COOKIE_PATH_RE,
-    _SHAPE_MAX_DEPTH,
-    _SHAPE_MAX_KEYS,
     SHAPE_TOO_DEEP,
     SHAPE_UNAVAILABLE,
     DigestSource,
@@ -39,7 +37,6 @@ from graftpunk.har.digest import (
     _account_values,
     _array_expiry,
     _expiry,
-    _in_scope,
     _json_body_types,
     _login_opener,
     _parse_body,
@@ -59,8 +56,9 @@ from graftpunk.har.digest import (
     redacted_names_of,
 )
 from graftpunk.har.documents import LoginForm
+from graftpunk.har.model import SHAPE_MAX_DEPTH, SHAPE_MAX_KEYS
 from graftpunk.har.parser import LoginInteraction, parse_har_file
-from graftpunk.har.paths import normal_host, reads_as_words
+from graftpunk.har.paths import host_in_scope, normal_host, reads_as_words
 from graftpunk.har.report import render_endpoints_json, render_json, render_markdown
 from tests.timing import best_cpu_seconds, gc_paused
 from tests.unit.guide_harness import REPO_ROOT
@@ -939,26 +937,26 @@ class TestShapeNode:
         assert shape.children["paid"].kind == "boolean"
 
     def test_depth_beyond_the_max_is_truncated(self, tmp_path: Path) -> None:
-        nested = _nested_dict(_SHAPE_MAX_DEPTH + 1)
+        nested = _nested_dict(SHAPE_MAX_DEPTH + 1)
         entries = [_entry("GET", "https://api.myshop.example.com/nested", body=json.dumps(nested))]
         result = digest(DigestSource.from_har(_write_har(tmp_path, entries)))
         shape = result.endpoints[0].shape
         assert shape is not None
         node = shape
-        for i in range(_SHAPE_MAX_DEPTH):
+        for i in range(SHAPE_MAX_DEPTH):
             assert node is not None
             assert node.children is not None
             node = node.children[f"level{i}"]
         assert node.truncated is True
 
     def test_more_than_12_keys_is_truncated(self, tmp_path: Path) -> None:
-        wide = {f"key{i}": i for i in range(_SHAPE_MAX_KEYS + 3)}
+        wide = {f"key{i}": i for i in range(SHAPE_MAX_KEYS + 3)}
         entries = [_entry("GET", "https://api.myshop.example.com/wide", body=json.dumps(wide))]
         result = digest(DigestSource.from_har(_write_har(tmp_path, entries)))
         shape = result.endpoints[0].shape
         assert shape is not None
         assert shape.truncated is True
-        assert len(shape.children) == _SHAPE_MAX_KEYS
+        assert len(shape.children) == SHAPE_MAX_KEYS
 
     def test_a_json_body_over_the_threshold_still_reports_its_shape(self, tmp_path: Path) -> None:
         """The body is parsed whole. Parsing a fixed-size prefix of it could
@@ -1682,6 +1680,16 @@ class TestTheFixtureRecordingIsOneOwner:
         (endpoint,) = result.endpoints
         assert endpoint.fixture_written is False
         assert endpoint.fixture_entry_index is None
+
+    def test_a_collapsed_row_lists_every_recording_in_recording_order(self, tmp_path: Path) -> None:
+        slugs = [f"lamp-{n}-oak" for n in range(20)]
+        order = [*slugs, *reversed(slugs)]
+        entries = [_entry("GET", f"https://api.myshop.example.com/products/{s}") for s in order]
+        entries.insert(1, _entry("GET", "https://api.myshop.example.com/solo"))
+        result = digest(DigestSource.from_har(_write_har(tmp_path, entries)))
+        rows = {e.template: e.recording_indices for e in result.endpoints}
+        assert rows.pop("/solo") == (1,)
+        assert list(rows.values()) == [(0, *range(2, len(entries)))]
 
 
 class TestEveryEndpointPresent:
@@ -5197,7 +5205,7 @@ class TestFlaggedNamesOf:
     ) -> None:
         """The digest's endpoint scope uses the same rule: an IP address's dotted
         parts are not domain labels."""
-        assert _in_scope(host, _scope_root(primary)) is in_scope
+        assert host_in_scope(host, _scope_root(primary)) is in_scope
 
     def test_a_recording_with_no_primary_host_has_no_out_of_scope_cookie(
         self, tmp_path: Path
@@ -9149,7 +9157,7 @@ class TestHostModel:
     def test_the_scope_rule_compares_names_without_ports(
         self, host: str, root: str, in_scope: bool
     ) -> None:
-        assert _in_scope(host, root) is in_scope
+        assert host_in_scope(host, root) is in_scope
 
     @pytest.mark.parametrize(
         ("scheme", "netloc", "host"),

@@ -17,6 +17,7 @@ import graftpunk.har.paths as paths_module
 from graftpunk.har.paths import (
     _MIN_BASE64_LEN,
     _MIN_HEX_LEN,
+    authority_problem,
     bare_host,
     bare_url,
     holds_an_id,
@@ -27,6 +28,7 @@ from graftpunk.har.paths import (
     printable_name,
     reads_as_cased_words,
     reads_as_words,
+    sent_host,
     template_path,
     templated_url,
     templates_a_segment,
@@ -1512,3 +1514,23 @@ def test_a_cookie_prefix_before_a_random_value_passes_as_in_1_42_6(prefix: str) 
         expected = _PREFIXED_PASSES_IN_1_42_6.get((prefix, kind), 0)
         assert sum(map(printable_name, values)) == expected, kind
         assert sum(map(script.printable_name, values)) == expected, kind
+
+
+@pytest.mark.parametrize(
+    ("url", "problem", "host"),
+    [
+        ("https://myshop.example/api/me", None, "myshop.example"),
+        ("https://MyShop.example:443/a", None, "myshop.example"),
+        ("https://myshop.example:/a", None, "myshop.example"),
+        ("http://[::1]:8080/x", None, "[::1]:8080"),
+        ("https://myshop.example/a@b?x=@", None, "myshop.example"),
+        # urllib3 ends the authority at the backslash; urlsplit reads past the @.
+        ("https://elsewhere.example\\@myshop.example/x", "host_mismatch", "elsewhere.example"),
+        ("http://[::1/x", "host_mismatch", ""),
+        ("https://user:pw@myshop.example/a", "userinfo", "myshop.example"),
+        ("https://user@myshop.example/a", "userinfo", "myshop.example"),
+    ],
+)
+def test_authority_problem_and_sent_host(url: str, problem: str | None, host: str) -> None:
+    assert authority_problem(url) == problem
+    assert sent_host(url) == host

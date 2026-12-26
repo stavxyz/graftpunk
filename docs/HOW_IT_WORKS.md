@@ -1762,7 +1762,7 @@ nothing, and a flagged session or token name can record exactly those.
 `flagged_reasons_of` writes it beside the reasons that flag a cookie when every
 entry whose request sent the cookie or whose response set it was addressed to a
 host outside the run's scope (the digest's scope root of its primary host,
-`_in_scope`), and the digest's own cookie list, which holds the in-scope hosts'
+`graftpunk.har.paths.host_in_scope`), and the digest's own cookie list, which holds the in-scope hosts'
 cookies, does not name it. Hosts are compared without their ports, on both
 sides: a cookie is not scoped by port (RFC 6265, section 8.5), so an API on
 `myshop.example.com:8443`, or `localhost:3000` beside a page on
@@ -2346,9 +2346,10 @@ Observability data is stored in a structured directory:
     network.har
     console.jsonl
     metadata.json
+    logged-out.json
 ```
 
-The run directory is created when the run starts. `screenshots/`, `bodies/` and `snapshots/` (a `gp observe go` or `gp observe interactive` run's DOM snapshots, see [Interactive Mode](#interactive-mode-gp-observe-interactive)) are created only when a file is written to them, and `console.jsonl` only when there are console logs, so a plugin command's run holds `network.har` (and `bodies/` when a body went there) and nothing empty. A run is readable only by its owner: the run directory, its subdirectories and a session directory gp creates are 0700, and every file gp writes in it is 0600, whatever the umask. A session directory that already exists keeps its mode, and runs written by graftpunk 1.23.0 or earlier keep theirs.
+The run directory is created when the run starts. `logged-out.json` is there only after `gp observe probe`, which writes it. `screenshots/`, `bodies/` and `snapshots/` (a `gp observe go` or `gp observe interactive` run's DOM snapshots, see [Interactive Mode](#interactive-mode-gp-observe-interactive)) are created only when a file is written to them, and `console.jsonl` only when there are console logs, so a plugin command's run holds `network.har` (and `bodies/` when a body went there) and nothing empty. A run is readable only by its owner: the run directory, its subdirectories and a session directory gp creates are 0700, and every file gp writes in it is 0600, whatever the umask. A session directory that already exists keeps its mode, and runs written by graftpunk 1.23.0 or earlier keep theirs.
 
 The directory component is the session name slugified (`session_dirname`): `myshop@alice` becomes `myshop-alice`, `my_shop` becomes `my-shop`. Every writer and every `gp observe list/show/clean` lookup applies that one mapping, so a labelled run stays discoverable.
 
@@ -2380,7 +2381,11 @@ gp observe -s <session> interactive <url> # Interactive capture (Ctrl+C to stop)
 gp observe digest <session> [<run>]      # Read a run into a digest of hosts, endpoints, login, tokens
 gp observe digest --har <path>           # Digest a bare HAR file instead of a run
 gp observe fixtures <session> --match "<METHOD> <template>"  # Write matching bodies for deriving test fixtures
+gp observe probe <session> [<run>] --dry-run  # Print the requests a logged-out probe would send
+gp observe probe <session> [<run>]       # Send them without the session and record each answer
 ```
+
+`gp observe probe` sends requests to the live site from this machine: one recorded `GET` or GraphQL query per endpoint, without cookies or credential headers, after it prints the plan and asks. `graftpunk.har.probe_select` decides what may be sent, `graftpunk.observe.probe` is the only module that sends, and `graftpunk.har.logged_out` classifies each answer against the last logged-in recording and reads the file. The answers go to `logged-out.json` in the run directory (0600), which holds no body, cookie, or query value; the digest and `gp plugin new` read it from there and send nothing. A run without that file digests as it did before the command existed, and a file that was edited or has another schema is ignored, with one line that says so. The rules and the classes are in [What a dead session answers](PLUGIN_DEVELOPMENT.md#what-a-dead-session-answers).
 
 ---
 

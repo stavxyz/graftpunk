@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import tempfile
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from slugify import slugify
 
@@ -101,6 +102,25 @@ def write_private_file(path: Path, data: bytes | str, *, append: bool = False) -
         if fd != -1:
             os.close(fd)
     return len(raw)
+
+
+@contextlib.contextmanager
+def replacing(path: Path, *, mode: int = PRIVATE_FILE_MODE) -> Iterator[BinaryIO]:
+    """A handle whose bytes become *path*, with *mode*, once the block ends.
+
+    They go to a temporary file in the same directory, renamed onto *path* when
+    complete, so a failure part way (a full disk, an interrupt) leaves any earlier
+    *path* as it was and no temporary file.
+    """
+    fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            os.fchmod(fd, mode)
+            yield handle
+        os.replace(temp_name, path)
+    except BaseException:
+        Path(temp_name).unlink(missing_ok=True)
+        raise
 
 
 class ObserveStorage:
@@ -218,11 +238,9 @@ class ObserveStorage:
         """Write HAR (HTTP Archive) data to the network.har file.
 
         Entries are serialized one at a time, so an iterator that reads them
-        from disk is never held in memory whole. They go to a temporary file in
-        the run directory, renamed onto ``network.har`` only once the HAR is
-        complete: a failure part way (an entry that cannot be read or
-        serialized, a full disk, an interrupt) leaves any earlier
-        ``network.har`` as it was and no partial one.
+        from disk is never held in memory whole. A failure part way (an entry
+        that cannot be read or serialized, a full disk, an interrupt) leaves any
+        earlier ``network.har`` as it was and no partial one (:func:`replacing`).
 
         Args:
             entries: HAR entry dicts.
@@ -231,24 +249,17 @@ class ObserveStorage:
             The number of entries written.
         """
         count = 0
-        fd, temp_name = tempfile.mkstemp(dir=self._run_dir, prefix=".network.har.")
-        try:
-            os.fchmod(fd, PRIVATE_FILE_MODE)
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(
-                    '{\n  "log": {\n    "version": "1.2",\n'
-                    '    "creator": {"name": "graftpunk", "version": "0.1.0"},\n'
-                    '    "entries": ['
-                )
-                for entry in entries:
-                    handle.write(",\n" if count else "\n")
-                    handle.write(json.dumps(entry, indent=2))
-                    count += 1
-                handle.write("\n    ]\n  }\n}\n")
-            os.replace(temp_name, self._har_path)
-        except BaseException:
-            Path(temp_name).unlink(missing_ok=True)
-            raise
+        with replacing(self._har_path) as handle:
+            handle.write(
+                b'{\n  "log": {\n    "version": "1.2",\n'
+                b'    "creator": {"name": "graftpunk", "version": "0.1.0"},\n'
+                b'    "entries": ['
+            )
+            for entry in entries:
+                handle.write(b",\n" if count else b"\n")
+                handle.write(json.dumps(entry, indent=2).encode("utf-8"))
+                count += 1
+            handle.write(b"\n    ]\n  }\n}\n")
         return count
 
     def write_metadata(self, metadata: dict[str, Any]) -> None:

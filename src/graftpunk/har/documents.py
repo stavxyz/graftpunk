@@ -43,6 +43,7 @@ __all__ = [
     "extract_token_candidates",
     "form_action_targets",
     "is_build_hashed_class",
+    "is_json_media_type",
     "is_login_document",
     "looks_like_new_password_name",
     "looks_like_token_name",
@@ -50,6 +51,7 @@ __all__ = [
     "selector_attribute_value",
     "printable_selectors",
     "printable_unresolved_roles",
+    "rejected_status",
 ]
 
 _USERNAME_HINTS = ("user", "email", "login", "account")
@@ -181,6 +183,9 @@ class LoginForm:
     # empty when it has none or the input has no name, so the digest can keep that
     # field's posted value out of a suggestion. Internal like the above.
     username_name: str = field(default="", metadata={"internal": True})
+    # The names of its password inputs, which may read as anything ("p"), so the
+    # logged-out probe can keep what was typed there. Internal like the above.
+    password_names: tuple[str, ...] = field(default=(), metadata={"internal": True})
     # The form's structure: its element id and each control's (tag, type, name,
     # element id) in order. The same form on several pages has one signature even
     # when its selectors differ by page, so the digest lists it once. Internal.
@@ -1878,6 +1883,7 @@ def _login_form(
         action_target=action_target,
         input_names=tuple(i.name for i in inputs if i.name),
         username_name=inputs[username_index].name if username_index is not None else "",
+        password_names=tuple(i.name for i in _password_inputs(inputs) if i.name),
         visible_names=tuple(i.name for i in inputs if i.name and i.input_type != "hidden"),
         signature=(
             element_id,
@@ -1921,3 +1927,19 @@ def is_login_document(html: str) -> bool:
     test's.
     """
     return any(_password_index(raw.inputs) is not None for raw in _parse(html).forms)
+
+
+_REJECTED_STATUSES = frozenset({401, 403})
+
+
+def rejected_status(status: int) -> bool:
+    """True when *status* says the site refused the session (401 or 403): the
+    one rule ``SiteRequests`` raises ``SessionRejectedError`` by and the
+    logged-out probe classifies ``rejected`` by."""
+    return status in _REJECTED_STATUSES
+
+
+def is_json_media_type(content_type: str) -> bool:
+    """True when *content_type* declares JSON: the one test ``SiteRequests.json``
+    reads a body as JSON by, and the logged-out probe classifies by."""
+    return "json" in content_type.lower()
