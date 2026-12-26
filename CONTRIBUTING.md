@@ -206,6 +206,18 @@ python scripts/correlator_sweep.py --ref v1.46.0 --ref <the branch's base>
 
 Run it after any change to `_ExtraInfoCorrelator` or `_request_headers_match` in `src/graftpunk/observe/capture.py`. It exits 0 when no order is worse in the checkout than in any ref (more entries holding another request's headers, or, where the ref attributed every entry rightly, a role lost or a role missing a header the ref's had), 1 otherwise, and 2 on a usage error. Each line also counts the reads with fewer entries holding another request's headers, the reads where the checkout builds a role the ref did not, and the reads where the ref had an entry holding another request's headers and the checkout, no worse, lost a role or a role's header. It prints, per chain, the reads each side got wrong, so a residual both sides share (two GETs, or a 307 pair, whose sent headers carry the same body evidence) shows as equal counts.
 
+### Does a session captured through ChromeDriver send the cookies Chrome sends?
+
+`scripts/chromedriver_cookies.py` starts one headless Chrome through ChromeDriver against two local servers, prints how `driver.get_cookies()` reports a host-only cookie, a `Domain` cookie, and one set by `[::1]`, and compares the cookies a session built from those reports sends to five local hosts with the ones Chrome sent.
+
+```bash
+python scripts/chromedriver_cookies.py
+# Use a ChromeDriver already on disk.
+python scripts/chromedriver_cookies.py --chromedriver PATH
+```
+
+Run it after a change to `cookie_from_browser` in `src/graftpunk/cookies.py`, or when a new Chrome is suspected of reporting cookies another way. It exits 0 when every host gets the same cookies from both, 1 when one does not, and 2 on a usage error or when Chrome does not start.
+
 ### Writing Tests
 
 - Place unit tests in `tests/unit/`
