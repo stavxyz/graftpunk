@@ -7,13 +7,28 @@ session with the one of a failed sign-in.
 
 from __future__ import annotations
 
+import contextvars
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from structlog.testing import capture_logs
 
-from graftpunk.cache import _get_session_storage_backend, list_sessions, load_session_for_api
+from graftpunk.cache import (
+    _get_session_storage_backend,
+    cache_session,
+    clear_session_cache,
+    get_session_metadata,
+    hold_for_login,
+    list_sessions,
+    list_sessions_with_metadata,
+    load_session_for_api,
+    login_saves,
+    set_session_account,
+    update_session_cookies,
+    update_session_status,
+)
 from graftpunk.cli.login_commands import make_login_body
 from graftpunk.graftpunk_session import GraftpunkSession
 from graftpunk.plugins import SitePlugin, cache_login_session
@@ -109,19 +124,13 @@ class TestTheLoginDecides:
         assert _sid() == "new"
 
     @pytest.mark.parametrize("outcome", [False, RuntimeError("no")], ids=["false", "raises"])
-    def test_a_failed_login_never_touches_the_store(
-        self, sync: bool, outcome: Any, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("checks", [False, True], ids=["", "loads-it-first"])
+    def test_a_failed_login_leaves_the_stored_session(
+        self, sync: bool, outcome: Any, checks: bool, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        backend = _get_session_storage_backend()
-        before = backend.load_session(SLOT)
-        with (
-            patch.object(backend, "save_session") as save,
-            patch.object(backend, "delete_session") as delete,
-        ):
-            assert _login(Acme("bad", outcome, sync=sync), monkeypatch) == 1
-        save.assert_not_called()
-        delete.assert_not_called()
-        assert backend.load_session(SLOT) == before
+        before = _get_session_storage_backend().load_session(SLOT)
+        assert _login(Acme("bad", outcome, sync=sync, checks=checks), monkeypatch) == 1
+        assert _get_session_storage_backend().load_session(SLOT) == before
 
 
 def test_a_failed_first_login_saves_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -163,6 +172,82 @@ def test_a_session_a_login_caches_by_its_own_call_is_written_at_once(
 
     assert _login(plugin, monkeypatch, login) == 1
     assert _sid() == "by hand"
+
+
+def test_cookies_rotated_while_checking_share_the_logins_fate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An API call made to check the new session writes its cookies back."""
+
+    def rotating(outcome: bool) -> Acme:
+        class Rotating(Acme):
+            def _end(self) -> Any:
+                api = load_session_for_api(SLOT)
+                api.cookies.set("sid", "rotated", domain="acme.example")
+                update_session_cookies(api, SLOT)
+                assert _sid() == "rotated"
+                return self.outcome
+
+        return Rotating("new", outcome)
+
+    assert _login(rotating(False), monkeypatch) == 1
+    assert _sid() == "good"
+    assert _login(rotating(True), monkeypatch) == 0
+    assert _sid() == "rotated"
+
+
+def test_two_blocks_of_a_failed_login_save_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Twice(Acme):
+        async def _login(self) -> Any:
+            async with self.browser_session():
+                pass
+            return await super()._login()
+
+    assert _login(Twice("bad", False), monkeypatch) == 1
+    assert _sid() == "good"
+
+
+def test_the_write_is_logged_when_it_happens(monkeypatch: pytest.MonkeyPatch) -> None:
+    with capture_logs() as logs:
+        _login(Acme("bad", False), monkeypatch)
+        _login(Acme("new", True), monkeypatch)
+    ends = {"failed_login_session_not_saved", "wrote_session_to_backend"}
+    assert [e["event"] for e in logs if e["event"] in ends] == [
+        "failed_login_session_not_saved",
+        "wrote_session_to_backend",
+    ]
+
+
+def test_a_held_slot_reads_as_a_stored_one() -> None:
+    """Every read and write of the store sees the held session, and the stored one
+    changes only when it is written."""
+    stored = get_session_metadata(SLOT)
+    with login_saves() as write:
+        with hold_for_login():
+            cache_session(_session("held"), "other")
+            cache_session(_session("held"), SLOT)
+        assert list_sessions() == [SLOT, "other"]
+        assert {m["name"] for m in list_sessions_with_metadata()} == {SLOT, "other"}
+        assert _sid() == "held"
+        update_session_status(SLOT, "logged_out")
+        set_session_account(SLOT, "bob")
+        with pytest.raises(ValueError, match="Invalid status"):
+            update_session_status(SLOT, "nonsense")
+        held = get_session_metadata(SLOT)
+        assert held is not None
+        assert (held["status"], held["account_identifier"]) == ("logged_out", "bob")
+        assert held["storage_backend"] == "local"
+        assert clear_session_cache("other") == ["other"]
+        assert list_sessions() == [SLOT]
+        assert _outside(lambda: get_session_metadata(SLOT)) == stored
+        write()
+        assert _outside(lambda: get_session_metadata(SLOT)) == held
+    assert get_session_metadata(SLOT) == held
+
+
+def _outside(read: Any) -> Any:
+    """*read* as another process would do it, without the login's held saves."""
+    return contextvars.Context().run(read)
 
 
 @pytest.mark.asyncio

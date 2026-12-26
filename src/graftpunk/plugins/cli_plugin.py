@@ -1395,7 +1395,8 @@ class SitePlugin:
         """Async context manager for nodriver browser sessions.
 
         Handles browser creation, startup, cookie transfer, caching, and cleanup.
-        On success (no exception), transfers cookies and caches session.
+        On success (no exception), transfers cookies and caches session. Under
+        ``gp <plugin> login`` it is stored only once ``login()`` succeeds.
         On exception, quits browser without caching.
 
         The session it caches carries the header roles (User-Agent, client
@@ -1512,7 +1513,8 @@ class SitePlugin:
         """Sync context manager for selenium browser sessions.
 
         Handles browser creation, cookie transfer, caching, and cleanup.
-        On success (no exception), transfers cookies and caches session.
+        On success (no exception), transfers cookies and caches session. Under
+        ``gp <plugin> login`` it is stored only once ``login()`` succeeds.
         On exception, quits browser without caching.
 
         Note: Unlike browser_session(), this does not navigate to base_url

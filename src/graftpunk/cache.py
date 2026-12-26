@@ -20,7 +20,7 @@ import contextvars
 import hashlib
 import importlib
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar, runtime_checkable
 from urllib.parse import urlparse
@@ -67,6 +67,7 @@ from graftpunk.storage.base import (
     check_slot_name,
     metadata_to_dict,
 )
+from graftpunk.storage.held import HeldSaves, HeldSavesBackend
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -163,45 +164,28 @@ def _create_backend(backend_type: str) -> "SessionStorageBackend":
     return LocalSessionStorage(base_dir=config["base_dir"])
 
 
-@dataclass
-class LoginSaves:
-    """The session saves a running ``gp <plugin> login`` has not written yet."""
-
-    held: list[Callable[[], Any]] = field(default_factory=list)
-    holding: bool = False
-
-    def write(self) -> None:
-        """Write what is held."""
-        held, self.held = self.held, []
-        for save in held:
-            save()
-
-
-_LOGIN_SAVES: contextvars.ContextVar[LoginSaves | None] = contextvars.ContextVar(
+_LOGIN_SAVES: contextvars.ContextVar[HeldSaves | None] = contextvars.ContextVar(
     "graftpunk_login_saves", default=None
 )
 
 
 @contextlib.contextmanager
-def login_saves() -> Iterator[LoginSaves]:
+def login_saves() -> Iterator[Callable[[], None]]:
     """Hold what ``browser_session()`` saves until the login says that it worked.
 
     ``browser_session()`` saves as its own block ends, before the ``login()`` around it
     has returned, so a failed login replaced a good saved session. Inside this block
-    such a save waits for ``write()``; one that is never written is dropped, and the
-    stored session is never touched.
-
-    Anything that goes to the session store writes what is held first, so a login that
-    loads the session it just saved, to check it, finds it as it always did.
+    such a save is held in memory, where the functions of this module find it as if it
+    were stored, and calling the yielded function writes it. What is never written is
+    dropped.
     """
-    saves = LoginSaves()
+    saves = HeldSaves()
     token = _LOGIN_SAVES.set(saves)
     try:
-        yield saves
+        yield lambda: saves.write(_default_backend())
     finally:
         _LOGIN_SAVES.reset(token)
-        if saves.held:
-            LOG.info("failed_login_session_not_saved")
+        saves.drop()
 
 
 @contextlib.contextmanager
@@ -237,15 +221,18 @@ def _get_session_storage_backend(
             the ``--storage-backend`` CLI flag.
 
     Returns:
-        A SessionStorageBackend instance.
+        A SessionStorageBackend instance. During a login the default one shows the
+        saves held for it (:func:`login_saves`).
     """
-    saves = _LOGIN_SAVES.get()
-    if saves is not None and not saves.holding:
-        saves.write()
-
     if backend_override is not None:
         return _create_backend(backend_override)
+    saves = _LOGIN_SAVES.get()
+    backend = _default_backend()
+    return backend if saves is None else HeldSavesBackend(backend, saves)
 
+
+def _default_backend() -> "SessionStorageBackend":
+    """The configured backend itself, created once."""
     global _session_storage_backend, _session_storage_backend_dir
 
     settings = get_settings()
@@ -450,17 +437,7 @@ def _store(
         )
     else:
         metadata = replace(metadata, checksum=checksum)
-
-    def save() -> str:
-        return _get_session_storage_backend().save_session(name, encrypted, metadata)
-
-    saves = _LOGIN_SAVES.get()
-    if saves is not None and saves.holding:
-        # The bytes are final here: the browser the session came from is closed by
-        # the time a held save is written.
-        saves.held.append(save)
-        return ""
-    return save()
+    return _get_session_storage_backend().save_session(name, encrypted, metadata)
 
 
 def cache_session(
@@ -496,7 +473,8 @@ def cache_session(
             same key (``load_session_for_api_from_bytes(..., key=)``).
 
     Returns:
-        Storage location string.
+        Storage location string, empty when the save is held for a login
+        (:func:`login_saves`).
 
     Raises:
         EncryptionError: The key is malformed, or none was given and the
