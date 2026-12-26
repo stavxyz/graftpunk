@@ -14,7 +14,7 @@ This is a patch release of three fixes, two to the plugin tools and one to the h
 1. **`gp plugin add-command` with several `--command` options adds them all.** A script that passed several and relied on the last one winning now gets every one. When one is refused, none is added. One `--command` works, and prints, as before.
 2. **`gp plugin check` may report fewer findings, never more.** A line in a file under `tests/` whose only `GP-FILL` is the string an `in` or `not in` looks for is no longer a finding.
 3. **Trace headers are no longer replayed.** A session captured with 1.47.1 leaves `traceparent`, `tracestate`, `baggage`, and `sentry-trace` out of its header roles. One captured earlier keeps what it holds until the next login. A digest and new stubs leave out those four, and `If-None-Match`, `Range`, and the other headers a browser adds for one cached, partial, or prefetched load. `gp observe probe` does not count them as withheld. A plugin that needs one passes it in `headers=`.
-4. **A CLI install does not upgrade itself.** Run `uv tool upgrade graftpunk`, `pipx upgrade graftpunk`, or `pip install -U graftpunk`. On graftpunk-lite, use the same commands with `graftpunk-lite`. The `/graftpunk:graft` skill is unchanged (0.1.42).
+4. **A CLI install does not upgrade itself.** Run `uv tool upgrade graftpunk`, `pipx upgrade graftpunk`, or `pip install -U graftpunk`. On graftpunk-lite, use the same commands with `graftpunk-lite`. The `/graftpunk:graft` skill is 0.1.43, for the guide it carries; its steps are unchanged.
 
 ### Added
 
