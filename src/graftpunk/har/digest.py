@@ -149,6 +149,7 @@ __all__ = [
     "meta_names_not_shown",
     "hidden_names_not_shown",
     "field_names_not_shown",
+    "names_a_credential",
     "names_not_shown",
     "body_params_not_shown",
     "login_fields_not_shown",
@@ -767,13 +768,18 @@ def _scope_root(primary_host: str) -> str:
 
 
 def primary_scope_root(d: RunDigest) -> str:
-    """The scope root of the run's primary host (:func:`_scope_root`)."""
+    """The scope root of the run's primary host (:func:`_scope_root`): without a
+    port for a named host, and exactly the recorded host and port for an IP
+    address, since another port of an IP is another service."""
+    if ip_literal(d.primary_host):
+        return d.primary_host
     return _scope_root(scope_host(d.primary_host))
 
 
 def in_primary_scope(d: RunDigest, host: str) -> bool:
-    """True when *host* (a port is ignored) is the run's primary host's site or a
-    subdomain of it. ``all_hosts`` does not change the answer."""
+    """True when *host* is the run's primary host's site or a subdomain of it, its
+    port ignored; under an IP primary host, only when it is that host, port and
+    all. ``all_hosts`` does not change the answer."""
     return host_in_scope(host, primary_scope_root(d))
 
 
@@ -4879,7 +4885,7 @@ def flagged_reasons_of(
     - ``out_of_scope_only``: alongside another reason, every entry of *entries*
       whose request sent the cookie or whose response set it was addressed to a
       host outside the run's scope (:func:`graftpunk.har.paths.host_in_scope` against
-      :func:`primary_scope_root`, the scope root of ``d.primary_host``), at least one
+      the scope root of ``d.primary_host``, ports left out of both), at least one
       such entry exists, and the digest's own
       list, which holds the in-scope hosts' cookies, does not name it. A cookie
       set by an out-of-scope response and sent to an in-scope host is in scope.
@@ -4935,7 +4941,7 @@ def _out_of_scope_cookies(d: RunDigest, entries: Sequence[HAREntry]) -> set[str]
     ``localhost:8000``, is the site's own."""
     if not d.primary_host:
         return set()
-    root = primary_scope_root(d)
+    root = _scope_root(scope_host(d.primary_host))
     outside: set[str] = set()
     inside: set[str] = set(d.cookies)
     for entry in entries:
@@ -4992,10 +4998,44 @@ def _names_a_session(name: str) -> bool:
     each change of case and between letters and digits, is in
     ``_SESSION_NAME_PARTS``, case-insensitively (``ASP.NET_SessionId`` holds
     ``Session``, ``rememberMe`` holds ``remember``)."""
+    return _has_name_part(name, _SESSION_NAME_PARTS)
+
+
+def _has_name_part(name: str, parts: frozenset[str]) -> bool:
     return any(
-        part.lower() in _SESSION_NAME_PARTS
+        part.lower() in parts
         for chunk in _NAME_CHUNK_RE.findall(name)
         for part in (chunk, *_NAME_PART_RE.findall(chunk))
+    )
+
+
+# The words of a name, beside _SESSION_NAME_PARTS, that say its value is a
+# credential, compared as _names_a_session compares its parts.
+_CREDENTIAL_NAME_PARTS = frozenset(
+    {"key", "apikey", "accesskey", "authkey", "privatekey", "secretkey", "sessionkey"}
+    | {"sig", "signature", "hmac", "saml", "bearer", "oauth", "authorization", "otp"}
+    | {"password", "passwd", "pwd", "passcode", "passphrase", "credential", "credentials"}
+)
+_CREDENTIAL_NAME_HINTS = ("token", "secret", *PASSWORD_NAME_HINTS)
+# Every parameter of a presigned storage URL is part of the credential.
+_SIGNED_URL_PREFIXES = ("x-amz-", "x-goog-")
+
+
+def names_a_credential(name: str) -> bool:
+    """True when *name* (a query parameter's or a cookie's) reads as holding a
+    credential: it names a session (:func:`_names_a_session`), a word of it is in
+    ``_CREDENTIAL_NAME_PARTS``, it holds a ``_CREDENTIAL_NAME_HINTS`` text, it is a
+    parameter of a presigned storage URL, or it is ``code``, an OAuth code. Only the
+    whole name counts for ``code``: ``country_code`` and ``zipCode`` hold none.
+
+    Wider than :func:`flagged_names_of` on purpose: it decides what must not be
+    sent, so a doubtful name reads as a credential."""
+    lowered = name.strip().lower()
+    return (
+        lowered == "code"
+        or lowered.startswith(_SIGNED_URL_PREFIXES)
+        or any(hint in lowered for hint in _CREDENTIAL_NAME_HINTS)
+        or _has_name_part(name, _SESSION_NAME_PARTS | _CREDENTIAL_NAME_PARTS)
     )
 
 

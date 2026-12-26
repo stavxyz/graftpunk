@@ -9,9 +9,9 @@ from typing import Any
 
 import pytest
 
-from graftpunk.har.digest import DigestSource, digest, in_primary_scope
+from graftpunk.har.digest import DigestSource, RunDigest, digest, in_primary_scope
 from graftpunk.har.model import SHAPE_MAX_KEYS, ShapeNode, shape_of
-from graftpunk.har.paths import host_in_scope, is_auth_path, is_logout_path
+from graftpunk.har.paths import authority_problem, host_in_scope, is_auth_path, is_logout_path
 
 
 def test_the_moved_names_are_the_same_objects_through_the_digest() -> None:
@@ -105,17 +105,60 @@ def test_in_primary_scope_ignores_all_hosts(tmp_path: Path) -> None:
     assert host_in_scope("api.myshop.example:8443", "myshop.example") is True
 
 
-def test_in_primary_scope_compares_an_ip_primary_host_by_name_not_port(tmp_path: Path) -> None:
-    """The scope root drops the primary host's port, so the bare IP is in scope and
-    the same IP on another port is not: the cookie rule strips the port first, which
-    is why ``same-ipv4-other-port`` treats that host as the site's own."""
-    har = tmp_path / "ip.har"
+def _digest_of(tmp_path: Path, url: str) -> RunDigest:
+    har = tmp_path / "one.har"
     har.write_text(
-        json.dumps({"log": {"version": "1.2", "entries": [_entry("http://127.0.0.1:8000/a")]}}),
-        encoding="utf-8",
+        json.dumps({"log": {"version": "1.2", "entries": [_entry(url)]}}), encoding="utf-8"
     )
-    d = digest(DigestSource.from_har(har))
+    return digest(DigestSource.from_har(har))
+
+
+def test_an_ip_primary_host_is_in_scope_port_and_all(tmp_path: Path) -> None:
+    """Another port on an IP is another service, so the scope is exactly the
+    recorded host and port, and the bare IP is out when a port was recorded."""
+    d = _digest_of(tmp_path, "http://127.0.0.1:8000/a")
     assert d.primary_host == "127.0.0.1:8000"
-    assert in_primary_scope(d, "127.0.0.1") is True
+    assert in_primary_scope(d, "127.0.0.1:8000") is True
+    assert in_primary_scope(d, "127.0.0.1") is False
     assert in_primary_scope(d, "127.0.0.1:9000") is False
     assert in_primary_scope(d, "10.0.0.1") is False
+
+
+@pytest.mark.parametrize(
+    ("base", "host"),
+    [
+        ("https://myshop.example", "myshop.example"),
+        ("https://shop.myshop.example:8443", "shop.myshop.example:8443"),
+        ("http://127.0.0.1", "127.0.0.1"),
+        ("http://192.168.1.10:8443", "192.168.1.10:8443"),
+        ("http://[::1]:8000", "[::1]:8000"),
+        ("http://localhost:8000", "localhost:8000"),
+    ],
+)
+def test_every_primary_host_is_in_its_own_scope(tmp_path: Path, base: str, host: str) -> None:
+    d = _digest_of(tmp_path, f"{base}/a")
+    assert d.primary_host == host
+    assert in_primary_scope(d, d.primary_host) is True
+
+
+def test_a_host_is_in_scope_in_its_unicode_and_its_idna_spelling() -> None:
+    for host in ("api.b\u00fccher.example:8443", "api.xn--bcher-kva.example"):
+        for root in ("b\u00fccher.example", "xn--bcher-kva.example"):
+            assert host_in_scope(host, root) is True
+    assert host_in_scope("bucher.example", "b\u00fccher.example") is False
+
+
+@pytest.mark.parametrize(
+    ("url", "problem"),
+    [
+        ("https://b\u00fccher.example/x", None),
+        ("https://b\u00fccher.example:8443/x", None),
+        ("https://ada@b\u00fccher.example/x", "userinfo"),
+        ("https://elsewhere.example\\@b\u00fccher.example/x", "host_mismatch"),
+        ("https://\u2603\u2603.b\u00fccher.example/x", "host_mismatch"),
+    ],
+)
+def test_authority_problem_reads_a_unicode_host_in_its_idna_form(
+    url: str, problem: str | None
+) -> None:
+    assert authority_problem(url) == problem

@@ -9,9 +9,11 @@ secrets here, where reading the run's files belongs, and hands them to the pure
 
 from __future__ import annotations
 
+import base64
 from collections.abc import Sequence
+from urllib.parse import unquote
 
-from graftpunk.har.digest import RunDigest, flagged_values_of
+from graftpunk.har.digest import RunDigest, flagged_values_of, names_a_credential
 from graftpunk.har.parser import HAREntry
 from graftpunk.har.probe_select import ProbePlan, select
 from graftpunk.testing.recorded import read_run_har, recorded_values
@@ -19,25 +21,58 @@ from graftpunk.testing.recorded import read_run_har, recorded_values
 __all__ = ["plan_for", "secret_values"]
 
 
+# Shorter recorded values ("1", "true") are in ordinary paths and queries.
+_MIN_SECRET_LENGTH = 6
+_AUTHORIZATION = frozenset({"Authorization", "Proxy-Authorization"})
+
+
+def _long_enough(value: str) -> bool:
+    return len(unquote(value).strip('"')) >= _MIN_SECRET_LENGTH
+
+
+def _authorization_secrets(value: str) -> set[str]:
+    """An ``Authorization`` value whole, without its scheme, and for Basic its
+    user and its password."""
+    scheme, _, credentials = value.strip().partition(" ")
+    credentials = credentials.strip()
+    found = {value, credentials}
+    if scheme.lower() == "basic":
+        try:
+            decoded = base64.b64decode(credentials, validate=True).decode("utf-8", "replace")
+        except ValueError:
+            decoded = ""
+        user, _, password = decoded.partition(":")
+        found |= {decoded, user, password}
+    return found - {""}
+
+
 def secret_values(digest: RunDigest, har: Sequence[HAREntry]) -> set[str]:
-    """Every non-empty value the run records for a flagged cookie
+    """Every value the run records for a flagged name
     (:func:`~graftpunk.har.digest.flagged_values_of` over *har*, the parsed
-    entries) and for each of the digest's token candidates
-    (:func:`~graftpunk.testing.recorded.recorded_values` over the run's raw HAR
-    and the body files beside it). The values never leave the process.
+    entries, and :func:`~graftpunk.testing.recorded.recorded_values` over the
+    run's raw HAR and the body files beside it, which also reads a cookie only a
+    response set), and every ``Authorization`` value it sent
+    (:func:`_authorization_secrets`). A value shorter than 6 characters counts only
+    under a name that reads as a credential's
+    (:func:`~graftpunk.har.digest.names_a_credential`), or from ``Authorization``.
+    The values never leave the process.
 
     Raises:
         RunUnreadableError: The run's HAR, or a file of the run it names, cannot
             be read.
     """
-    found: set[str] = set()
-    for values in flagged_values_of(digest, har).values():
-        if values is not None:
-            found.update(value for value in values if value)
+    flagged = flagged_values_of(digest, har)
+    names = set(flagged) | {token.name for token in digest.tokens}
     run_dir = digest.source.har_path.parent
-    names = {token.name for token in digest.tokens}
-    for values in recorded_values(read_run_har(run_dir), names, run_dir).values():
-        found.update(value for value in values if value)
+    recorded = recorded_values(read_run_har(run_dir), names | _AUTHORIZATION, run_dir)
+    found: set[str] = set()
+    for name in names:
+        values = recorded.get(name, set()) | (flagged.get(name) or frozenset())
+        named = names_a_credential(name)
+        found.update(value for value in values if value and (named or _long_enough(value)))
+    for name in _AUTHORIZATION:
+        for value in recorded.get(name, ()):
+            found |= _authorization_secrets(value)
     return found
 
 

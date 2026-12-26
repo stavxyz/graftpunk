@@ -66,7 +66,7 @@ PATHS: dict[int, str] = {
     WISHLIST: "/graphql",
     DELETE_ITEM: "/api/cart/items/1",
     LOGOUT: "/logout",
-    SEARCH: f"/api/search?session={SESSION_VALUE}",
+    SEARCH: f"/api/search?ref={SESSION_VALUE}",
     TOKEN_CHECK: f"/api/token-check?t={JWT}",
     UNSUBSCRIBE: "/newsletter/unsubscribe",
     SESSION_API: "/api/session",

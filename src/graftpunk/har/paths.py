@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterable
 from typing import Literal
 from urllib.parse import unquote, unquote_plus, urlsplit, urlunsplit
 
+import idna
 import urllib3.util
 
 from graftpunk.public_suffix import is_ip_address
@@ -95,12 +96,27 @@ def sent_host(url: str) -> str:
     return normal_host(parsed.scheme or "", netloc)
 
 
+def _idna_host(host: str) -> str:
+    """*host* (a port allowed) in the ASCII form urllib3 connects to, by the call
+    urllib3 makes, or *host* itself when it is ASCII already or has no such form."""
+    if host.isascii():
+        return host
+    name = scope_host(host)
+    try:
+        encoded = idna.encode(name.lower(), strict=True, std3_rules=True).decode("ascii")
+    except UnicodeError:  # idna.IDNAError is one
+        return host
+    return encoded + host[len(name) :]
+
+
 def authority_problem(url: str) -> Literal["host_mismatch", "userinfo"] | None:
     """Why *url* may not be sent as it reads, or None.
 
     ``"host_mismatch"``: the host ``urlsplit`` reads, which every scope check
     sees, is not the host requests would connect to (a backslash before ``@``
     ends the authority for urllib3 only), or either parser cannot read *url*.
+    The two are compared in their IDNA form, which is what urllib3 answers for a
+    non-ASCII host.
     ``"userinfo"``: *url* carries a username or password, which requests sends
     as an ``Authorization`` header.
     """
@@ -108,7 +124,7 @@ def authority_problem(url: str) -> Literal["host_mismatch", "userinfo"] | None:
         parts = urlsplit(url)
     except ValueError:
         return "host_mismatch"
-    if normal_host(parts.scheme, parts.netloc) != sent_host(url):
+    if _idna_host(normal_host(parts.scheme, parts.netloc)) != sent_host(url):
         return "host_mismatch"
     if "@" in parts.netloc:
         return "userinfo"
@@ -1465,10 +1481,10 @@ def host_in_scope(host: str, scope_root: str) -> bool:
     either is not part of the comparison, so ``api.myshop.example:8443`` is in
     scope under ``myshop.example`` as ``api.myshop.example`` is. An IP address has
     no subdomains: when either is one, *host* is in scope only when it equals
-    *scope_root*, port and all."""
+    *scope_root*, port and all. A non-ASCII name and its IDNA form are one host."""
     if not scope_root:
         return False
     if ip_literal(scope_root) or ip_literal(host):
         return host == scope_root
-    name, root_name = scope_host(host), scope_host(scope_root)
+    name, root_name = scope_host(_idna_host(host)), scope_host(_idna_host(scope_root))
     return name == root_name or name.endswith(f".{root_name}")

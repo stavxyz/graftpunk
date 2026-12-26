@@ -122,7 +122,8 @@ def test_each_skip_has_its_reason(run: Run) -> None:
         DELETE_ITEM: "method",
         LOGOUT: "logout_url",
         SEARCH: "secret_value",
-        TOKEN_CHECK: "jwt",
+        # The run also sends this token as Authorization, so it is a recorded secret.
+        TOKEN_CHECK: "secret_value",
         UNSUBSCRIBE: "unsafe_segment",
         SESSION_API: "auth_url",
         GET_MUTATION: "not_a_query",
@@ -474,3 +475,301 @@ def test_describe_plan(run: Run) -> None:
         "The site may log them or rate-limit this address.",
     ]
     assert SESSION_VALUE not in "\n".join(lines) and JWT not in "\n".join(lines)
+
+
+def _own_run(tmp_path: Path, *recorded: dict) -> Run:
+    """The digest and entries of a run holding *recorded* alone."""
+    run_dir = write_probe_run(tmp_path)
+    har = {"log": {"version": "1.2", "entries": list(recorded)}}
+    (run_dir / "network.har").write_text(json.dumps(har), encoding="utf-8")
+    return probe_digest(run_dir)
+
+
+def _get(
+    url: str,
+    *,
+    headers: tuple[tuple[str, str], ...] = (),
+    set_cookie: str | None = None,
+    body: object | None = None,
+    method: str = "GET",
+) -> dict:
+    """One recorded request with a User-Agent and *headers* alone."""
+    sent = [("User-Agent", "Mozilla/5.0 (probe test)"), *headers]
+    answered = [("Content-Type", "application/json")]
+    if set_cookie is not None:
+        answered.append(("Set-Cookie", set_cookie))
+    request: dict = {
+        "method": method,
+        "url": url,
+        "headers": [{"name": n, "value": v} for n, v in sent],
+        "cookies": [],
+        "queryString": [],
+    }
+    if body is not None:
+        request["postData"] = {"mimeType": "application/json", "text": json.dumps(body)}
+    return {
+        "startedDateTime": "2026-11-27T10:00:00.000Z",
+        "time": 5,
+        "request": request,
+        "response": {
+            "status": 200,
+            "statusText": "OK",
+            "headers": [{"name": n, "value": v} for n, v in answered],
+            "cookies": [],
+            "content": {"mimeType": "application/json", "text": '{"ok": true}', "size": 12},
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "base",
+    [
+        "http://127.0.0.1:8000",
+        "http://192.168.1.10:8443",
+        "http://[::1]:8000",
+        "http://localhost:8000",
+        "https://myshop.example:8443",
+    ],
+)
+def test_a_site_at_an_address_with_a_port_is_probed(tmp_path: Path, base: str) -> None:
+    plan = plan_for(*_own_run(tmp_path, _get(f"{base}/api/me")))
+    assert [i.url for i in plan.items] == [f"{base}/api/me"]
+
+
+def test_another_port_of_an_ip_site_is_out_of_the_plans_scope(tmp_path: Path) -> None:
+    plan = plan_for(*_own_run(tmp_path, _get("http://127.0.0.1:8000/api/me")))
+    assert plan.in_scope("127.0.0.1:8000")
+    assert not plan.in_scope("127.0.0.1:9000") and not plan.in_scope("127.0.0.1")
+
+
+_MUTATION = {"operationName": "Drop", "query": "mutation Drop { drop }"}
+
+
+@pytest.mark.parametrize("body", [_MUTATION, _QUERY, {"plain": "json"}])
+def test_a_get_with_a_recorded_body_is_never_replayed(tmp_path: Path, body: object) -> None:
+    plan = plan_for(*_own_run(tmp_path, _get("https://myshop.example/graphql", body=body)))
+    assert plan.items == () and [s.reason for s in plan.skipped] == ["method"]
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        {"post_data_not_captured": True},
+        {"post_data_omitted": "over_max_body_size"},
+        {"post_data_binary": True},
+    ],
+)
+def test_a_get_whose_body_the_recorder_did_not_keep_is_skipped(run: Run, missing: dict) -> None:
+    d, entries = run
+    entries = list(entries)
+    request = replace(entries[CATALOG].request, **missing)
+    entries[CATALOG] = replace(entries[CATALOG], request=request)
+    assert _reasons(select(d, entries, set()))[CATALOG] == "method"
+
+
+@pytest.mark.parametrize(
+    ("path", "reason"),
+    [
+        ("/graphql?query=mutation%20Drop%20%7B%20drop%20%7D", "not_a_query"),
+        ("/graphql?query=red%20shoes", "unparsed_document"),
+        ("/graphql?extensions=%7B%22persistedQuery%22%3A%7B%7D%7D", "persisted_query"),
+        ("/logout", "logout_url"),
+        ("/login", "auth_url"),
+        ("/api/delete/graphql", "unsafe_segment"),
+    ],
+)
+def test_a_graphql_posts_url_is_checked_as_a_gets_is(run: Run, path: str, reason: str) -> None:
+    d, entries = run
+    entries = _with_url(entries, VIEWER, f"https://myshop.example{path}")
+    assert _reasons(select(d, entries, set()))[VIEWER] == reason
+
+
+def test_a_graphql_post_in_the_login_flow_is_skipped(run: Run) -> None:
+    d, entries = run
+    d = replace(
+        d,
+        endpoints=tuple(
+            replace(e, login_flow=True) if e.fixture_entry_index == VIEWER else e
+            for e in d.endpoints
+        ),
+    )
+    assert _reasons(select(d, entries, set()))[VIEWER] == "login_flow"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        *("token", "access_token", "id_token", "refresh_token", "api_key", "apikey", "key"),
+        *("sig", "signature", "password", "passwd", "pwd", "secret", "client_secret", "auth"),
+        *("authorization", "session", "sid", "jwt", "code", "otp"),
+        *("X-Amz-Signature", "x-amz-date", "X-Goog-Credential", "Key-Pair-Id", "API-KEY"),
+        *("AWSAccessKeyId", "PHPSESSID", "filter[apiKey]", "clientsecret", "csrfToken"),
+    ],
+)
+def test_a_query_parameter_named_as_a_credential_is_skipped(run: Run, name: str) -> None:
+    d, entries = run
+    for index, query in ((CATALOG, f"page=1&{name}=v1"), (VIEWER, f"{name}=v1")):
+        path = PATHS[index]
+        changed = _with_url(entries, index, f"https://myshop.example{path}?{query}")
+        assert _reasons(select(d, changed, set()))[index] == "secret_value"
+
+
+@pytest.mark.parametrize(
+    "tail",
+    ["?a=1;token=v1", ";jsessionid=v1", "?%74oken=v1", "?token"],
+    ids=["semicolon", "matrix", "encoded name", "no value"],
+)
+def test_a_credential_name_is_read_however_it_is_written(run: Run, tail: str) -> None:
+    d, entries = run
+    entries = _with_url(entries, CATALOG, f"https://myshop.example/api/catalog{tail}")
+    assert _reasons(select(d, entries, set()))[CATALOG] == "secret_value"
+
+
+@pytest.mark.parametrize(
+    "name", ["page", "keyword", "country_code", "zipCode", "author", "sidebar", "monkey", "design"]
+)
+def test_an_ordinary_query_parameter_is_replayed(run: Run, name: str) -> None:
+    d, entries = run
+    entries = _with_url(entries, CATALOG, f"https://myshop.example/api/catalog?{name}=v1")
+    assert CATALOG not in _reasons(select(d, entries, set()))
+
+
+_RAW = "ab%3D%2FcdEf9182zz%2B%3D"
+_DECODED = "ab=/cdEf9182zz+="
+
+
+@pytest.mark.parametrize("secret", [_RAW, _DECODED, f'"{_RAW}"', f"%22{_RAW}%22"])
+@pytest.mark.parametrize("tail", [f"/{_RAW}", f"?ref={_RAW}", f"?{_RAW}", f"?ref=%22{_RAW}%22"])
+def test_a_secret_is_found_raw_decoded_and_quoted(run: Run, secret: str, tail: str) -> None:
+    d, entries = run
+    entries = _with_url(entries, CATALOG, f"https://myshop.example/api/catalog{tail}")
+    assert _reasons(select(d, entries, {secret}))[CATALOG] == "secret_value"
+
+
+def test_a_secret_with_a_plus_or_a_slash_written_raw_is_found(run: Run) -> None:
+    d, entries = run
+    for tail in ("?ref=ab+cd/ef91", "?ab+cd/ef91"):
+        changed = _with_url(entries, CATALOG, f"https://myshop.example/api/catalog{tail}")
+        assert _reasons(select(d, changed, {"ab+cd/ef91"}))[CATALOG] == "secret_value"
+
+
+_BEARER = "oPaQ7u3T0k3nVal9xZ2w"
+
+
+def _secrets_of(tmp_path: Path, *recorded: dict) -> set[str]:
+    return secret_values(*_own_run(tmp_path, *recorded))
+
+
+def test_an_authorization_value_is_a_secret_with_and_without_its_scheme(tmp_path: Path) -> None:
+    url = "https://myshop.example/api/me"
+    found = _secrets_of(tmp_path, _get(url, headers=(("authorization", f"Bearer {_BEARER}"),)))
+    assert {f"Bearer {_BEARER}", _BEARER} <= found
+
+
+def test_a_basic_authorization_gives_its_user_and_password(tmp_path: Path) -> None:
+    # base64 of ada:pw:1
+    url = "https://myshop.example/api/me"
+    found = _secrets_of(tmp_path, _get(url, headers=(("Authorization", "Basic YWRhOnB3OjE="),)))
+    assert {"Basic YWRhOnB3OjE=", "YWRhOnB3OjE=", "ada", "pw:1"} <= found
+    assert "" not in found
+
+
+def test_a_basic_authorization_that_does_not_decode_is_kept_whole(tmp_path: Path) -> None:
+    url = "https://myshop.example/api/me"
+    found = _secrets_of(tmp_path, _get(url, headers=(("Authorization", "Basic !"),)))
+    assert found == {"Basic !", "!"}
+
+
+def test_a_cookie_only_a_response_set_is_a_secret(tmp_path: Path) -> None:
+    run = _own_run(
+        tmp_path,
+        _get(
+            f"https://myshop.example/api/me?ref={SESSION_VALUE}",
+            set_cookie=f"sid={SESSION_VALUE}; HttpOnly",
+        ),
+    )
+    assert flagged_values_of(*run)["sid"] is None
+    assert SESSION_VALUE in secret_values(*run)
+    assert [s.reason for s in plan_for(*run).skipped] == ["secret_value"]
+
+
+def test_a_short_value_is_a_secret_only_under_a_credential_name(tmp_path: Path) -> None:
+    url = "https://myshop.example/api/me"
+    found = _secrets_of(
+        tmp_path, _get(url, headers=(("Cookie", 'sid=a1b2; cart=c3d4; box="e5f6"'),))
+    )
+    assert "a1b2" in found
+    assert not {"c3d4", '"e5f6"', "e5f6"} & found
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        *("/remove-item", "/cancel_order", "/deleteItem", "/x:delete", "/items.delete"),
+        *("/DELETE-all", "/HTMLReset", "/x;do=delete", "/a%2Fremove-item"),
+        *("?action=delete", "?do=cancelOrder", "?do=x%3Aremove", "?delete"),
+    ],
+)
+def test_an_action_word_inside_a_segment_or_a_query_value_is_skipped(run: Run, tail: str) -> None:
+    d, entries = run
+    entries = _with_url(entries, CATALOG, f"https://myshop.example/api/catalog{tail}")
+    assert _reasons(select(d, entries, set()))[CATALOG] == "unsafe_segment"
+
+
+@pytest.mark.parametrize("path", ["/api/deleted-items", "/api/removals", "/api/items?view=deleted"])
+def test_a_longer_word_that_starts_as_an_action_is_replayed(run: Run, path: str) -> None:
+    d, entries = run
+    entries = _with_url(entries, CATALOG, f"https://myshop.example{path}")
+    assert CATALOG not in _reasons(select(d, entries, set()))
+
+
+@pytest.mark.parametrize(
+    ("path", "reason"),
+    [
+        ("/logout.php", "logout_url"),
+        ("/account/logout.aspx", "logout_url"),
+        ("/logout;v=2", "logout_url"),
+        ("/%6Cogout%2Ephp", "logout_url"),
+        ("/login.jsp;v=2", "auth_url"),
+        ("/session.json", "auth_url"),
+    ],
+)
+def test_a_login_or_logout_path_with_an_extension_is_skipped(
+    run: Run, path: str, reason: str
+) -> None:
+    d, entries = run
+    entries = _with_url(entries, CATALOG, f"https://myshop.example{path}")
+    assert _reasons(select(d, entries, set()))[CATALOG] == reason
+
+
+def test_describe_plan_names_every_host_and_marks_the_other_ones(tmp_path: Path) -> None:
+    run = _own_run(
+        tmp_path,
+        _get("https://myshop.example/api/me"),
+        _get("https://myshop.example/api/you"),
+        _get("https://billing.myshop.example/invoices"),
+        _get("https://billing.myshop.example/logout"),
+        _get("https://myshop.example/logout.php"),
+    )
+    lines = describe_plan(plan_for(*run))
+    assert lines[:8] == [
+        "hosts: myshop.example, billing.myshop.example",
+        "requests: 3, one at a time",
+        "  GET /api/me",
+        "  GET /api/you",
+        "  GET billing.myshop.example/invoices",
+        "skipped: 2",
+        "  GET billing.myshop.example/logout: logout_url",
+        "  GET /logout.php: logout_url",
+    ]
+
+
+def test_describe_plan_names_the_one_host_requests_go_to(run: Run) -> None:
+    d, entries = run
+    entries = _with_url(entries, ME, "https://api.myshop.example/api/me")
+    lines = describe_plan(select(d, entries, set(), limit=1))
+    assert lines[:3] == [
+        "host: api.myshop.example",
+        "requests: 1, one at a time",
+        "  GET api.myshop.example/api/me",
+    ]
