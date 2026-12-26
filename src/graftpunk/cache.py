@@ -167,6 +167,7 @@ def _create_backend(backend_type: str) -> "SessionStorageBackend":
 _LOGIN_SAVES: contextvars.ContextVar[HeldSaves | None] = contextvars.ContextVar(
     "graftpunk_login_saves", default=None
 )
+_HOLDING: contextvars.ContextVar[bool] = contextvars.ContextVar("graftpunk_holding", default=False)
 
 
 @contextlib.contextmanager
@@ -194,15 +195,11 @@ def hold_for_login() -> Iterator[None]:
 
     Outside a ``gp <plugin> login`` it does nothing, and they write at once.
     """
-    saves = _LOGIN_SAVES.get()
-    if saves is None:
-        yield
-        return
-    saves.holding = True
+    token = _HOLDING.set(True)
     try:
         yield
     finally:
-        saves.holding = False
+        _HOLDING.reset(token)
 
 
 def _get_session_storage_backend(
@@ -228,7 +225,9 @@ def _get_session_storage_backend(
         return _create_backend(backend_override)
     saves = _LOGIN_SAVES.get()
     backend = _default_backend()
-    return backend if saves is None else HeldSavesBackend(backend, saves)
+    if saves is None:
+        return backend
+    return HeldSavesBackend(backend, saves, holding=_HOLDING.get())
 
 
 def _default_backend() -> "SessionStorageBackend":
@@ -1350,7 +1349,8 @@ def update_session_cookies(
             LOG.error("failed_to_cache_session", name=target, error=str(exc))
             raise
         _recheck_bare_slot_after_write(target)
-        LOG.info("wrote_session_to_backend", name=target, location=location)
+        if location:
+            LOG.info("wrote_session_to_backend", name=target, location=location)
         LOG.info("session_cookies_updated", session_name=target)
     except Exception as exc:  # noqa: BLE001 (best-effort save)
         LOG.warning(

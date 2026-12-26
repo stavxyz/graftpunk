@@ -21,17 +21,22 @@ from graftpunk.cache import (
     clear_session_cache,
     get_session_metadata,
     hold_for_login,
+    list_incomplete_sessions,
     list_sessions,
     list_sessions_with_metadata,
     load_session_for_api,
     login_saves,
+    remove_session_objects,
     set_session_account,
     update_session_cookies,
     update_session_status,
 )
 from graftpunk.cli.login_commands import make_login_body
+from graftpunk.config import get_settings, reset_settings
+from graftpunk.exceptions import SessionExpiredError, SessionNotFoundError
 from graftpunk.graftpunk_session import GraftpunkSession
 from graftpunk.plugins import SitePlugin, cache_login_session
+from graftpunk.session_identity import ACCOUNT_RULE
 
 SLOT = "acme@alice"
 
@@ -155,8 +160,12 @@ def test_a_save_that_fails_fails_the_login(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     backend = _get_session_storage_backend()
-    with patch.object(backend, "save_session", side_effect=OSError("disk full")):
+    with (
+        patch.object(backend, "save_session", side_effect=OSError("disk full")),
+        capture_logs() as logs,
+    ):
         assert _login(Acme("new", True), monkeypatch) == 1
+    assert "failed_to_cache_session" in [e["event"] for e in logs]
     assert "Login failed: disk full" in capsys.readouterr().err
     assert _sid() == "good"
 
@@ -190,8 +199,10 @@ def test_cookies_rotated_while_checking_share_the_logins_fate(
 
         return Rotating("new", outcome)
 
-    assert _login(rotating(False), monkeypatch) == 1
+    with capture_logs() as logs:
+        assert _login(rotating(False), monkeypatch) == 1
     assert _sid() == "good"
+    assert "wrote_session_to_backend" not in [e["event"] for e in logs]
     assert _login(rotating(True), monkeypatch) == 0
     assert _sid() == "rotated"
 
@@ -207,13 +218,22 @@ def test_two_blocks_of_a_failed_login_save_nothing(monkeypatch: pytest.MonkeyPat
     assert _sid() == "good"
 
 
+def test_the_last_of_two_saves_to_a_slot_is_the_one_stored() -> None:
+    with login_saves() as write:
+        with hold_for_login():
+            cache_session(_session("first"), SLOT)
+            cache_session(_session("second"), SLOT)
+        write()
+    assert _sid() == "second"
+
+
 def test_the_write_is_logged_when_it_happens(monkeypatch: pytest.MonkeyPatch) -> None:
     with capture_logs() as logs:
         _login(Acme("bad", False), monkeypatch)
         _login(Acme("new", True), monkeypatch)
-    ends = {"failed_login_session_not_saved", "wrote_session_to_backend"}
+    ends = {"held_session_not_saved", "wrote_session_to_backend"}
     assert [e["event"] for e in logs if e["event"] in ends] == [
-        "failed_login_session_not_saved",
+        "held_session_not_saved",
         "wrote_session_to_backend",
     ]
 
@@ -230,19 +250,113 @@ def test_a_held_slot_reads_as_a_stored_one() -> None:
         assert {m["name"] for m in list_sessions_with_metadata()} == {SLOT, "other"}
         assert _sid() == "held"
         update_session_status(SLOT, "logged_out")
+        first = get_session_metadata(SLOT)
         set_session_account(SLOT, "bob")
         with pytest.raises(ValueError, match="Invalid status"):
-            update_session_status(SLOT, "nonsense")
+            _get_session_storage_backend().update_session_metadata(SLOT, "nonsense")
         held = get_session_metadata(SLOT)
         assert held is not None
         assert (held["status"], held["account_identifier"]) == ("logged_out", "bob")
         assert held["storage_backend"] == "local"
+        assert held["account_rule"] == ACCOUNT_RULE
+        assert first is not None
+        assert held["modified_at"] > first["modified_at"]
         assert clear_session_cache("other") == ["other"]
         assert list_sessions() == [SLOT]
         assert _outside(lambda: get_session_metadata(SLOT)) == stored
         write()
         assert _outside(lambda: get_session_metadata(SLOT)) == held
     assert get_session_metadata(SLOT) == held
+
+
+@pytest.mark.parametrize("clear", [clear_session_cache, remove_session_objects])
+def test_clearing_the_refused_session_leaves_the_stored_one(
+    clear: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def clearing(outcome: bool) -> Acme:
+        class Clearing(Acme):
+            def _end(self) -> Any:
+                assert clear(SLOT) == [SLOT]
+                assert clear(SLOT) == []
+                assert list_sessions() == []
+                assert get_session_metadata(SLOT) is None
+                assert not set_session_account(SLOT, "bob")
+                with pytest.raises(SessionNotFoundError):
+                    load_session_for_api(SLOT)
+                return self.outcome
+
+        return Clearing("bad", outcome)
+
+    assert _login(clearing(False), monkeypatch) == 1
+    assert _sid() == "good"
+    assert _login(clearing(True), monkeypatch) == 0
+    assert list_sessions() == []
+
+
+def test_another_slot_a_login_saves_by_hand_is_written_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Extra(Acme):
+        def _end(self) -> Any:
+            cache_login_session(self, _session("extra"), name="other")
+            return self.outcome
+
+    assert _login(Extra("bad", False), monkeypatch) == 1
+    assert _sid() == "good"
+    assert load_session_for_api("other").cookies.get("sid") == "extra"
+
+
+def test_a_slot_that_cannot_be_written_does_not_stop_the_others() -> None:
+    backend = _get_session_storage_backend()
+    save = backend.save_session
+
+    def failing(name: str, *rest: Any) -> str:
+        if name == "first":
+            raise OSError("no room")
+        return save(name, *rest)
+
+    with (
+        patch.object(backend, "save_session", failing),
+        pytest.raises(OSError, match="no room"),
+        login_saves() as write,
+    ):
+        with hold_for_login():
+            cache_session(_session("a"), "first")
+            cache_session(_session("b"), "second")
+        write()
+    assert list_sessions() == [SLOT, "second"]
+
+
+def test_a_held_save_over_an_incomplete_slot_is_not_incomplete(isolated_config: Any) -> None:
+    (get_settings().sessions_dir / SLOT / "metadata.json").unlink()
+    assert list_incomplete_sessions() == [SLOT]
+    with login_saves():
+        with hold_for_login():
+            cache_session(_session("held"), SLOT)
+        assert list_incomplete_sessions() == []
+    assert list_incomplete_sessions() == [SLOT]
+
+
+def test_a_block_that_ends_does_not_release_another_threads() -> None:
+    """Two overlapping blocks in ``asyncio.to_thread`` workers share a login's saves."""
+    with login_saves():
+        worker = contextvars.copy_context()
+        block = hold_for_login()
+        worker.run(block.__enter__)
+        with hold_for_login():
+            pass
+        worker.run(cache_session, _session("bad"), SLOT)
+        worker.run(block.__exit__, None, None, None)
+    assert _sid() == "good"
+
+
+def test_a_held_session_expires_as_a_stored_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GRAFTPUNK_SESSION_TTL_HOURS", "0")
+    reset_settings()
+    with login_saves(), hold_for_login():
+        cache_session(_session("held"), SLOT)
+        with pytest.raises(SessionExpiredError):
+            load_session_for_api(SLOT)
 
 
 def _outside(read: Any) -> Any:
