@@ -112,6 +112,10 @@ class SessionMetadata:
         account_rule: The account-label rule that recorded *account_identifier*
             (:data:`graftpunk.session_identity.ACCOUNT_RULE`), or None for a
             slot written by graftpunk 1.24.0 or earlier.
+        login_id: Made anew each time a whole session is saved (a login), and
+            kept by write-backs, so a program still holding the session before
+            it can tell that it was replaced. None for a slot last written by
+            graftpunk 1.48.1 or earlier.
     """
 
     name: str
@@ -128,6 +132,7 @@ class SessionMetadata:
     storage_location: str = ""
     account_identifier: str | None = None
     account_rule: int | None = None
+    login_id: str | None = None
 
 
 #: Marks a metadata field ``update_session_metadata`` leaves as it is.
@@ -158,6 +163,7 @@ def metadata_to_dict(metadata: SessionMetadata) -> dict[str, "Any"]:
         "storage_location": metadata.storage_location,
         "account_identifier": metadata.account_identifier,
         "account_rule": metadata.account_rule,
+        "login_id": metadata.login_id,
     }
 
 
@@ -185,7 +191,12 @@ def dict_to_metadata(data: dict[str, "Any"]) -> SessionMetadata:
         storage_location=data.get("storage_location", ""),
         account_identifier=data.get("account_identifier"),
         account_rule=data.get("account_rule"),
+        login_id=data.get("login_id"),
     )
+
+
+class SlotChangedError(Exception):
+    """A slot no longer holds what ``load_for_update`` read from it."""
 
 
 class SessionStorageBackend(Protocol):
@@ -239,6 +250,30 @@ class SessionStorageBackend(Protocol):
         Raises:
             SessionNotFoundError: If session doesn't exist
             SessionExpiredError: If session TTL exceeded
+        """
+        ...
+
+    def load_for_update(self, name: str) -> tuple[bytes, SessionMetadata, "Any"]:
+        """:meth:`load_session`, with a version to give :meth:`save_if_unchanged`.
+
+        The version means something only to the backend that returned it.
+        """
+        ...
+
+    def save_if_unchanged(
+        self,
+        name: str,
+        encrypted_data: bytes,
+        metadata: SessionMetadata,
+        version: "Any",
+    ) -> str:
+        """:meth:`save_session`, only while the slot is still at *version*.
+
+        A backend that cannot check (Supabase) saves regardless.
+
+        Raises:
+            SlotChangedError: The slot was saved or cleared since
+                :meth:`load_for_update`; nothing of this save remains in it.
         """
         ...
 

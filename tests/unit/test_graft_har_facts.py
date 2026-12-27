@@ -1449,17 +1449,21 @@ def test_nesting_skips_brackets_inside_strings(text: str, depth: int) -> None:
 def test_nesting_holds_no_copy_of_the_text(shape: str) -> None:
     """The whole HAR is scanned before json.loads; a scan that copied it (a regex
     sub over every string) peaked at four times 1.42.6's memory on a 35 MB HAR.
-    The peak stays under a hundredth of the text's size."""
+    The peak stays under a hundredth of the text's size. It is the lowest of three
+    runs: tracemalloc counts the whole process, so a table the interpreter happens to
+    grow during one run is counted too, and a copy would be in all three."""
     nesting = _load_script()._nesting
     body = '\\"' * 1_000_000 if shape == "escapes" else "[]" * 1_000_000
     text = json.dumps({"log": {"entries": [], "body": body}})
-    tracemalloc.start()
-    try:
-        nesting(text)
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
-    assert peak < len(text) / 100, peak
+    peaks = []
+    for _run in range(3):
+        tracemalloc.start()
+        try:
+            nesting(text)
+            peaks.append(tracemalloc.get_traced_memory()[1])
+        finally:
+            tracemalloc.stop()
+    assert min(peaks) < len(text) / 100, peaks
 
 
 @pytest.mark.parametrize("guess", ["hunter2", "alice", "zq9xklmpwr4t7bv2", "QTOK", "frag"])

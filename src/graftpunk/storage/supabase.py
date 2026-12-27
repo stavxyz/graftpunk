@@ -328,6 +328,18 @@ class SupabaseSessionStorage:
         LOG.info("session_load_completed", name=name, backend="supabase")
         return encrypted_data, metadata
 
+    def load_for_update(self, name: str) -> tuple[bytes, SessionMetadata, None]:
+        """:meth:`load_session`; the version is None, since Supabase Storage is
+        given no condition to save on."""
+        return *self.load_session(name), None
+
+    def save_if_unchanged(
+        self, name: str, encrypted_data: bytes, metadata: SessionMetadata, version: None
+    ) -> str:
+        """:meth:`save_session`, without a check: of two overlapping saves the
+        later one stands."""
+        return self.save_session(name, encrypted_data, metadata)
+
     def _list_all(self, storage: Any, path: str) -> list[dict[str, Any]]:
         """Every entry directly under *path*, across as many pages as it takes.
 

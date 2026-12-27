@@ -7,11 +7,13 @@ still runs on today's code.
 
 import importlib.util
 import json
+import pickle
 import shutil
 import sys
 from pathlib import Path
 
 import pytest
+import requests
 
 from graftpunk.encryption import decrypt_data
 from tests.unit.session_compat_cases import EXPECTED_KIND, TEST_KEY
@@ -305,3 +307,21 @@ def test_bad_payloads_marks_an_outcome_that_differs(tmp_path, capfd):
         "raises SessionExpiredError [error failed_to_load_session]"
     ]
     assert out.splitlines()[-1].startswith("1 of ")
+
+
+def test_payload_content_ignores_which_equal_strings_are_one_object():
+    shared = "/a/path"
+    copied = "".join(["/a/", "path"])
+    one, two = pickle.dumps([shared, shared]), pickle.dumps([shared, copied])
+    assert one != two
+    assert session_compat.payload_content(one) == session_compat.payload_content(two)
+
+
+def test_payload_content_differs_when_a_cookie_does():
+    def stored(value: str) -> str:
+        session = requests.Session()
+        session.cookies.set("sid", value, domain="shop.test", path="/")
+        return session_compat.payload_content(pickle.dumps(session))
+
+    assert stored("1") == stored("1") != stored("2")
+    assert "requests.sessions.Session" in stored("1") and "'sid'" in stored("1")

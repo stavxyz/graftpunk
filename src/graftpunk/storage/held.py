@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 from graftpunk.exceptions import SessionExpiredError, SessionNotFoundError
 from graftpunk.logging import get_logger
-from graftpunk.storage.base import UNCHANGED, SessionMetadata
+from graftpunk.storage.base import UNCHANGED, SessionMetadata, SlotChangedError
 
 if TYPE_CHECKING:
     from graftpunk.storage.base import SessionStorageBackend
@@ -87,6 +87,20 @@ class HeldSavesBackend:
         if expires_at is not None and datetime.now(UTC) > expires_at:
             raise SessionExpiredError(f"Session '{name}' has expired (TTL).")
         return held
+
+    def load_for_update(self, name: str) -> tuple[bytes, SessionMetadata, Any]:
+        if name not in self._saves.slots:
+            return self._backend.load_for_update(name)
+        return *self.load_session(name), self._saves.slots[name]
+
+    def save_if_unchanged(
+        self, name: str, encrypted_data: bytes, metadata: SessionMetadata, version: Any
+    ) -> str:
+        if name not in self._saves.slots and not self._holding:
+            return self._backend.save_if_unchanged(name, encrypted_data, metadata, version)
+        if name in self._saves.slots and self._saves.slots[name] is not version:
+            raise SlotChangedError(name)
+        return self.save_session(name, encrypted_data, metadata)
 
     def list_sessions(self) -> list[str]:
         names = {*self._backend.list_sessions(), *self._saves.slots}
