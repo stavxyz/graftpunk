@@ -13,11 +13,12 @@ This is a patch release of one fix: a failed login no longer replaces a good sav
 
 1. **A hand-written login that fails after its `browser_session()` block no longer saves its session.** A plugin that counted on that must return `True`.
 2. **The session is written a moment later**, when `login()` returns and not when the block ends. A login that loads the session it just saved still finds it. Another process started by `login()` does not, and a `login()` that ends the program itself (`sys.exit(0)`) after the block saves nothing. A write to the store that fails now fails the login after `login()` has returned, so an `except` around the block no longer sees it. A session that cannot be encoded or encrypted still raises as the block ends.
-3. **A CLI install does not upgrade itself.** Run `uv tool upgrade graftpunk`, `pipx upgrade graftpunk`, or `pip install -U graftpunk`. On graftpunk-lite, use the same commands with `graftpunk-lite`. The `/graftpunk:graft` skill is 0.1.46, for the guide's change.
+3. **A CLI install does not upgrade itself.** Run `uv tool upgrade graftpunk`, `pipx upgrade graftpunk`, or `pip install -U graftpunk`. On graftpunk-lite, use the same commands with `graftpunk-lite`. The `/graftpunk:graft` skill is 0.1.46, for the changes to the guide and to its digest step.
 
 ### Fixed
 
 - **`gp <plugin> login` waits for `login()` to return before it writes the session.** `browser_session()` and `browser_session_sync()` saved as their block ended, so a hand-written login that then returned `False` had already replaced the good session with the failed sign-in's. A login can load the new session to check it, clear it, and return `False`, without touching the stored one.
+- **The guide says three things it left out.** An omitted repeatable option passes `None` unless it has a default. A bool in `params` or `data` is sent as `True` on `ctx.session`, while `ctx.request_json` and `ctx.request_text` send `true`. An action with no endpoint in the digest may be a call to another host, which `--all-hosts` shows and the scaffold commands refuse; the skill's digest step says so too.
 
 ## [1.48.0] - 2026-12-26
 

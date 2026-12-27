@@ -962,8 +962,9 @@ new-tab page, and `error` counts entries the parser could not read. A large
 `third_party` number on a site you know is single-host means the primary host
 was decided wrong; rerun with `--all-hosts` and look again. Do the same when
 something you did in the browser has no endpoint: a page can save straight to a
-hosted database on another host, and such a call is only counted, under **Other
-hosts**.
+hosted database outside the site's domain, and such a call is only counted, under
+**Other hosts**. `gp plugin new` and `gp plugin add-command` refuse that call,
+since they read the digest without `--all-hosts`, so write its command by hand.
 
 **Login** is the credential post and the entries around it, in order, with field
 names but never field values, plus the CSS selectors of any login form found in
@@ -2210,10 +2211,11 @@ parameter as a flag with a negative:
 `flag` key replaces the option's declared name. `--archived` passes `True`,
 `--no-archived` passes `False`, and with neither the handler receives `None`.
 `ctx.request_json` sends those as `archived=true`, `archived=false`, and no
-`archived` at all. Only `ctx.request_json` and `ctx.request_text` do this: a call
-on `ctx.session`, from a request helper of your own too, sends `archived=True`
-and nothing warns you, so convert the value there. The digest types a parameter as `bool` only when the site
-sent that lowercase spelling, so the request matches the recording. In a JSON
+`archived` at all. The digest types a parameter as `bool` only when the site
+sent that lowercase spelling, so the request matches the recording. Only
+`ctx.request_json` and `ctx.request_text` convert it: a call on `ctx.session`,
+from a request helper of your own too, sends `archived=True` in `params` or
+`data` and nothing warns you, so convert the value there. In a JSON
 body the stub sends a JSON boolean, and leaves the field out when neither flag
 is given. When `--no-archived` is already another option of the same command
 (the site also takes a `no_archived`), the negative is `--archived-false`

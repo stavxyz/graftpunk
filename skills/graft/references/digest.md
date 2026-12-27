@@ -60,8 +60,8 @@ host and any port as `<base-url>`, with no path and no trailing slash.
    from the base host, add a host column filled in for those rows only, so the
    user sees which commands call another host. Say which of the user's wants
    each row serves, and name any want with no row.
-5. Ask once, "keep, rename, or drop any of these?", and apply the answer. No row for
-   a want: check `hosts` and redo with `--all-hosts`; else capture that flow.
+5. Ask once, "keep, rename, or drop any of these?", and apply the answer. No row for a want: see `hosts`
+   in `--json`, and rerun with `--all-hosts` (hand-write that command: the scaffold refuses it); else capture that flow.
 
 The table reports `content_type` and `shape`, never the request call, which the
 generator picks. After a probe, add a column of what a dead session gets,
