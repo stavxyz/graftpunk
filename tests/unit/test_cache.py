@@ -1072,7 +1072,7 @@ class TestUpdateSessionCookies:
         def disk_full(*args, **kwargs):
             raise OSError("disk full")
 
-        monkeypatch.setattr(_get_session_storage_backend(), "save_session", disk_full)
+        monkeypatch.setattr(_get_session_storage_backend(), "save_if_unchanged", disk_full)
         api_session = requests.Session()
         api_session.cookies.set("new_cookie", "new_value", domain=".myshop.example")
         update_session_cookies(api_session, "myshop", key=TEST_KEY)  # Should not raise

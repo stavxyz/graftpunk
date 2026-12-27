@@ -1,13 +1,16 @@
 """Local filesystem session storage backend."""
 
 import contextlib
+import hashlib
 import json
 import os
 import shutil
 import stat
 import sys
 import tempfile
+import time
 import uuid
+from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,6 +25,7 @@ from graftpunk.logging import get_logger
 from graftpunk.storage.base import (
     UNCHANGED,
     SessionMetadata,
+    SlotChangedError,
     check_slot_name,
     dict_to_metadata,
     is_slot_file,
@@ -49,6 +53,31 @@ def _write_private_temp(target: Path, data: bytes) -> Path:
         path.unlink(missing_ok=True)
         raise
     return path
+
+
+# How long a save waits for another process's save of the same slot. A save only
+# writes two small files, so a longer wait means the other process is stuck.
+_LOCK_WAIT_SECONDS = 10.0
+
+if sys.platform == "win32":
+    import msvcrt
+
+    def _try_lock(fd: int) -> None:
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+
+else:
+    import fcntl
+
+    def _try_lock(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _digest(path: Path) -> str | None:
+    """The checksum of the file at *path*, or None when there is none."""
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return None
 
 
 _backup_copy_logged = False
@@ -163,6 +192,68 @@ class LocalSessionStorage:
         except ValueError:
             return str(self.base_dir)
 
+    @contextlib.contextmanager
+    def _slot_lock(self, name: str) -> Iterator[None]:
+        """Keep other processes and threads from writing the slot *name* meanwhile.
+
+        The lock file is outside the slot, so clearing the slot does not remove
+        it, and is named by a checksum, so it names no account afterwards. The
+        operating system releases the lock when its process ends. Where it cannot
+        be taken (a filesystem without locks, or a holder that is stuck) the write
+        goes ahead without it, as every write did through 1.48.1.
+        """
+        locks = self.base_dir / ".locks"
+        fd: int | None = None
+        try:
+            try:
+                locks.mkdir(mode=0o700, exist_ok=True)
+                lock_name = hashlib.sha256(name.encode()).hexdigest()[:32]
+                fd = os.open(locks / lock_name, os.O_RDWR | os.O_CREAT, 0o600)
+                deadline = time.monotonic() + _LOCK_WAIT_SECONDS
+                while True:
+                    try:
+                        _try_lock(fd)
+                        break
+                    except (BlockingIOError, PermissionError):
+                        if time.monotonic() > deadline:
+                            raise
+                        time.sleep(0.01)
+            except OSError as exc:
+                LOG.warning("session_lock_unavailable", name=name, error=str(exc))
+            yield
+        finally:
+            if fd is not None:
+                os.close(fd)
+
+    def _slot_version(self, name: str) -> tuple[str | None, str | None]:
+        session_dir = self.base_dir / name
+        return _digest(session_dir / "session.pickle"), _digest(session_dir / "metadata.json")
+
+    def load_for_update(
+        self, name: str
+    ) -> tuple[bytes, SessionMetadata, tuple[str | None, str | None]]:
+        """:meth:`load_session`, with the checksums of the slot's two files."""
+        with self._slot_lock(name):
+            return *self.load_session(name), self._slot_version(name)
+
+    def save_if_unchanged(
+        self,
+        name: str,
+        encrypted_data: bytes,
+        metadata: SessionMetadata,
+        version: tuple[str | None, str | None],
+    ) -> str:
+        """:meth:`save_session`, only while the slot's files are the ones read.
+
+        Raises:
+            SlotChangedError: They are not; nothing is written.
+            OSError: If save fails
+        """
+        with self._slot_lock(name):
+            if self._slot_version(name) != version:
+                raise SlotChangedError(name)
+            return self._save(name, encrypted_data, metadata)
+
     def save_session(
         self,
         name: str,
@@ -182,6 +273,10 @@ class LocalSessionStorage:
         Raises:
             OSError: If save fails
         """
+        with self._slot_lock(name):
+            return self._save(name, encrypted_data, metadata)
+
+    def _save(self, name: str, encrypted_data: bytes, metadata: SessionMetadata) -> str:
         session_dir = self.base_dir / name
         created_dir = not session_dir.exists()
         session_dir.mkdir(parents=True, exist_ok=True)
@@ -535,7 +630,10 @@ class LocalSessionStorage:
         root = self.base_dir.resolve()
         if session_dir.resolve().parent != root:
             raise ValueError(f"Session slot {name!r} resolves outside {root}")
+        with self._slot_lock(name):
+            return self._remove(name, session_dir)
 
+    def _remove(self, name: str, session_dir: Path) -> list[str]:
         if session_dir.is_dir():
             files = self._files_in(session_dir)
             errors: list[str] = []
@@ -647,33 +745,36 @@ class LocalSessionStorage:
         if not metadata_path.exists():
             return False
 
-        try:
-            with metadata_path.open("r") as f:
-                metadata_dict = json.load(f)
-
-            if status is not None:
-                if status not in ("active", "logged_out"):
-                    raise ValueError(f"Invalid status '{status}'. Must be 'active' or 'logged_out'")
-                metadata_dict["status"] = status
-
-            if account_identifier is not UNCHANGED:
-                metadata_dict["account_identifier"] = account_identifier
-            if account_rule is not UNCHANGED:
-                metadata_dict["account_rule"] = account_rule
-
-            metadata_dict["modified_at"] = datetime.now(UTC).isoformat()
-
-            tmp = _write_private_temp(
-                metadata_path, json.dumps(metadata_dict, indent=2, default=str).encode()
-            )
+        with self._slot_lock(name):
             try:
-                os.replace(tmp, metadata_path)
-            except BaseException:
-                tmp.unlink(missing_ok=True)
-                raise
+                with metadata_path.open("r") as f:
+                    metadata_dict = json.load(f)
 
-            LOG.info("session_metadata_updated", name=name, status=status)
-            return True
-        except (OSError, json.JSONDecodeError) as exc:
-            LOG.error("failed_to_update_session_metadata", name=name, error=str(exc))
-            return False
+                if status is not None:
+                    if status not in ("active", "logged_out"):
+                        raise ValueError(
+                            f"Invalid status '{status}'. Must be 'active' or 'logged_out'"
+                        )
+                    metadata_dict["status"] = status
+
+                if account_identifier is not UNCHANGED:
+                    metadata_dict["account_identifier"] = account_identifier
+                if account_rule is not UNCHANGED:
+                    metadata_dict["account_rule"] = account_rule
+
+                metadata_dict["modified_at"] = datetime.now(UTC).isoformat()
+
+                tmp = _write_private_temp(
+                    metadata_path, json.dumps(metadata_dict, indent=2, default=str).encode()
+                )
+                try:
+                    os.replace(tmp, metadata_path)
+                except BaseException:
+                    tmp.unlink(missing_ok=True)
+                    raise
+
+                LOG.info("session_metadata_updated", name=name, status=status)
+                return True
+            except (OSError, json.JSONDecodeError) as exc:
+                LOG.error("failed_to_update_session_metadata", name=name, error=str(exc))
+                return False

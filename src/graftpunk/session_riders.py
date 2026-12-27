@@ -50,6 +50,9 @@ _HEADER_ROLES_ATTR = "_gp_header_roles"
 # The origin each captured header role was recorded on (role -> "https://host"):
 # GraftpunkSession sends a captured role as captured to that origin only.
 _HEADER_ROLE_ORIGINS_ATTR = "_gp_header_role_origins"
+# What the session held when it was last in step with its slot
+# (graftpunk.session_merge.LoadedState), so a write-back stores only its changes.
+_LOADED_STATE_ATTR = "_gp_loaded_state"
 
 # The one registry of attributes that ride a session object beside its cookies
 # and headers. Every place that moves state from one session to another
@@ -64,11 +67,12 @@ SESSION_RIDER_ATTRS: tuple[str, ...] = (
     _HEADER_ROLE_ORIGINS_ATTR,
     GP_SESSION_NAME_ATTR,
     GP_ACCOUNT_ATTR,
+    _LOADED_STATE_ATTR,
 )
 
 # The value a rider takes on a session that never had one: the dict-valued
 # riders restore as a fresh empty dict (callers mutate them in place), the
-# account identifier and the loaded slot name as None. Keyed by the same
+# account identifier, the loaded slot name and the loaded state as None. Keyed by the same
 # registry above.
 SESSION_RIDER_DEFAULTS: dict[str, Callable[[], Any]] = {
     _CACHE_ATTR: dict,
@@ -78,17 +82,19 @@ SESSION_RIDER_DEFAULTS: dict[str, Callable[[], Any]] = {
     _HEADER_ROLE_ORIGINS_ATTR: dict,
     GP_SESSION_NAME_ATTR: lambda: None,
     GP_ACCOUNT_ATTR: lambda: None,
+    _LOADED_STATE_ATTR: lambda: None,
 }
 
-# Three riders live in memory only, and the pickled subset is DERIVED by
+# Four riders live in memory only, and the pickled subset is DERIVED by
 # excluding them, never hand-listed. CSRF tokens are per-request and go stale
 # the moment a session is put away, so a restored session re-extracts them, and
 # the origin they were obtained for goes with them.
 # The loaded slot name is stamped by the cache at load and save time, so it
 # always describes the key this copy actually came from or went to; pickling it
-# would let a blob cached under a second name carry the first one (#174).
+# would let a blob cached under a second name carry the first one (#174). The
+# loaded state describes that same moment.
 _MEMORY_ONLY_SESSION_RIDER_ATTRS: frozenset[str] = frozenset(
-    {_CSRF_TOKENS_ATTR, _CSRF_ORIGIN_ATTR, GP_SESSION_NAME_ATTR}
+    {_CSRF_TOKENS_ATTR, _CSRF_ORIGIN_ATTR, GP_SESSION_NAME_ATTR, _LOADED_STATE_ATTR}
 )
 PICKLED_SESSION_RIDER_ATTRS: tuple[str, ...] = tuple(
     attr for attr in SESSION_RIDER_ATTRS if attr not in _MEMORY_ONLY_SESSION_RIDER_ATTRS

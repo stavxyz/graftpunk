@@ -174,6 +174,7 @@ class TestMetadataConversion:
             "storage_location",
             "account_identifier",
             "account_rule",
+            "login_id",
         }
         assert set(data.keys()) == expected_keys
 

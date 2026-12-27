@@ -426,7 +426,6 @@ class TestCost:
 
     @staticmethod
     def _cpu(pages: Callable[[int], tuple[str, str]], paragraphs: int) -> float:
-
         before, after = pages(paragraphs)
         guard = _guard()
 

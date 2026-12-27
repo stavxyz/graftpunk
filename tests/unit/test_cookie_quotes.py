@@ -20,7 +20,7 @@ import pytest
 import requests
 
 from graftpunk import cache
-from graftpunk.cookies import _set_cookie_as_is, _update_jar_as_is, cookie_from_browser
+from graftpunk.cookies import _set_cookie_as_is, cookie_from_browser
 from graftpunk.graftpunk_session import GraftpunkSession
 from tests.unit.session_compat_cases import TEST_KEY
 from tests.unit.test_session_record import QUOTED_COOKIE_VALUES
@@ -40,17 +40,12 @@ def _expected() -> dict[str, str]:
     return {f"c{i}": v for i, v in enumerate(QUOTED_COOKIE_VALUES)}
 
 
-def test_the_helpers_keep_each_value() -> None:
+def test_the_helper_keeps_each_value() -> None:
     source = requests.cookies.RequestsCookieJar()
     for name, value in _expected().items():
         _set_cookie_as_is(source, _cookie(name, value))
-    dest = requests.cookies.RequestsCookieJar()
-    _update_jar_as_is(dest, source)
 
     assert _values(source) == _expected()
-    assert _values(dest) == _expected()
-    # Copies: the destination never holds the source's Cookie objects.
-    assert not {id(c) for c in dest} & {id(c) for c in source}
 
 
 @pytest.mark.parametrize("fmt", ["pickle", "record"])

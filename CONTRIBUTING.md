@@ -214,6 +214,15 @@ Run it after any change to `_ExtraInfoCorrelator` or `_request_headers_match` in
 python scripts/fill_field_probe.py
 ```
 
+### Do programs sharing one stored session lose each other's changes?
+
+`scripts/session_sharing_check.py` starts several processes that write back to one session at the same moment, then lets a program that holds an old session write back after a new sign-in. Run it after a change to how sessions are saved, and against a store before relying on it for several programs. By default it uses a temporary local store. `--configured` uses the store gp is set up with (S3, R2, or Supabase): it saves one session of made-up cookies under a new name, and clears only that one.
+
+```bash
+uv run python scripts/session_sharing_check.py
+uv run python scripts/session_sharing_check.py --configured
+```
+
 ### Does a session captured through ChromeDriver send the cookies Chrome sends?
 
 `scripts/chromedriver_cookies.py` starts one headless Chrome through ChromeDriver against two local servers, prints how `driver.get_cookies()` reports a host-only cookie, a `Domain` cookie, and one set by `[::1]`, and compares the cookies a session built from those reports sends to five local hosts with the ones Chrome sent.

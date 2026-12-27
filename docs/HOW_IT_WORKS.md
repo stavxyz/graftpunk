@@ -376,7 +376,17 @@ def refresh(self, ctx: CommandContext):
     return resp.json()
 ```
 
-The `update_session_cookies()` function merges new cookies from the API session back into the cached `BrowserSession`. It uses the session name **literally, with one fallback**: a slot cached under that exact name always wins, and it never resolves a bare base name against the list of cached sessions, so it can never fork a bare `mysite` slot open beside the `mysite@alice` a session was loaded from. The fallback covers the case where the name has no slot of its own. A session remembers in memory which slot it was last loaded from or saved to, so `update_session_cookies(session, "mysite")` on a session loaded from `mysite@alice` refreshes `mysite@alice` when no bare `mysite` slot exists ([#174](https://github.com/stavxyz/graftpunk/issues/174)). Last load or save wins, and a bare `mysite` slot that does exist is written instead. A bare name with neither a slot of its own nor a remembered one still drops the refresh with only a log line, which is why callers that hold the operating name the load resolved (the CLI's resolved name, `ctx.save_session()`, or `load_session_for_api_resolved`'s second return value) keep passing it.
+The `update_session_cookies()` function merges what the API session changed since it was loaded back into the cached `BrowserSession`. It uses the session name **literally, with one fallback**: a slot cached under that exact name always wins, and it never resolves a bare base name against the list of cached sessions, so it can never fork a bare `mysite` slot open beside the `mysite@alice` a session was loaded from. The fallback covers the case where the name has no slot of its own. A session remembers in memory which slot it was last loaded from or saved to, so `update_session_cookies(session, "mysite")` on a session loaded from `mysite@alice` refreshes `mysite@alice` when no bare `mysite` slot exists ([#174](https://github.com/stavxyz/graftpunk/issues/174)). Last load or save wins, and a bare `mysite` slot that does exist is written instead. A bare name with neither a slot of its own nor a remembered one still drops the refresh with only a log line, which is why callers that hold the operating name the load resolved (the CLI's resolved name, `ctx.save_session()`, or `load_session_for_api_resolved`'s second return value) keep passing it.
+
+#### Several programs sharing one session
+
+Each program that loads a session holds its own copy, and loads it once. A write-back:
+
+- **stores only its own changes**: the cookies and cached tokens that are new or different since the copy was loaded or last written, and the removal of a token it dropped. When two programs change the same cookie, the later write-back stands. A session that was not loaded from the slot stores every cookie it holds.
+- **saves only what it read**: when another program saved or cleared the slot after this write-back read it, it reads again and merges again. The local store uses a lock file under `sessions/.locks/`, and S3 and R2 a conditional write (`If-Match`). Supabase storage has no such check, so two write-backs there at the same moment can still lose one.
+- **never writes over a newer sign-in**: every `cache_session` gives the slot a new `login_id` in its metadata, and write-backs keep it. A copy loaded before that is not stored, and logs `session_save_skipped_newer_login`. The program goes on with the session it holds until it loads the slot again: a new `GraftpunkClient`, or another `load_session_for_api`.
+
+A program on 1.48.1 or earlier that shares the store still writes back its whole copy. `scripts/session_sharing_check.py` checks all this against a real store.
 
 ### Bot-Detection Cookie Filtering
 
