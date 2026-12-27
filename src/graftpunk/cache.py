@@ -119,8 +119,9 @@ _WRITE_BACK_ATTEMPTS = 12
 # The waits before a slot whose metadata does not match its session is read again:
 # a save writes the two one after the other, and a read can land in between.
 _MISMATCH_WAITS = (0.1, 0.4)
-# The same for a write-back, which would lose its change: long enough for the other
-# program's S3 save to be retried as often as it is by default.
+# The same for a write-back, which would lose its change: long enough for two
+# retries of the other program's S3 save. Every write-back to a damaged slot waits
+# all of it.
 _WRITE_BACK_MISMATCH_WAITS = (0.1, 0.4, 1.0, 2.0)
 
 
