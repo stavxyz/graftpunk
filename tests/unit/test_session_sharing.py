@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 import requests
+from botocore.exceptions import ConnectionClosedError
 
 from graftpunk import cache
 from graftpunk.cache import (
@@ -266,6 +267,26 @@ def test_a_copy_in_place_keeps_what_is_saved_meanwhile(
     assert stored() == {"sid": "1", "cart": "2"}
 
 
+def test_a_copy_in_place_saved_over_at_once_is_made_again(
+    store: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache_session(session(sid="1"), "shop@one")
+    holder = load_session_for_api("shop@one")
+    put(holder, "cart", "1")
+    real = cache._store
+
+    def then_saved(*args: object, **kwargs: object) -> str:
+        location = real(*args, **kwargs)
+        monkeypatch.setattr(cache, "_store", real)
+        update_session_cookies(holder, "shop@one")
+        return location
+
+    monkeypatch.setattr(cache, "_store", then_saved)
+    copy_session("shop@one", "shop@one", account_identifier="label")
+    assert stored() == {"sid": "1", "cart": "1"}
+    assert get_session_metadata("shop@one")["account_identifier"] == "label"
+
+
 class PicklesItsDict(requests.Session):
     def __getstate__(self) -> dict:
         return dict(self.__dict__)
@@ -516,6 +537,69 @@ def test_a_refusal_that_is_not_about_the_condition_is_reported(
     monkeypatch.setattr(on_s3, "put_object", real)
     update_session_cookies(holder, "shop@one")
     assert stored() == {"sid": "rotated"}
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        lambda: update_session_status("shop@one", "logged_out"),
+        lambda: set_session_account("shop@one", "label"),
+    ],
+)
+def test_a_metadata_write_whose_answer_was_lost_and_that_was_updated_since(
+    update: Callable[[], object], on_s3: S3Double, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache_session(session(sid="old"), "shop@one")
+    holder = load_session_for_api("shop@one")
+    put(holder, "sid", "rotated")
+    real = on_s3.put_object
+
+    def answer_lost(**kwargs: object) -> object:
+        answer = real(**kwargs)
+        if str(kwargs["Key"]).endswith("metadata.json"):
+            monkeypatch.setattr(on_s3, "put_object", real)
+            update()
+            raise client_error("InternalError", 500, "PutObject")
+        return answer
+
+    monkeypatch.setattr(on_s3, "put_object", answer_lost)
+    update_session_cookies(holder, "shop@one")
+    assert stored() == {"sid": "rotated"}
+
+
+def test_a_dropped_connection_is_tried_again(on_s3: S3Double) -> None:
+    cache_session(session(sid="old"), "shop@one")
+    holder = load_session_for_api("shop@one")
+    put(holder, "sid", "rotated")
+
+    def dropped() -> None:
+        raise ConnectionClosedError(endpoint_url="https://s3.test")
+
+    on_nth_put(on_s3, "metadata.json", dropped)
+    update_session_cookies(holder, "shop@one")
+    assert stored() == {"sid": "rotated"}
+
+
+def test_a_write_back_waits_for_anothers_half_finished_save(
+    on_s3: S3Double, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache_session(session(sid="old"), "shop@one")
+    holder = load_session_for_api("shop@one")
+    key = "sessions/shop@one/metadata.json"
+    after = on_s3.objects[key]
+    half = json.loads(after) | {"checksum": "of the session before"}
+    on_s3.objects[key] = json.dumps(half).encode()
+    waited: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        waited.append(seconds)
+        if sum(waited) > 2:
+            on_s3.objects[key] = after
+
+    monkeypatch.setattr(cache.time, "sleep", sleep)
+    put(holder, "cart", "1")
+    update_session_cookies(holder, "shop@one")
+    assert stored() == {"sid": "old", "cart": "1"}
 
 
 def test_a_load_between_the_two_writes_reads_again(

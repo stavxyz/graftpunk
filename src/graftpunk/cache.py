@@ -119,6 +119,9 @@ _WRITE_BACK_ATTEMPTS = 12
 # The waits before a slot whose metadata does not match its session is read again:
 # a save writes the two one after the other, and a read can land in between.
 _MISMATCH_WAITS = (0.1, 0.4)
+# The same for a write-back, which would lose its change: long enough for the other
+# program's S3 save to be retried as often as it is by default.
+_WRITE_BACK_MISMATCH_WAITS = (0.1, 0.4, 1.0, 2.0)
 
 
 # Global session storage backend (lazy-loaded)
@@ -623,7 +626,11 @@ def _read_stored(
 
 
 def _read_for_update(
-    name: str, *, key: bytes | None, backend_override: str | None = None
+    name: str,
+    *,
+    key: bytes | None,
+    backend_override: str | None = None,
+    mismatch_waits: tuple[float, ...] = _MISMATCH_WAITS,
 ) -> tuple[Record | LegacyBytes, SessionMetadata, Any]:
     """The session stored under *name*, decrypted, checksum-checked and
     classified, with the ``SessionMetadata`` read in the same backend round-trip
@@ -644,7 +651,7 @@ def _read_for_update(
             fix is to provide a good key, not to clear the session.
     """
     backend = _get_session_storage_backend(backend_override=backend_override)
-    for wait in _MISMATCH_WAITS:
+    for wait in mismatch_waits:
         try:
             return _read_once(backend, name, key=key)
         except _ChecksumMismatchError:
@@ -1444,7 +1451,9 @@ def _write_back_once(
     target = session_name
     try:
         try:
-            stored, stored_metadata, version = _read_for_update(session_name, key=key)
+            stored, stored_metadata, version = _read_for_update(
+                session_name, key=key, mismatch_waits=_WRITE_BACK_MISMATCH_WAITS
+            )
         except SessionNotFoundError:
             # The literal name answers first, so an existing slot is never
             # passed over; only its absence lets the session's own stamp name
@@ -1452,7 +1461,9 @@ def _write_back_once(
             target = _write_back_target(api_session, session_name)
             if target == session_name:
                 raise
-            stored, stored_metadata, version = _read_for_update(target, key=key)
+            stored, stored_metadata, version = _read_for_update(
+                target, key=key, mismatch_waits=_WRITE_BACK_MISMATCH_WAITS
+            )
         since = loaded if loaded is not None and loaded.slot == target else None
         login_id = stored_metadata.login_id
         if since is not None and login_id is not None and since.login_id != login_id:
@@ -1700,7 +1711,7 @@ def _copy_once(
     """One attempt of :func:`copy_session`.
 
     Raises:
-        SlotChangedError: *source* is *dest*, and it changed after it was read.
+        SlotChangedError: *source* is *dest*, and it changed meanwhile.
     """
     backend = _get_session_storage_backend()
     stored, metadata, version = _read_for_update(source, key=key)
@@ -1737,6 +1748,8 @@ def _copy_once(
         stored_metadata.checksum != checksum
         or hashlib.sha256(decrypt_data(stored_data, key=key)).hexdigest() != checksum
     ):
+        if in_place:  # another program saved it since; both changes go in again
+            raise SlotChangedError(dest)
         raise SessionExpiredError(f"Session '{dest}' did not read back as written.")
 
 

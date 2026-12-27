@@ -24,7 +24,7 @@ This is a patch release for programs that share a stored session. Saving a sessi
 - **On S3, a status or account update at the same moment as a save no longer leaves metadata that does not match its session**, which failed the integrity check until the next login.
 - **A write-back keeps the session's status.** It set a session marked `logged_out` back to `active`.
 - **`copy_session` onto the same name keeps what other programs save meanwhile.** Onto another name, it counts as a sign-in there.
-- **A load that lands between the two writes of a save reads again** before it reports a failed integrity check. A session that is really damaged is reported half a second later.
+- **A load that lands between the two writes of a save reads again** before it reports a failed integrity check. A session that is really damaged is reported half a second later, or 3.5 seconds later by a write-back, which would otherwise lose its change.
 
 ### Added
 

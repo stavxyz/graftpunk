@@ -220,7 +220,8 @@ class S3SessionStorage:
         Raises:
             StorageError: If operation fails after max_retries attempts
         """
-        from botocore.exceptions import ClientError
+        from botocore.exceptions import ClientError, HTTPClientError
+        from botocore.exceptions import ConnectionError as BotoConnectionError
 
         last_exception = None
         for attempt in range(self.max_retries):
@@ -252,7 +253,7 @@ class S3SessionStorage:
 
                 if attempt < self.max_retries - 1:
                     time.sleep(delay)
-            except (ConnectionError, TimeoutError, OSError) as e:
+            except (OSError, HTTPClientError, BotoConnectionError) as e:
                 last_exception = e
                 delay = min(self.base_delay * (2**attempt), 30.0)
                 delay = delay * (0.5 + random.random() * 0.5)  # noqa: S311
@@ -437,7 +438,10 @@ class S3SessionStorage:
             if not self._conditional_writes or ours is None:
                 raise
             try:
-                landed = self._read_object(name, metadata_key)[0] == metadata_json
+                # Ours when its answer was lost, also with a status or an account
+                # put in since; then the session belongs with it.
+                found = json.loads(self._read_object(name, metadata_key)[0])
+                landed = found.get("checksum") == stamped.checksum
                 if not landed:
                     self._put_if_match(
                         name, session_key, version.encrypted_data, content_type, ours
