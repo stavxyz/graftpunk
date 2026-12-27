@@ -55,7 +55,12 @@ if TYPE_CHECKING:
     from graftpunk.plugins.output_config import OutputConfig
     from graftpunk.tokens import TokenConfig
 
-from graftpunk.cache import cache_session, get_session_metadata, load_session_for_api
+from graftpunk.cache import (
+    cache_session,
+    get_session_metadata,
+    hold_for_login,
+    load_session_for_api,
+)
 from graftpunk.cookies import BrowserCookieSession
 from graftpunk.exceptions import PluginError
 from graftpunk.har.naming import registered_name, to_cli_name
@@ -239,7 +244,8 @@ class PluginParamSpec:
     ``flag`` replaces the option's declared name, e.g. ``"--archived/--no-archived"``
     for a bool flag with a negative, which passes ``True``, ``False``, or ``None``
     when neither is given. ``multiple`` makes the option repeatable (``--id 1 --id 2``)
-    and passes a list of ``type``, or ``None`` when it is not given; a flag cannot
+    and passes a list of ``type``, or ``None`` when it is not given (an empty list
+    with ``default=[]``; the handler's own default is never used); a flag cannot
     be multiple. ``secret`` marks a ``str`` option whose value is a secret (an API
     key, a PIN): an observe run is scrubbed of it, ``--help`` never shows its
     default, graftpunk's error messages and log lines do not print it, and a
@@ -1390,7 +1396,8 @@ class SitePlugin:
         """Async context manager for nodriver browser sessions.
 
         Handles browser creation, startup, cookie transfer, caching, and cleanup.
-        On success (no exception), transfers cookies and caches session.
+        On success (no exception), transfers cookies and caches session. Under
+        ``gp <plugin> login`` it is stored only once ``login()`` succeeds.
         On exception, quits browser without caching.
 
         The session it caches carries the header roles (User-Agent, client
@@ -1461,7 +1468,8 @@ class SitePlugin:
             await session.transfer_nodriver_cookies_to_session()
             # No explicit name/identifier: the operating session scope, set by
             # the login command around the login callable, IS this path's input.
-            cache_login_session(self, session)
+            with hold_for_login():
+                cache_login_session(self, session)
         finally:
             # Before the quit: the save stops the capture and fetches late
             # bodies, which needs Chrome alive. In the finally so a login that
@@ -1506,7 +1514,8 @@ class SitePlugin:
         """Sync context manager for selenium browser sessions.
 
         Handles browser creation, cookie transfer, caching, and cleanup.
-        On success (no exception), transfers cookies and caches session.
+        On success (no exception), transfers cookies and caches session. Under
+        ``gp <plugin> login`` it is stored only once ``login()`` succeeds.
         On exception, quits browser without caching.
 
         Note: Unlike browser_session(), this does not navigate to base_url
@@ -1544,7 +1553,8 @@ class SitePlugin:
             # Success path: transfer cookies and cache
             session.transfer_driver_cookies_to_session()
             # Scope fallback by contract -- see browser_session() above.
-            cache_login_session(self, session)
+            with hold_for_login():
+                cache_login_session(self, session)
         finally:
             try:
                 session.quit()

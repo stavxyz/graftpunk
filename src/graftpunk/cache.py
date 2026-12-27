@@ -16,8 +16,10 @@ Thread Safety:
 """
 
 import contextlib
+import contextvars
 import hashlib
 import importlib
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar, runtime_checkable
@@ -65,6 +67,7 @@ from graftpunk.storage.base import (
     check_slot_name,
     metadata_to_dict,
 )
+from graftpunk.storage.held import HeldSaves, HeldSavesBackend
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -161,6 +164,44 @@ def _create_backend(backend_type: str) -> "SessionStorageBackend":
     return LocalSessionStorage(base_dir=config["base_dir"])
 
 
+_LOGIN_SAVES: contextvars.ContextVar[HeldSaves | None] = contextvars.ContextVar(
+    "graftpunk_login_saves", default=None
+)
+_HOLDING: contextvars.ContextVar[bool] = contextvars.ContextVar("graftpunk_holding", default=False)
+
+
+@contextlib.contextmanager
+def login_saves() -> Iterator[Callable[[], None]]:
+    """Hold what ``browser_session()`` saves until the login says that it worked.
+
+    ``browser_session()`` saves as its own block ends, before the ``login()`` around it
+    has returned, so a failed login replaced a good saved session. Inside this block
+    such a save is held in memory, where the functions of this module find it as if it
+    were stored, and calling the yielded function writes it. What is never written is
+    dropped.
+    """
+    saves = HeldSaves()
+    token = _LOGIN_SAVES.set(saves)
+    try:
+        yield lambda: saves.write(_default_backend())
+    finally:
+        _LOGIN_SAVES.reset(token)
+        saves.drop()
+
+
+@contextlib.contextmanager
+def hold_for_login() -> Iterator[None]:
+    """Hold the :func:`cache_session` calls of this block for :func:`login_saves`.
+
+    Outside a ``gp <plugin> login`` it does nothing, and they write at once.
+    """
+    token = _HOLDING.set(True)
+    try:
+        yield
+    finally:
+        _HOLDING.reset(token)
+
+
 def _get_session_storage_backend(
     backend_override: str | None = None,
 ) -> "SessionStorageBackend":
@@ -177,11 +218,20 @@ def _get_session_storage_backend(
             the ``--storage-backend`` CLI flag.
 
     Returns:
-        A SessionStorageBackend instance.
+        A SessionStorageBackend instance. During a login the default one shows the
+        saves held for it (:func:`login_saves`).
     """
     if backend_override is not None:
         return _create_backend(backend_override)
+    saves = _LOGIN_SAVES.get()
+    backend = _default_backend()
+    if saves is None:
+        return backend
+    return HeldSavesBackend(backend, saves, holding=_HOLDING.get())
 
+
+def _default_backend() -> "SessionStorageBackend":
+    """The configured backend itself, created once."""
     global _session_storage_backend, _session_storage_backend_dir
 
     settings = get_settings()
@@ -358,7 +408,8 @@ def _store(
     key: bytes | None,
     metadata: SessionMetadata | None = None,
 ) -> str:
-    """Checksum, encrypt and save *payload* under *name*; return the location.
+    """Checksum, encrypt and save *payload* under *name*; return the location, or
+    an empty string when the save is held for a login (:func:`login_saves`).
 
     With no *metadata*, new metadata is built from *session* (new times,
     status ``active``). A given *metadata* is saved as it is, with only its
@@ -421,7 +472,8 @@ def cache_session(
             same key (``load_session_for_api_from_bytes(..., key=)``).
 
     Returns:
-        Storage location string.
+        Storage location string, empty when the save is held for a login
+        (:func:`login_saves`).
 
     Raises:
         EncryptionError: The key is malformed, or none was given and the
@@ -445,7 +497,8 @@ def cache_session(
         # the bytes, and the blob must stay free of it.
         _stamp_session_slot(session, session_name)
         _recheck_bare_slot_after_write(session_name)
-        LOG.info("wrote_session_to_backend", name=session_name, location=location)
+        if location:
+            LOG.info("wrote_session_to_backend", name=session_name, location=location)
         return location
 
     except (pickle.PickleError, RuntimeError, OSError) as exc:
@@ -1296,7 +1349,8 @@ def update_session_cookies(
             LOG.error("failed_to_cache_session", name=target, error=str(exc))
             raise
         _recheck_bare_slot_after_write(target)
-        LOG.info("wrote_session_to_backend", name=target, location=location)
+        if location:
+            LOG.info("wrote_session_to_backend", name=target, location=location)
         LOG.info("session_cookies_updated", session_name=target)
     except Exception as exc:  # noqa: BLE001 (best-effort save)
         LOG.warning(
