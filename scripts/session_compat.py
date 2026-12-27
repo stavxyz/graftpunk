@@ -33,9 +33,11 @@ It runs the same steps in two children, the release and the code under test,
 each with its own scratch store: for each fixture under ``--fixtures``,
 ``load_session_for_api_from_bytes``, ``load_session_for_api``, and a
 write-back (``update_session_cookies`` after adding one cookie), recording the
-API sessions' cookies, cookie policy, headers and riders, the sha256 of the
-decrypted payload the write-back stored, and the class ``load_session``
-returns after it, and the versions of graftpunk, requests, urllib3 and dill
+API sessions' cookies, cookie policy, headers and riders, a digest of what the
+payload the write-back stored holds (every class name and value in it, in
+order; not its bytes, which also depend on which equal strings happened to be
+one object when it was pickled), the class ``load_session`` returns after it,
+and the versions of graftpunk, requests, urllib3 and dill
 each side ran. The release is installed with the working tree's ``uv.lock``
 versions of the dependencies the two share (``--no-pin`` installs the newest),
 so only graftpunk differs. It prints each side's versions, then each value
@@ -84,8 +86,10 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import io
 import json
 import os
+import pickle
 import shutil
 import subprocess
 import sys
@@ -661,6 +665,60 @@ def _put(sessions: Path, version_dir: Path, case: str, name: str) -> bytes:
     return encrypted
 
 
+class _Node:
+    """Stands in for every class or function a pickle names, and keeps what the
+    pickle does with it."""
+
+    def __new__(cls, *args: Any, **kwargs: Any) -> Any:
+        node = object.__new__(cls)
+        node.__dict__["made"] = [args, kwargs]
+        return node
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """Accept what ``__new__`` kept."""
+
+    def __setstate__(self, state: Any) -> None:
+        self.made.append(("state", state))
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        self.made.append((key, value))
+
+    def append(self, item: Any) -> None:
+        self.made.append(item)
+
+
+class _Inspector(pickle.Unpickler):
+    """Reads a pickle without importing or calling anything it names."""
+
+    def find_class(self, module: str, name: str) -> Any:
+        return type(f"{module}.{name}", (_Node,), {})
+
+
+def payload_content(plain: bytes) -> str:
+    """Every class name and value in a stored session, in order, as text."""
+    if not plain.startswith(b"\x80"):  # a record is JSON
+        return plain.decode()
+
+    def show(value: Any, inside: tuple[int, ...]) -> str:
+        if id(value) in inside:
+            return f"<the value {len(inside) - inside.index(id(value))} levels up>"
+        inside = (*inside, id(value))
+        if isinstance(value, type):
+            return value.__name__
+        if isinstance(value, _Node):
+            return f"{type(value).__name__}{show(value.made, inside)}"
+        if isinstance(value, dict):
+            items = (f"{show(k, inside)}: {show(v, inside)}" for k, v in value.items())
+            return f"{{{', '.join(items)}}}"
+        if isinstance(value, (set, frozenset)):
+            return f"{type(value).__name__}({', '.join(sorted(show(v, inside) for v in value))})"
+        if isinstance(value, (list, tuple)):
+            return f"{type(value).__name__}({', '.join(show(v, inside) for v in value)})"
+        return repr(value)
+
+    return show(_Inspector(io.BytesIO(plain)).load(), ())
+
+
 def _compare_steps(sessions: Path, key: bytes, name: str, encrypted: bytes) -> dict[str, Any]:
     import hashlib
 
@@ -676,7 +734,7 @@ def _compare_steps(sessions: Path, key: bytes, name: str, encrypted: bytes) -> d
         stored = slot if slot.exists() else sessions / f"{name}.session.pickle"
         plain = Fernet(key).decrypt(stored.read_bytes())
         return {
-            "sha256": hashlib.sha256(plain).hexdigest(),
+            "content": hashlib.sha256(payload_content(plain).encode()).hexdigest(),
             "api_after": _api_dump(cache.load_session_for_api(name, resolve=False)),
             "load_session": _attempt(lambda: type(cache.load_session(name)).__qualname__),
         }

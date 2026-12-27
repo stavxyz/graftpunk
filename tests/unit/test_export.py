@@ -353,10 +353,12 @@ class TestCommandResultPluginFormatters:
     """CommandResult carries plugin-wide formatters for export()."""
 
     def test_plugin_formatters_defaults_to_none(self) -> None:
+
         result = CommandResult(data={"key": "value"})
         assert result._plugin_formatters is None
 
     def test_plugin_formatters_can_be_set(self) -> None:
+
         fmt = JsonFormatter()
         result = CommandResult(data={}, _plugin_formatters={"json": fmt})
         assert result._plugin_formatters == {"json": fmt}
@@ -366,6 +368,7 @@ class TestExportTextFormats:
     """export() returns str for text formats without output path."""
 
     def test_export_json_returns_string(self) -> None:
+
         data = {"name": "Alice", "age": 30}
         result = CommandResult(data=data)
         output = result.export("json")
@@ -374,12 +377,14 @@ class TestExportTextFormats:
         assert parsed == data
 
     def test_export_raw_returns_string(self) -> None:
+
         result = CommandResult(data="hello world")
         output = result.export("raw")
         assert isinstance(output, str)
         assert "hello world" in output
 
     def test_export_csv_returns_string(self) -> None:
+
         data = [{"name": "Alice", "age": "30"}, {"name": "Bob", "age": "25"}]
         result = CommandResult(data=data)
         output = result.export("csv")
@@ -388,6 +393,7 @@ class TestExportTextFormats:
         assert "Bob" in output
 
     def test_export_table_returns_string(self) -> None:
+
         data = [{"col": "val"}]
         result = CommandResult(data=data)
         output = result.export("table")
@@ -395,6 +401,7 @@ class TestExportTextFormats:
         assert "val" in output
 
     def test_export_json_to_file_returns_path(self, tmp_path: Path) -> None:
+
         data = {"key": "value"}
         result = CommandResult(data=data)
         out = tmp_path / "out.json"
@@ -404,6 +411,7 @@ class TestExportTextFormats:
         assert out.exists()
 
     def test_export_csv_to_file_returns_path(self, tmp_path: Path) -> None:
+
         data = [{"a": "1"}]
         result = CommandResult(data=data)
         out = tmp_path / "out.csv"
@@ -413,6 +421,7 @@ class TestExportTextFormats:
         assert "a" in out.read_text()
 
     def test_export_unknown_format_raises(self) -> None:
+
         result = CommandResult(data={})
         with pytest.raises(ValueError, match="Unknown output format"):
             result.export("nonexistent")

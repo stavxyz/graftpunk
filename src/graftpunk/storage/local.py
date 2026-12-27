@@ -65,11 +65,17 @@ if sys.platform == "win32":
     def _try_lock(fd: int) -> None:
         msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
 
+    def _unlock(fd: int) -> None:
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+
 else:
     import fcntl
 
     def _try_lock(fd: int) -> None:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def _unlock(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_UN)
 
 
 def _digest(path: Path) -> str | None:
@@ -200,10 +206,12 @@ class LocalSessionStorage:
         it, and is named by a checksum, so it names no account afterwards. The
         operating system releases the lock when its process ends. Where it cannot
         be taken (a filesystem without locks, or a holder that is stuck) the write
-        goes ahead without it, as every write did through 1.48.1.
+        goes ahead without it, as every write did through 1.48.1. Reads take no
+        lock, so a read-only store, or a stuck holder, never holds up a load.
         """
         locks = self.base_dir / ".locks"
         fd: int | None = None
+        locked = False
         try:
             try:
                 locks.mkdir(mode=0o700, exist_ok=True)
@@ -213,6 +221,7 @@ class LocalSessionStorage:
                 while True:
                     try:
                         _try_lock(fd)
+                        locked = True
                         break
                     except (BlockingIOError, PermissionError):
                         if time.monotonic() > deadline:
@@ -223,6 +232,11 @@ class LocalSessionStorage:
             yield
         finally:
             if fd is not None:
+                # Not by closing alone: a process forked meanwhile holds the file
+                # open too, and would keep the lock.
+                if locked:
+                    with contextlib.suppress(OSError):
+                        _unlock(fd)
                 os.close(fd)
 
     def _slot_version(self, name: str) -> tuple[str | None, str | None]:
@@ -232,9 +246,13 @@ class LocalSessionStorage:
     def load_for_update(
         self, name: str
     ) -> tuple[bytes, SessionMetadata, tuple[str | None, str | None]]:
-        """:meth:`load_session`, with the checksums of the slot's two files."""
-        with self._slot_lock(name):
-            return *self.load_session(name), self._slot_version(name)
+        """:meth:`load_session`, with the checksums of the slot's two files.
+
+        The checksums are taken first: a save that lands before the load then
+        differs from them, and :meth:`save_if_unchanged` refuses.
+        """
+        version = self._slot_version(name)
+        return *self.load_session(name), version
 
     def save_if_unchanged(
         self,

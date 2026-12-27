@@ -7,13 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.48.2] - 2026-12-27
 
-This is a patch release for programs that share a stored session. Saving a session's changes no longer undoes another program's, and never writes over a newer sign-in.
+This is a patch release for programs that share a stored session. Saving a session's changes no longer undoes another program's, or writes over a newer sign-in (Supabase storage has no check for either at the same moment).
 
 ### Upgrading
 
-1. **A program that still holds a session from before a new sign-in no longer saves it.** It logs `session_save_skipped_newer_login` and goes on with the session it has. To pick up the new sign-in, load the session again (a new `GraftpunkClient`, or `load_session_for_api`). Every `cache_session` counts as a sign-in, so a program that saves a loaded session with it, and not with `update_session_cookies` or `ctx.save_session()`, makes the others skip their saves.
+1. **A program that still holds a session from before a new sign-in no longer saves it.** It logs `session_save_skipped_newer_login` and goes on with the session it has. To pick up the new sign-in, load the session again (a new `GraftpunkClient`, or `load_session_for_api`). Every `cache_session` counts as a sign-in, so a program that saves a loaded session with it, and not with `update_session_cookies` or `ctx.save_session()`, makes the others skip their saves, and still replaces a newer sign-in itself.
 2. **Upgrade every program that shares a store.** One on 1.48.1 or earlier still saves its whole copy, old values included. Stored sessions are otherwise the same: older releases read them, and the metadata gains one field, `login_id`, which they ignore.
-3. **The `s3` extra needs boto3 1.35.69 or later**, the first with conditional writes on `put_object`. With an older boto3, or a store that refuses such writes, sessions are saved as before, with an `s3_conditional_write_unsupported` warning. On AWS, a conditional write needs `s3:GetObject` besides `s3:PutObject`, which loading a session already needs.
+3. **The `s3` extra needs boto3 1.35.69 or later**, the first with conditional writes on `put_object`. With an older boto3, or a store that refuses such writes, sessions are saved without that check, with one `s3_conditional_write_unsupported` warning. On AWS, a conditional write needs `s3:GetObject` besides `s3:PutObject`, which loading a session already needs.
 4. **A CLI install does not upgrade itself.** Run `uv tool upgrade graftpunk`, `pipx upgrade graftpunk`, or `pip install -U graftpunk`. On graftpunk-lite, use the same commands with `graftpunk-lite`.
 
 ### Fixed
@@ -22,6 +22,8 @@ This is a patch release for programs that share a stored session. Saving a sessi
 - **Write-backs at the same moment no longer lose each other's changes** on the local store, S3, and R2. Each one checks that the slot is as it read it, and otherwise reads and merges again. Supabase storage has no such check.
 - **A write-back no longer brings back a session that was cleared while it ran** (local, S3, and R2).
 - **On S3, a status or account update at the same moment as a save no longer leaves metadata that does not match its session**, which failed the integrity check until the next login.
+- **A write-back keeps the session's status.** It set a session marked `logged_out` back to `active`.
+- **`copy_session` onto the same name keeps what other programs save meanwhile.** Onto another name, it counts as a sign-in there.
 - **A load that lands between the two writes of a save reads again** before it reports a failed integrity check. A session that is really damaged is reported half a second later.
 
 ### Added

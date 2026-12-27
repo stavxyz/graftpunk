@@ -273,8 +273,8 @@ python scripts/session_compat.py bad-payloads --graftpunk 1.44.0
 `compare` loads every fixture under `tests/fixtures/session_compat/<version>/`
 with `load_session_for_api_from_bytes` and `load_session_for_api`, writes each
 back with `update_session_cookies` after adding a cookie, and records the API
-sessions' cookies, policy, headers and riders, the sha256 of the payload the
-write-back stored, and the class `load_session` then returns. It does this
+sessions' cookies, policy, headers and riders, a digest of what the payload
+the write-back stored holds, and the class `load_session` then returns. It does this
 once with the release and once with this checkout, both with
 `PYTHONHASHSEED=0`, and prints the differences. The release is installed with
 this checkout's `uv.lock` versions of the dependencies the two share, so only

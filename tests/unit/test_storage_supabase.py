@@ -18,7 +18,7 @@ import pytest
 pytest.importorskip("supabase")
 
 from graftpunk.exceptions import SessionExpiredError, SessionNotFoundError, StorageError
-from graftpunk.storage.base import SessionMetadata
+from graftpunk.storage.base import SessionMetadata, dict_to_metadata
 
 
 @pytest.fixture
@@ -1026,3 +1026,41 @@ class TestAnOldServersPrefixSearch:
         mock_client.storage.from_.return_value = bucket
 
         assert storage.remove_session("myshop") == ["myshop/metadata.json"]
+
+
+class BucketInMemory:
+    """The bucket calls a save and a load make, on objects in memory."""
+
+    def __init__(self) -> None:
+        self.objects: dict[str, bytes] = {}
+
+    def upload(self, path, file, file_options=None):
+        self.objects[path] = file
+
+    def update(self, path, file, file_options=None):
+        self.objects[path] = file
+
+    def download(self, path):
+        return self.objects[path]
+
+
+@patch("supabase.create_client")
+def test_a_conditional_save_is_made_whatever_changed(mock_create_client):
+    """Supabase Storage is given no condition, so the later save stands."""
+    storage, mock_client = _make_storage(mock_create_client)
+    mock_client.storage.from_.return_value = BucketInMemory()
+    now = datetime.now(UTC)
+    metadata = dict_to_metadata(
+        {
+            "name": "shop",
+            "checksum": "",
+            "created_at": now.isoformat(),
+            "modified_at": now.isoformat(),
+        }
+    )
+    storage.save_session("shop", b"first", metadata)
+    data, found, version = storage.load_for_update("shop")
+    assert (data, found.name) == (b"first", "shop")
+    storage.save_session("shop", b"theirs", metadata)
+    storage.save_if_unchanged("shop", b"ours", found, version)
+    assert storage.load_session("shop")[0] == b"ours"

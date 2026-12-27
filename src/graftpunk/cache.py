@@ -54,7 +54,7 @@ from graftpunk.session_identity import (
     validate_session_name,  # public re-export
 )
 from graftpunk.session_legacy import NoSessionStateError, state_from_pickle
-from graftpunk.session_merge import HeldState, loaded_state
+from graftpunk.session_merge import HeldState, LoadedState, loaded_state
 from graftpunk.session_record import (
     LegacyBytes,
     Record,
@@ -360,14 +360,17 @@ def _stamp_session_slot(session: Any, name: str) -> None:
         )
 
 
-def _remember_loaded(session: Any, name: str, login_id: str | None) -> None:
-    """Record on *session* what it holds now, in step with the slot *name*.
+def _remember_loaded(
+    session: Any, name: str, login_id: str | None, held: HeldState | None = None
+) -> None:
+    """Record on *session* that *held* (by default what it holds now) is in step
+    with the slot *name*.
 
     A later write-back stores only what differs from it. Advisory, as the slot
     stamp is: without it a write-back stores every cookie the session holds.
     """
     try:
-        state = HeldState.of(session).loaded_as(name, login_id)
+        state = (held or HeldState.of(session)).loaded_as(name, login_id)
         setattr(session, _LOADED_STATE_ATTR, state)
     except Exception as exc:  # noqa: BLE001 (advisory, as in _stamp_session_slot)
         LOG.debug("session_loaded_state_skipped", name=name, error=str(exc))
@@ -434,6 +437,7 @@ def _store(
     account_rule: int | None,
     key: bytes | None,
     login_id: str | None = None,
+    status: str = "active",
     metadata: SessionMetadata | None = None,
     save: Callable[[str, bytes, SessionMetadata], str] | None = None,
 ) -> str:
@@ -441,7 +445,7 @@ def _store(
     an empty string when the save is held for a login (:func:`login_saves`).
 
     With no *metadata*, new metadata is built from *session* (new times,
-    status ``active``, *login_id*). A given *metadata* is saved as it is, with
+    *status*, *login_id*). A given *metadata* is saved as it is, with
     only its checksum replaced. *save* takes the place of the backend's
     ``save_session``.
     """
@@ -460,7 +464,7 @@ def _store(
             current_url=raw.get("current_url"),
             cookie_count=raw.get("cookie_count", 0),
             cookie_domains=raw.get("cookie_domains", []),
-            status="active",
+            status=status,
             account_identifier=raw.get("account_identifier"),
             account_rule=account_rule,
             login_id=login_id,
@@ -492,6 +496,11 @@ def cache_session(
     pickle with one ``session_not_recordable`` warning; the setting never
     makes a save fail.
 
+    This is a sign-in's save: it replaces whatever the slot holds, and programs
+    that hold the session before it stop saving theirs. To store what changed in a
+    session loaded from the slot, use :func:`update_session_cookies` (or
+    ``ctx.save_session()``), which keeps what other programs stored since.
+
     Args:
         session: Session object to cache (must be picklable).
         session_name: Optional session name. If not provided, tries to get from session.
@@ -522,6 +531,12 @@ def cache_session(
 
     try:
         LOG.info("caching_session", name=session_name, backend=settings.storage_backend)
+        # Read before the payload is: a cookie that changes during the save is
+        # then a change the next write-back stores.
+        try:
+            held = HeldState.of(session)
+        except Exception:  # noqa: BLE001 (advisory: _remember_loaded tries again and logs)
+            held = None
         payload = _encode_fresh(session, name=session_name)
         # A new one each time: this replaces the whole session, so what another
         # program still holds of the one before it must not be written over it.
@@ -539,7 +554,7 @@ def cache_session(
         # after the payload above on purpose: the name describes this copy, not
         # the bytes, and the blob must stay free of it.
         _stamp_session_slot(session, session_name)
-        _remember_loaded(session, session_name, login_id)
+        _remember_loaded(session, session_name, login_id, held)
         _recheck_bare_slot_after_write(session_name)
         if location:
             LOG.info("wrote_session_to_backend", name=session_name, location=location)
@@ -1331,12 +1346,13 @@ def update_session_cookies(
     it was loaded or last written is stored: the cookies and tokens it set, and
     the tokens it dropped. A cookie it no longer holds stays stored. The slot is
     saved only if nobody saved it since this call read it, and is otherwise read
-    and merged again; Supabase storage has no such check, so there two saves at
-    the same moment can still lose one. When the slot was signed in to again after
-    *api_session* was loaded, nothing is stored
+    and merged again; Supabase storage has no such check, so there a save or a
+    sign-in at the same moment can still be lost. When the slot was signed in to
+    again after *api_session* was loaded, nothing is stored
     (``session_save_skipped_newer_login``): its cookies belong to the sign-in that
     was replaced. A session that was not loaded from the slot stores every cookie
-    it holds.
+    it holds, without that check, and so does a copy or an unpickled copy of a
+    loaded one: load the session again instead of passing copies around.
 
     *session_name* is tried LITERALLY first, and a slot cached under it wins
     outright, including a bare ``mysite`` slot. Only when that name has no slot
@@ -1369,20 +1385,32 @@ def update_session_cookies(
             configured key.
     """
     try:
+        # Both once, and this one first: another thread's save of the same object
+        # in between then only makes a stored change look new. The other way round
+        # it would make an old value look new.
+        since = loaded_state(api_session)
         held = HeldState.of(api_session)
+        _while_slot_changes(
+            lambda: _write_back_once(api_session, held, since, session_name, key=key)
+        )
     except Exception as exc:  # noqa: BLE001 (best-effort save)
         _log_write_back_failure("session_save_failed", session_name, session_name, exc)
-        return
-    for attempt in range(_WRITE_BACK_ATTEMPTS):
-        if attempt:
-            # Holders that collided once do not all come back at the same moment.
-            time.sleep(random.uniform(0, min(0.02 * 2**attempt, 1.0)))  # noqa: S311
+
+
+def _while_slot_changes(save: Callable[[], None]) -> None:
+    """Run *save*, a read and a conditional write, until nobody writes in between.
+
+    Raises:
+        SlotChangedError: Somebody did, every time.
+    """
+    for attempt in range(1, _WRITE_BACK_ATTEMPTS + 1):
         try:
-            _write_back_once(api_session, held, session_name, key=key)
-            return
-        except SlotChangedError as exc:
-            changed = exc
-    _log_write_back_failure("session_save_failed", session_name, session_name, changed)
+            return save()
+        except SlotChangedError:
+            if attempt == _WRITE_BACK_ATTEMPTS:
+                raise
+        # Holders that collided once do not all come back at the same moment.
+        time.sleep(random.uniform(0, min(0.02 * 2**attempt, 1.0)))  # noqa: S311
 
 
 def _log_write_back_failure(event: str, target: str, requested: str, exc: Exception) -> None:
@@ -1400,7 +1428,12 @@ def _log_write_back_failure(event: str, target: str, requested: str, exc: Except
 
 
 def _write_back_once(
-    api_session: requests.Session, held: HeldState, session_name: str, *, key: bytes | None
+    api_session: requests.Session,
+    held: HeldState,
+    loaded: LoadedState | None,
+    session_name: str,
+    *,
+    key: bytes | None,
 ) -> None:
     """One attempt of :func:`update_session_cookies`: read the slot, put the changes
     in, and save it if nobody saved it meanwhile. Logs every other failure.
@@ -1420,7 +1453,7 @@ def _write_back_once(
             if target == session_name:
                 raise
             stored, stored_metadata, version = _read_for_update(target, key=key)
-        since = loaded_state(api_session, target)
+        since = loaded if loaded is not None and loaded.slot == target else None
         login_id = stored_metadata.login_id
         if since is not None and login_id is not None and since.login_id != login_id:
             LOG.warning(
@@ -1476,6 +1509,7 @@ def _write_back_once(
                 account_rule=stored_metadata.account_rule,
                 key=key,
                 login_id=login_id,
+                status=stored_metadata.status,
                 save=lambda name, data, meta: backend.save_if_unchanged(name, data, meta, version),
             )
         except (pickle.PickleError, RuntimeError, OSError) as exc:
@@ -1634,7 +1668,9 @@ def copy_session(
     times and status are kept, since it is the same session under another
     name; the metadata records the current account rule. The copy is read back
     and its checksum compared before this returns, so a caller may delete
-    *source* afterwards. *source* equal to *dest* rewrites the slot in place.
+    *source* afterwards. It counts as a sign-in to *dest*: a program that holds
+    what *dest* held before does not save over it. *source* equal to *dest*
+    rewrites the slot in place, keeping what other programs save meanwhile.
     *source* itself is never deleted here.
 
     *key*, when given, is the raw Fernet key both slots are read and written
@@ -1649,11 +1685,26 @@ def copy_session(
         ImportError: *source* is a pickle that needs the browser stack, which
             is not installed (``RealSessionClassUnavailable``).
         MissingEncryptionKeyError: No key was given and there is none to read.
+        SlotChangedError: *source* is *dest*, and others kept saving it.
         Exception: Whatever the backend raises when saving *dest*.
     """
     validate_session_name(dest)
+    _while_slot_changes(
+        lambda: _copy_once(source, dest, account_identifier=account_identifier, key=key)
+    )
+
+
+def _copy_once(
+    source: str, dest: str, *, account_identifier: str | None, key: bytes | None
+) -> None:
+    """One attempt of :func:`copy_session`.
+
+    Raises:
+        SlotChangedError: *source* is *dest*, and it changed after it was read.
+    """
     backend = _get_session_storage_backend()
-    stored, metadata = _read_stored(source, key=key)
+    stored, metadata, version = _read_for_update(source, key=key)
+    in_place = source == dest
     session = _load_for_write_back(stored, name=source)
     _finish_loaded(session, source, metadata)
     setattr(session, GP_ACCOUNT_ATTR, account_identifier)
@@ -1670,8 +1721,15 @@ def copy_session(
         account_rule=ACCOUNT_RULE,
         key=key,
         metadata=replace(
-            metadata, name=dest, account_identifier=account_identifier, account_rule=ACCOUNT_RULE
+            metadata,
+            name=dest,
+            account_identifier=account_identifier,
+            account_rule=ACCOUNT_RULE,
+            login_id=metadata.login_id if in_place else uuid.uuid4().hex,
         ),
+        save=(lambda name, data, meta: backend.save_if_unchanged(name, data, meta, version))
+        if in_place
+        else None,
     )
     _recheck_bare_slot_after_write(dest)
     stored_data, stored_metadata = backend.load_session(dest)

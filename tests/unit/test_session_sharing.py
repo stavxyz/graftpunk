@@ -1,7 +1,10 @@
 """Several programs holding one stored session: a write-back stores only its own
 changes, never undoes another's, and never writes over a newer sign-in."""
 
+import copy
 import json
+import os
+import pickle
 import subprocess
 import sys
 import threading
@@ -16,13 +19,16 @@ from graftpunk import cache
 from graftpunk.cache import (
     cache_session,
     clear_session_cache,
+    copy_session,
     get_session_metadata,
     load_session_for_api,
     login_saves,
+    set_session_account,
     update_session_cookies,
     update_session_status,
 )
 from graftpunk.exceptions import SessionExpiredError, SessionNotFoundError
+from graftpunk.session_merge import loaded_state
 from graftpunk.storage.local import LocalSessionStorage
 from graftpunk.storage.s3 import S3SessionStorage
 from graftpunk.tokens import _CACHE_ATTR, CachedToken
@@ -45,6 +51,13 @@ def put(holder: requests.Session, name: str, value: str) -> None:
 
 def stored(name: str = "shop@one") -> dict[str, str | None]:
     return {c.name: c.value for c in load_session_for_api(name).cookies}
+
+
+def forget_login_id(session_store: object, name: str) -> None:
+    metadata = session_store.sessions / name / "metadata.json"
+    fields = json.loads(metadata.read_text())
+    assert fields.pop("login_id")
+    metadata.write_text(json.dumps(fields))
 
 
 @pytest.fixture
@@ -128,10 +141,7 @@ def test_a_slot_an_older_release_wrote_still_takes_changes(session_store: object
     """An older release's write-back leaves no login_id in the metadata."""
     cache_session(session(sid="old", lang="en"), "shop@one")
     holder = load_session_for_api("shop@one")
-    metadata = session_store.sessions / "shop@one" / "metadata.json"
-    fields = json.loads(metadata.read_text())
-    assert fields.pop("login_id")
-    metadata.write_text(json.dumps(fields))
+    forget_login_id(session_store, "shop@one")
     put(holder, "sid", "rotated")
     update_session_cookies(holder, "shop@one")
     assert stored() == {"sid": "rotated", "lang": "en"}
@@ -160,6 +170,116 @@ def test_token_changes_merge(fmt: str, session_store: object) -> None:
     update_session_cookies(b, "myshop")
     kept = getattr(load_session_for_api("myshop"), _CACHE_ATTR)
     assert {name: t.value for name, t in kept.items()} == {"csrf": "2", "extra": "1"}
+
+
+def test_a_dropped_token_another_replaced_stays(session_store: object) -> None:
+    def token(value: str) -> CachedToken:
+        return CachedToken(name="csrf", value=value, extracted_at=time.time(), ttl=60.0)
+
+    session_store.seed("record")
+    first = load_session_for_api("myshop")
+    setattr(first, _CACHE_ATTR, {"csrf": token("1")})
+    update_session_cookies(first, "myshop")
+    a, b = load_session_for_api("myshop"), load_session_for_api("myshop")
+    setattr(a, _CACHE_ATTR, {"csrf": token("2")})
+    update_session_cookies(a, "myshop")
+    setattr(b, _CACHE_ATTR, {})
+    update_session_cookies(b, "myshop")
+    assert getattr(load_session_for_api("myshop"), _CACHE_ATTR)["csrf"].value == "2"
+
+
+def test_a_thread_saving_the_same_session_meanwhile_is_not_undone(
+    store: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache_session(session(sid="1"), "shop@one")
+    shared = load_session_for_api("shop@one")
+    put(shared, "cart", "1")
+    real = cache._write_back_once
+
+    def other_thread_first(*args: object, **kwargs: object) -> None:
+        monkeypatch.setattr(cache, "_write_back_once", real)
+        put(shared, "sid", "2")
+        update_session_cookies(shared, "shop@one")
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(cache, "_write_back_once", other_thread_first)
+    update_session_cookies(shared, "shop@one")
+    assert stored() == {"sid": "2", "cart": "1"}
+
+
+def test_a_cookie_that_changes_during_a_sign_ins_save_is_stored_next(
+    store: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    signed_in = session(sid="1")
+    real = cache._store
+
+    def and_rotated(*args: object, **kwargs: object) -> str:
+        put(signed_in, "sid", "2")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(cache, "_store", and_rotated)
+    cache_session(signed_in, "shop@one")
+    monkeypatch.setattr(cache, "_store", real)
+    update_session_cookies(signed_in, "shop@one")
+    assert stored() == {"sid": "2"}
+
+
+def test_a_write_back_keeps_the_status(store: str) -> None:
+    cache_session(session(sid="1"), "shop@one")
+    holder = load_session_for_api("shop@one")
+    update_session_status("shop@one", "logged_out")
+    put(holder, "cart", "1")
+    update_session_cookies(holder, "shop@one")
+    assert get_session_metadata("shop@one")["status"] == "logged_out"
+
+
+def test_a_copy_counts_as_a_sign_in_to_its_destination(session_store: object) -> None:
+    cache_session(session(sid="source"), "shop@one")
+    cache_session(session(sid="dest"), "shop@two")
+    holder = load_session_for_api("shop@two")
+    forget_login_id(session_store, "shop@one")
+    copy_session("shop@one", "shop@two", account_identifier=None)
+    put(holder, "sid", "dest-rotated")
+    update_session_cookies(holder, "shop@two")
+    assert stored("shop@two") == {"sid": "source"}
+
+
+def test_a_copy_in_place_keeps_what_is_saved_meanwhile(
+    store: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache_session(session(sid="1"), "shop@one")
+    holder = load_session_for_api("shop@one")
+    put(holder, "cart", "1")
+    real = cache._encode_as
+
+    def saved_meanwhile(value: object) -> bytes:
+        monkeypatch.setattr(cache, "_encode_as", real)
+        update_session_cookies(holder, "shop@one")
+        return real(value)
+
+    monkeypatch.setattr(cache, "_encode_as", saved_meanwhile)
+    copy_session("shop@one", "shop@one", account_identifier="label")
+    assert stored() == {"sid": "1", "cart": "1"}
+    # Holders of the session keep saving to it.
+    put(holder, "cart", "2")
+    update_session_cookies(holder, "shop@one")
+    assert stored() == {"sid": "1", "cart": "2"}
+
+
+class PicklesItsDict(requests.Session):
+    def __getstate__(self) -> dict:
+        return dict(self.__dict__)
+
+
+def test_what_a_session_was_loaded_with_is_never_pickled() -> None:
+    held = PicklesItsDict()
+    put(held, "sid", "replaced-value")
+    cache._remember_loaded(held, "shop@one", "id")
+    put(held, "sid", "new-value")
+    assert loaded_state(held) is copy.copy(loaded_state(held))
+    pickled = pickle.dumps(held)
+    assert b"new-value" in pickled
+    assert b"replaced-value" not in pickled and b"session_merge" not in pickled
 
 
 def test_overlapping_write_backs_all_land(store: str) -> None:
@@ -208,8 +328,6 @@ def test_a_slot_that_keeps_changing_is_reported(
         update_session_status("shop@one", "active")
         return real(value)
 
-    if store == "s3":  # there a status update alone does not stop a write-back
-        pytest.skip("covered by test_a_status_update_during_a_save_keeps_the_pair_together")
     monkeypatch.setattr(cache, "_encode_as", busy)
     put(holder, "cart", "1")
     update_session_cookies(holder, "shop@one")
@@ -228,6 +346,27 @@ def test_a_write_back_inside_a_login_is_held_with_it(store: str) -> None:
         update_session_cookies(checking, "shop@one")
         assert stored() == {"sid": "unproven", "seen": "1"}
     assert stored() == {"sid": "good"}
+
+
+def test_a_write_back_inside_a_login_sees_a_save_in_between(
+    store: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with login_saves():
+        with cache.hold_for_login():
+            cache_session(session(sid="1"), "shop@one")
+        a, b = load_session_for_api("shop@one"), load_session_for_api("shop@one")
+        put(a, "a", "1")
+        put(b, "b", "1")
+        real = cache._encode_as
+
+        def other_first(value: object) -> bytes:
+            monkeypatch.setattr(cache, "_encode_as", real)
+            update_session_cookies(b, "shop@one")
+            return real(value)
+
+        monkeypatch.setattr(cache, "_encode_as", other_first)
+        update_session_cookies(a, "shop@one")
+        assert stored() == {"sid": "1", "a": "1", "b": "1"}
 
 
 # --- the two objects S3 stores a session as
@@ -258,6 +397,36 @@ def test_a_status_update_during_a_save_keeps_the_pair_together(on_s3: S3Double) 
     holder = load_session_for_api("shop@one")
     put(holder, "sid", "rotated")
     on_nth_put(on_s3, "metadata.json", lambda: update_session_status("shop@one", "logged_out"))
+    update_session_cookies(holder, "shop@one")
+    assert stored() == {"sid": "rotated"}
+    assert get_session_metadata("shop@one")["status"] == "logged_out"
+
+
+def test_an_account_set_during_a_save_is_kept(on_s3: S3Double) -> None:
+    cache_session(session(sid="old"), "shop@one")
+    holder = load_session_for_api("shop@one")
+    put(holder, "sid", "rotated")
+    on_nth_put(on_s3, "metadata.json", lambda: set_session_account("shop@one", "label"))
+    update_session_cookies(holder, "shop@one")
+    assert stored() == {"sid": "rotated"}
+    assert get_session_metadata("shop@one")["account_identifier"] == "label"
+
+
+def test_a_save_that_fails_halfway_puts_the_session_back(
+    on_s3: S3Double, monkeypatch: pytest.MonkeyPatch, captured_logs: list
+) -> None:
+    cache_session(session(sid="old"), "shop@one")
+    holder = load_session_for_api("shop@one")
+    put(holder, "sid", "rotated")
+
+    def refused() -> None:
+        raise client_error("AccessDenied", 403, "PutObject")
+
+    on_nth_put(on_s3, "metadata.json", refused)
+    update_session_cookies(holder, "shop@one")
+    assert stored() == {"sid": "old"}
+    assert events(captured_logs, "session_save_failed")
+    # Nothing was stored, so the change is still one.
     update_session_cookies(holder, "shop@one")
     assert stored() == {"sid": "rotated"}
 
@@ -291,7 +460,45 @@ def test_a_write_whose_answer_was_lost_is_not_taken_for_anothers(
     assert len(events(captured_logs, "session_cookies_updated")) == 1
 
 
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [("NotImplemented", 501), ("InvalidArgument", 400), ("MethodNotAllowed", 405)],
+)
 def test_a_store_without_conditional_writes_is_still_written(
+    code: str,
+    status: int,
+    on_s3: S3Double,
+    monkeypatch: pytest.MonkeyPatch,
+    captured_logs: list,
+) -> None:
+    slept: list[float] = []
+    monkeypatch.setattr("graftpunk.storage.s3.time.sleep", slept.append)
+    cache_session(session(sid="old"), "shop@one")
+    holder = load_session_for_api("shop@one")
+    put(holder, "sid", "rotated")
+    real = on_s3.put_object
+
+    refusals: list[object] = []
+
+    def no_conditions(**kwargs: object) -> object:
+        if "IfMatch" in kwargs:
+            refusals.append(kwargs["Key"])
+            raise client_error(code, status, "PutObject")
+        return real(**kwargs)
+
+    monkeypatch.setattr(on_s3, "put_object", no_conditions)
+    update_session_cookies(holder, "shop@one")
+    assert stored() == {"sid": "rotated"}
+    put(holder, "sid", "again")
+    update_session_cookies(holder, "shop@one")
+    update_session_status("shop@one", "logged_out")
+    assert stored() == {"sid": "again"}
+    # Asked once, warned once, and never waited.
+    assert len(refusals) == len(events(captured_logs, "s3_conditional_write_unsupported")) == 1
+    assert slept == []
+
+
+def test_a_refusal_that_is_not_about_the_condition_is_reported(
     on_s3: S3Double, monkeypatch: pytest.MonkeyPatch, captured_logs: list
 ) -> None:
     cache_session(session(sid="old"), "shop@one")
@@ -299,15 +506,16 @@ def test_a_store_without_conditional_writes_is_still_written(
     put(holder, "sid", "rotated")
     real = on_s3.put_object
 
-    def no_conditions(**kwargs: object) -> object:
-        if "IfMatch" in kwargs:
-            raise client_error("NotImplemented", 501, "PutObject")
-        return real(**kwargs)
+    def refused(**_kwargs: object) -> object:
+        raise client_error("InvalidRequest", 400, "PutObject")
 
-    monkeypatch.setattr(on_s3, "put_object", no_conditions)
+    monkeypatch.setattr(on_s3, "put_object", refused)
+    update_session_cookies(holder, "shop@one")
+    assert events(captured_logs, "session_save_failed")
+    assert not events(captured_logs, "s3_conditional_write_unsupported")
+    monkeypatch.setattr(on_s3, "put_object", real)
     update_session_cookies(holder, "shop@one")
     assert stored() == {"sid": "rotated"}
-    assert events(captured_logs, "s3_conditional_write_unsupported")
 
 
 def test_a_load_between_the_two_writes_reads_again(
@@ -363,6 +571,78 @@ def test_a_stuck_holder_delays_a_save_and_does_not_stop_it(
             assert len(events(captured_logs, "session_lock_unavailable")) == 1
 
 
+def test_a_sign_in_during_a_load_stands_without_locks(
+    session_store: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As with a program on 1.48.1, which takes no lock."""
+
+    def refused(_fd: int) -> None:
+        raise OSError("no locks here")
+
+    monkeypatch.setattr("graftpunk.storage.local._try_lock", refused)
+    cache_session(session(sid="old"), "shop@one")
+    holder = load_session_for_api("shop@one")
+    put(holder, "sid", "old-rotated")
+    real = LocalSessionStorage.load_session
+
+    def then_signed_in(self: LocalSessionStorage, name: str) -> object:
+        found = real(self, name)
+        monkeypatch.setattr(LocalSessionStorage, "load_session", real)
+        cache_session(session(sid="new"), "shop@one")
+        return found
+
+    monkeypatch.setattr(LocalSessionStorage, "load_session", then_signed_in)
+    update_session_cookies(holder, "shop@one")
+    assert stored() == {"sid": "new"}
+
+
+def test_a_save_waits_for_the_lock_and_a_load_does_not(session_store: object) -> None:
+    cache_session(session(sid="old"), "shop@one")
+    other = LocalSessionStorage(session_store.sessions)
+    saving = threading.Thread(target=cache_session, args=(session(sid="new"), "shop@one"))
+    with other._slot_lock("shop@one"):
+        saving.start()
+        saving.join(timeout=0.3)
+        assert saving.is_alive()
+        assert stored() == {"sid": "old"}
+    saving.join(timeout=10)
+    assert stored() == {"sid": "new"}
+
+
+def test_a_load_writes_nothing_beside_the_slot(session_store: object) -> None:
+    session_store.seed("record")
+    for lock in (session_store.sessions / ".locks").iterdir():
+        lock.unlink()
+    load_session_for_api("myshop")
+    with pytest.raises(SessionNotFoundError):
+        load_session_for_api("missing")
+    assert list((session_store.sessions / ".locks").iterdir()) == []
+
+
+def test_a_forked_process_does_not_keep_the_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A duplicate descriptor shares the lock as a forked child's copy does."""
+    from graftpunk.storage import local
+
+    monkeypatch.setattr(local, "_LOCK_WAIT_SECONDS", 0.05)
+    inherited: list[int] = []
+    real = local._try_lock
+
+    def and_forked(fd: int) -> None:
+        real(fd)
+        inherited.append(os.dup(fd))
+
+    monkeypatch.setattr(local, "_try_lock", and_forked)
+    storage = LocalSessionStorage(tmp_path)
+    with storage._slot_lock("shop"):
+        pass
+    with storage._slot_lock("shop"):
+        assert len(inherited) == 2  # taken again
+    for fd in inherited:
+        os.close(fd)
+
+
 def test_the_lock_leaves_no_account_name_behind(session_store: object) -> None:
     cache_session(session(sid="1"), "shop@one")
     clear_session_cache("shop@one")
@@ -375,7 +655,7 @@ def test_the_lock_leaves_no_account_name_behind(session_store: object) -> None:
 
 
 def test_separate_processes_lose_nothing() -> None:
-    ran = subprocess.run(
+    ran = subprocess.run(  # noqa: S603
         [sys.executable, str(SCRIPT), "--writers", "3"],
         capture_output=True,
         text=True,

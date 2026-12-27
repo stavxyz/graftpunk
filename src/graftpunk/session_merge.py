@@ -22,8 +22,10 @@ _CookieKey = tuple[str, str, str]
 class LoadedState:
     """What a copy of a stored session held when it was last in step with the store.
 
-    Lives in memory only. ``repr`` is the default one, so no log line shows a
-    cookie's value.
+    Lives in memory only: a session class whose pickle holds its whole
+    ``__dict__`` stores None in its place, so a replaced cookie is not stored and
+    an older release needs no class it lacks. ``repr`` is the default one, so no
+    log line shows a cookie's value.
 
     Attributes:
         slot: The slot the copy was loaded from or saved to.
@@ -36,6 +38,15 @@ class LoadedState:
     login_id: str | None
     cookies: Mapping[_CookieKey, str]
     tokens: Mapping[str, Any]
+
+    def __reduce__(self) -> tuple[type, tuple[()]]:
+        return type(None), ()
+
+    def __copy__(self) -> LoadedState:
+        return self
+
+    def __deepcopy__(self, _memo: dict[int, Any]) -> LoadedState:
+        return self
 
 
 def _cookie_key(cookie: Cookie) -> _CookieKey:
@@ -100,8 +111,8 @@ class HeldState:
         return merged
 
 
-def loaded_state(session: Any, slot: str) -> LoadedState | None:
-    """What *session* held when it was last in step with *slot*, or None when it
-    was never loaded from or saved to it."""
+def loaded_state(session: Any) -> LoadedState | None:
+    """What *session* held when it was last in step with a slot, or None when it
+    was never loaded from or saved to one."""
     state = getattr(session, _LOADED_STATE_ATTR, None)
-    return state if isinstance(state, LoadedState) and state.slot == slot else None
+    return state if isinstance(state, LoadedState) else None

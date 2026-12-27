@@ -28,7 +28,7 @@ import time
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 from graftpunk._distribution import install_command
 from graftpunk.exceptions import SessionExpiredError, SessionNotFoundError, StorageError
@@ -48,9 +48,22 @@ LOG = get_logger(__name__)
 
 _PREFIX = "sessions/"
 
-# How often a conditional write of the metadata is tried again when only the
-# metadata changed.
+# How often a metadata update is tried again when the metadata changed meanwhile.
 _METADATA_ATTEMPTS = 5
+
+# How a store that has no conditional writes may refuse one.
+_REFUSED_CONDITION = frozenset(
+    {"NotImplemented", "501", "MethodNotAllowed", "405", "InvalidArgument", "InvalidRequest"}
+)
+
+
+class _SlotVersion(NamedTuple):
+    """The ETags of a slot's two objects, and the session they were read with, to
+    put back when a save fails between the two."""
+
+    session_etag: str | None
+    metadata_etag: str | None
+    encrypted_data: bytes
 
 
 def _error_code(exc: BaseException | None) -> str:
@@ -104,6 +117,8 @@ class S3SessionStorage:
         self.endpoint_url = endpoint_url
         self.max_retries = max_retries
         self.base_delay = base_delay
+        # Cleared by the first conditional write the store or boto3 refuses.
+        self._conditional_writes = True
 
         if client is not None:
             self._client = client
@@ -216,7 +231,9 @@ class S3SessionStorage:
                 error_code = e.response.get("Error", {}).get("Code", "")
                 status_code = e.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
 
-                # Non-retryable errors (4xx except throttling)
+                # Non-retryable errors (4xx except throttling, and "not implemented")
+                if status_code == 501 or error_code == "NotImplemented":
+                    raise StorageError(f"{operation} failed: {e}") from e
                 if status_code < 500 and error_code not in ("Throttling", "SlowDown"):
                     raise StorageError(f"{operation} failed: {e}") from e
 
@@ -322,7 +339,7 @@ class S3SessionStorage:
         from botocore.exceptions import ParamValidationError
 
         put = {"Bucket": self.bucket, "Key": key, "Body": body, "ContentType": content_type}
-        if etag is None:
+        if etag is None or not self._conditional_writes:
             return self._with_retry("save_session", self._client.put_object, **put).get("ETag")
         try:
             response = self._with_retry(
@@ -330,13 +347,18 @@ class S3SessionStorage:
             )
         except (StorageError, ParamValidationError) as exc:
             code = _error_code(exc.__cause__)
-            if isinstance(exc, ParamValidationError) or code in ("NotImplemented", "501"):
+            if isinstance(exc, ParamValidationError) or code in _REFUSED_CONDITION:
+                try:
+                    new_etag = self._put_if_match(name, key, body, content_type, None)
+                except StorageError:
+                    raise exc from exc.__cause__  # the condition was not what it refused
+                self._conditional_writes = False
                 LOG.warning(
                     "s3_conditional_write_unsupported",
                     hint="two programs saving one session at once can lose a change; "
                     "boto3 1.35.69 or later and a store with If-Match prevent it",
                 )
-                return self._put_if_match(name, key, body, content_type, None)
+                return new_etag
             if code in ("PreconditionFailed", "412"):
                 # A write that landed and whose answer was lost is sent again, and
                 # then fails on its own new ETag.
@@ -377,20 +399,22 @@ class S3SessionStorage:
         name: str,
         encrypted_data: bytes,
         metadata: SessionMetadata,
-        version: tuple[str | None, str | None],
+        version: _SlotVersion,
     ) -> str:
         """:meth:`save_session`, only while the slot's objects have the ETags read.
 
         The session goes first and the metadata second, each on its own condition.
         Of two overlapping saves one loses the first condition and writes nothing.
         A login's unconditional save that starts in between makes the second
-        condition fail, and the login's session stands.
+        condition fail, and the login's session stands. So does a metadata update
+        in between; then the session read before is put back, for the caller to
+        read the slot again. Only a process that ends between the two writes, or a
+        store that stops answering there, leaves a pair that does not match.
 
         Raises:
-            SlotChangedError: The slot was saved or cleared meanwhile.
+            SlotChangedError: The slot was saved, updated or cleared meanwhile.
             StorageError: If save fails after retries
         """
-        session_etag, metadata_etag = version
         session_key, metadata_key = self._session_key(name), self._metadata_key(name)
         stamped = replace(
             metadata,
@@ -399,27 +423,33 @@ class S3SessionStorage:
         )
         metadata_json = json.dumps(metadata_to_dict(stamped), indent=2).encode("utf-8")
 
-        ours = self._put_if_match(
-            name, session_key, encrypted_data, "application/octet-stream", session_etag
-        )
-        for _attempt in range(_METADATA_ATTEMPTS):
-            try:
-                self._put_if_match(
-                    name, metadata_key, metadata_json, "application/json", metadata_etag
-                )
-                break
-            except SlotChangedError:
-                # Only a status update writes the metadata alone; then the session is
-                # still ours and its metadata must follow. Read in this order: a
-                # session that is ours after the metadata's ETag was read means any
-                # later save also writes its metadata after that ETag.
-                _, metadata_etag = self._read_object(name, metadata_key)
-                if self._read_object(name, session_key)[1] != ours:
-                    raise
-        else:
-            raise SlotChangedError(name)
-
         location = f"s3://{self.bucket}/{session_key}"
+
+        content_type = "application/octet-stream"
+        ours = self._put_if_match(
+            name, session_key, encrypted_data, content_type, version.session_etag
+        )
+        try:
+            self._put_if_match(
+                name, metadata_key, metadata_json, "application/json", version.metadata_etag
+            )
+        except (SlotChangedError, StorageError):
+            if not self._conditional_writes or ours is None:
+                raise
+            try:
+                landed = self._read_object(name, metadata_key)[0] == metadata_json
+                if not landed:
+                    self._put_if_match(
+                        name, session_key, version.encrypted_data, content_type, ours
+                    )
+            except SlotChangedError:
+                landed = False  # cleared, or saved by another: theirs stands
+            except StorageError as exc:
+                landed = False
+                LOG.warning("session_not_put_back", name=name, error=str(exc))
+            if not landed:
+                raise
+
         LOG.info("session_saved", name=name, location=location)
         return location
 
@@ -443,9 +473,7 @@ class S3SessionStorage:
         encrypted_data, metadata, _version = self.load_for_update(name)
         return encrypted_data, metadata
 
-    def load_for_update(
-        self, name: str
-    ) -> tuple[bytes, SessionMetadata, tuple[str | None, str | None]]:
+    def load_for_update(self, name: str) -> tuple[bytes, SessionMetadata, _SlotVersion]:
         """:meth:`load_session`, with the ETags of the session and its metadata."""
         from botocore.exceptions import ClientError
 
@@ -488,7 +516,9 @@ class S3SessionStorage:
             raise StorageError(f"Failed to load session '{name}': {e}") from e
 
         LOG.info("session_loaded", name=name, size=len(encrypted_data))
-        version = (session_response.get("ETag"), metadata_response.get("ETag"))
+        version = _SlotVersion(
+            session_response.get("ETag"), metadata_response.get("ETag"), encrypted_data
+        )
         return encrypted_data, metadata, version
 
     def _slot_keys(self) -> dict[str, list[str]]:
