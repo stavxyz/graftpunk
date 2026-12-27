@@ -61,7 +61,10 @@ host and any port as `<base-url>`, with no path and no trailing slash.
    user sees which commands call another host. Say which of the user's wants
    each row serves, and name any want with no row.
 5. Ask one question, "keep, rename, or drop any of these?", and apply the
-   answer. A want with no endpoint goes back to the capture step for that flow.
+   answer. For a want with no endpoint, read the digest's `hosts` first: a page
+   can save straight to a hosted database or another service on a host outside
+   the site's domain, where it is only counted. If one could be it, run the digest
+   again with `--all-hosts`. If none is, go back to the capture step for that flow.
 
 The table reports `content_type` and `shape`, never the request call, which the
 generator picks. After a probe, add a column of what a dead session gets,

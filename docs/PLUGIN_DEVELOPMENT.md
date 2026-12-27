@@ -960,7 +960,10 @@ host's domain (compared by name, so `api.myshop.example:8443` is inside
 `myshop.example`'s domain whatever its port), `other_scheme` counts non-HTTP entries such as the browser's own
 new-tab page, and `error` counts entries the parser could not read. A large
 `third_party` number on a site you know is single-host means the primary host
-was decided wrong; rerun with `--all-hosts` and look again.
+was decided wrong; rerun with `--all-hosts` and look again. Do the same when
+something you did in the browser has no endpoint: a page can save straight to a
+hosted database on another host, and such a call is only counted, under **Other
+hosts**.
 
 **Login** is the credential post and the entries around it, in order, with field
 names but never field values, plus the CSS selectors of any login form found in
