@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from rich.console import Console
 
+from graftpunk.logging import log_secrets
 from graftpunk.observe.run import REDACTED, make_run_id, redact_har_entries, save_observe_run
 from graftpunk.observe.storage import _SAFE_NAME_RE, ObserveStorage
 
@@ -122,6 +125,32 @@ class TestSaveObserveRun:
         printed = " ".join(str(c.args[0]) for c in console.print.call_args_list)
         assert "HAR failed" in printed
         assert "Observe run:" in printed
+
+    @pytest.mark.parametrize(
+        ("error", "shown"),
+        [
+            ("could not write red", f"HAR failed: could not write {REDACTED}"),
+            ("no [/tmp/x] and no [bold]", "HAR failed: no [/tmp/x] and no [bold]"),
+        ],
+        ids=["a secret that is also a style", "text that looks like markup"],
+    )
+    @pytest.mark.asyncio
+    async def test_a_failed_write_is_shown_as_text(
+        self, error: str, shown: str, tmp_path: Path
+    ) -> None:
+        storage = ObserveStorage(tmp_path, "sess", "run2b")
+        out = io.StringIO()
+
+        with (
+            log_secrets(["red"]),
+            patch.object(storage, "write_har", side_effect=OSError(error)),
+            patch("graftpunk.observe.run.LOG"),
+        ):
+            await save_observe_run(
+                storage, _backend(), "go", console=Console(file=out, width=200, color_system=None)
+            )
+
+        assert shown in out.getvalue().splitlines()
 
     @pytest.mark.asyncio
     async def test_stop_capture_failure_still_writes_har(self, tmp_path: Path) -> None:

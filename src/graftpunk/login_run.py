@@ -127,7 +127,8 @@ class LoginOutcome:
             not be read after the login, and for a login that did not succeed.
         migration: The prepared login's migration, finished if the login finished it.
         advisories: Messages to show after the report that the login succeeded.
-        error_text: The text of the exception, when the login raised.
+        error_text: The text of the exception, when the login raised, or the name of
+            its type when it has none.
         error_type: The name of its type.
         error_reason: What a caller can branch on, when the login raised.
         missing_module: The absent browser module, when that is the reason.
@@ -384,7 +385,7 @@ def _sign_in(
         module = _distribution.missing_browser_module(exc)
         # Read once, and by a function that cannot raise: an error raised here
         # would leave with this one, and its secret, as its context.
-        error_text = safe_text(exc)
+        error_text = safe_text(exc) or type(exc).__name__
         if module is None:
             with log_secrets(_secrets_put_in(prepared.credentials)):
                 LOG.exception(

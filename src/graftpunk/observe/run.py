@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from requests.utils import requote_uri
+from rich.markup import escape
 
 from graftpunk._safe_text import visible_text
 from graftpunk.har.documents import names_a_password as names_a_password
@@ -1166,7 +1167,8 @@ async def save_observe_run(
             LOG.error(
                 "observe_run_write_failed", step=name, error=str(exc), exc_type=type(exc).__name__
             )
-            say(without_log_secrets(f"[red]{name} failed:[/red] {exc}"))
+            # The error alone: a secret such as "red" would break the markup around it.
+            say(f"[red]{name} failed:[/red] {escape(without_log_secrets(str(exc)))}")
             return None
 
     # The reads the recorder takes after a credential post: none may land after

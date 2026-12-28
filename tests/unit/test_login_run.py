@@ -422,13 +422,17 @@ def test_an_empty_or_very_short_secret_leaves_the_text_alone(value: str) -> None
     assert outcome.error_text == "the page timed out as it loaded"
 
 
-def test_an_error_without_text_stays_without_text() -> None:
+@pytest.mark.parametrize("exc", [TimeoutError, asyncio.CancelledError])
+def test_an_error_without_text_is_named_by_its_type(exc: type[BaseException]) -> None:
     def login(credentials: dict[str, str]) -> bool:
-        raise TimeoutError
+        raise exc
 
-    outcome = sign_in_with(login)
+    with capture_logs() as logs:
+        outcome = sign_in_with(login)
 
-    assert (outcome.error_text, outcome.error_type) == ("", "TimeoutError")
+    assert (outcome.error_text, outcome.error_type) == (exc.__name__, exc.__name__)
+    [failure] = [e for e in logs if e["event"] == "plugin_login_failed"]
+    assert failure["error"] == exc.__name__
 
 
 def test_a_missing_browser_package_keeps_its_message() -> None:
