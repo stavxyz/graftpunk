@@ -355,7 +355,8 @@ sign-up, a password change); a password under a name without `password`,
 password under three characters, a boolean one, or a flag word; a password
 that is part of a field name (`pass`), which it replaces only in its request's
 own body; a username that is not an email address (`admin`); the email
-address of an earlier step with no step word (`POST /identify`); a credential post whose body it could not read; and response
+address of an earlier step with no step word (`POST /identify`); a credential post whose body it could not read; a value
+that `console.jsonl` holds as a number or as an object's key; and response
 bodies in `bodies/` and the screenshots. It prints a line
 when a credential post's body could not be read (not valid JSON, a body file
 it cannot read, or a body not captured). When a recorded page had a password
@@ -365,8 +366,8 @@ the run can still hold a password it did not recognise; the note never says the
 run is clean. The note names some of what can remain (a password sent by a
 request that is no credential post, one under a name with no hint that is no
 password input's name, a boolean or under-three-character one, a username that
-is not an email address, and copies in response bodies and
-the screenshots); docs/HOW_IT_WORKS.md lists the rest. A password that is also
+is not an email address, copies in response bodies and the screenshots, and one that
+`console.jsonl` holds as a number or as an object's key); docs/HOW_IT_WORKS.md lists the rest. A password that is also
 an ordinary word is scrubbed everywhere it appears, URLs included, an email
 address everywhere but the HAR's URL fields, and a numeric password inside
 every number that holds its digits, which leaves such a JSON body invalid. A
@@ -3067,8 +3068,8 @@ gp config accounts edit   # open it in $VISUAL, else $EDITOR, else vi
 ```
 
 `list` prints `[set]` or `[command]` for a field and never its value, and runs no
-command. It also marks what a login could not use, such as a block that no
-installed plugin has the name of.
+command. It also marks what a login could not use, such as a block
+whose name belongs to no installed plugin.
 
 The file is `~/.config/graftpunk/accounts.toml` (in `GRAFTPUNK_CONFIG_DIR` when that
 is set). `GRAFTPUNK_ACCOUNTS_FILE` names another path. A file that others can read
@@ -3155,7 +3156,9 @@ def orders(account: str):
         return client.orders().data
 ```
 
-It takes the details from the accounts file only, prints nothing, and asks for nothing.
+It takes the details from the accounts file only, prints nothing itself, and asks for
+nothing. Its warnings, and the traceback of a login that raised, go to graftpunk's log,
+which is stderr unless the program has configured structlog.
 `headless` overrides `LoginConfig.headless`. Leave it out to keep the plugin's choice. A
 hand-written `login()` that does not take the argument logs `login_headless_ignored`.
 
@@ -3166,7 +3169,7 @@ A login that does not end with a saved session raises one of four errors. All ar
 |---|---|---|
 | `AccountError` | The account is missing or incomplete, or the file cannot be read. No sign-in was attempted. `field` names the field, when it is one field's problem | Correct the file. Trying again does not help, unless a command failed for a passing reason |
 | `LoginRefusedError` | The login ran and reported failure. `reason` and `url` say why and on which page, when that is known | Read `reason`. Do not repeat it in a loop: a wrong password can lock the account |
-| `LoginInterruptedError` | The login raised or called `sys.exit`, or its session could not be stored. `reason` is `"timeout"`, `"missing_browser"`, or `"other"`, and `original_type` names the original error | Try again later after a timeout. Install the browser packages for `"missing_browser"`. Otherwise read graftpunk's log, which has the traceback |
+| `LoginInterruptedError` | The login raised or called `sys.exit`, or its session could not be stored. `reason` is `"timeout"`, `"missing_browser"`, or `"other"`, and `original_type` names the original error | Try again later after a timeout. Install the browser packages for `"missing_browser"`. Otherwise read graftpunk's log (stderr, unless the program has configured structlog), which has the traceback |
 | `LoginNotSavedError` | The login reported success, but nothing was saved under the account's session, or graftpunk could not confirm that it was | See below |
 
 ```python
@@ -3213,8 +3216,9 @@ async def sign_in(account: str) -> str:
 
 A plugin's `login()` may itself sign in to another site this way, directly or, from an
 `async def login()`, through `asyncio.to_thread`. It must not wait for a call made in a
-`threading.Thread` or with `loop.run_in_executor`. graftpunk cannot tell such a call
-from an unrelated one, so the two would wait for each other for ever. A call that is
+`threading.Thread` or with `loop.run_in_executor`, nor for one made in a thread or a task
+that an earlier login left running. graftpunk cannot tell such a call from an unrelated
+one, so the two would wait for each other for ever. A call that is
 still running when the login that started it ends can overlap an unrelated login.
 
 #### What a hand-written `login()` changes
@@ -3245,11 +3249,19 @@ traceback. Two limits hold everywhere:
 What a plugin's own code prints, or logs with the standard library, is not scrubbed
 either. Neither is what a thread writes after the login has ended.
 
-A `gp --observe=full` run of a command is scrubbed of every text value the file holds for
-the site, in all of its accounts. So keep only sign-in details there: a URL or a word
-such as `yes` under a key that is no identifier's is replaced wherever it occurs, which
-spoils the recording. A `$(...)` value is not scrubbed from such a run, since no command
-is run to learn it. Recordings of `gp http` are not scrubbed of any account's values:
+A `gp --observe=full` run of a command is scrubbed of the text values the file holds for
+the site, in all of its accounts. A run you mean to share can still show who the account
+is, and more:
+
+- An identifier, such as a username or an email address, stays in the URLs. Elsewhere it
+  is replaced only where it stands as a whole value.
+- Response bodies written to `bodies/` are not scrubbed.
+- Only text is scrubbed. A number, or a key of an object, that the plugin logs with
+  `ctx.observe.log()` stays as it is.
+- A `$(...)` value is not scrubbed, since no command is run to learn it.
+
+Keep only sign-in details in the file: a URL or a word such as `yes` under a key that is
+no identifier's is replaced wherever it occurs, which spoils the recording. Recordings of `gp http` are not scrubbed of any account's values:
 use `--no-observe` when a request sends one.
 
 ### Resolve a secret by what it is, not by what it is labelled
