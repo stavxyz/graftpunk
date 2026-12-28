@@ -24,7 +24,7 @@ err_console = Console(stderr=True, emoji=False)
 
 config_app = typer.Typer(
     name="config",
-    help="Show configuration; manage the workstation env file.",
+    help="Show configuration; manage the workstation env file and the accounts file.",
     invoke_without_command=True,
     no_args_is_help=False,
 )

@@ -351,7 +351,7 @@ Commands:
   session     Manage encrypted browser sessions.
   keepalive   Manage the session keepalive daemon.
   http        Make ad-hoc HTTP requests with cached session cookies.
-  config      Show configuration; manage the workstation env file.
+  config      Show configuration; manage the workstation env file and the accounts file.
   plugin      Scaffold, extend, inspect, upgrade, and check a graftpunk plugin project.
 ```
 
@@ -375,7 +375,8 @@ list` shows which account each one belongs to. Commands pick one with
 refuse — listing the candidates — when several are cached and none is picked.
 The label is derived from the login's account identifier field; the exact
 names are in [How it works](docs/HOW_IT_WORKS.md#multi-account-sessions).
-`gp <site> login --as work` names it yourself.
+`gp <site> login --as work` names it yourself, and signs in with the details of the
+account `work` when the site has [named accounts](#several-accounts-of-one-site).
 
 ### Ad-hoc HTTP Requests
 
@@ -492,7 +493,8 @@ gp plugin add-command mybank --from-run mybank --command "statements=GET /api/st
 | Variable | Default | Description |
 |:---------|:--------|:------------|
 | `GRAFTPUNK_STORAGE_BACKEND` | `local` | Storage: `local`, `supabase`, or `s3` |
-| `GRAFTPUNK_CONFIG_DIR` | `~/.config/graftpunk` | Config, sessions, plugins, workstation env file and encryption key location. Read from the real environment only (not from a `.env`); empty counts as unset |
+| `GRAFTPUNK_CONFIG_DIR` | `~/.config/graftpunk` | Config, sessions, plugins, workstation env file, accounts file and encryption key location. Read from the real environment only (not from a `.env`); empty counts as unset |
+| `GRAFTPUNK_ACCOUNTS_FILE` | _(`accounts.toml` in the config directory)_ | Path of the [accounts file](#several-accounts-of-one-site). Read from the environment |
 | `GRAFTPUNK_SESSION_TTL_HOURS` | `720` | Session lifetime (30 days) |
 | `GRAFTPUNK_SESSION_FORMAT` | `pickle` | Format of a newly saved session: `pickle` or `record` (JSON: reading it constructs no class the stored bytes name, and graftpunk-lite writes a browser session's record back, which it cannot do for its pickle). A session that cannot be a record is saved as a pickle with a warning |
 | `GRAFTPUNK_LOG_LEVEL` | `WARNING` | Logging verbosity |
@@ -524,6 +526,41 @@ variable set to the empty string counts as unset, so an accidental
 `export FOO=` doesn't shadow a workstation-file value. Single-quote command
 values so your shell doesn't evaluate them at `set` time. See
 `docs/rfcs/2026-07-28-workstation-env.md` for the full design.
+
+### Several accounts of one site
+
+Give each account a name in `~/.config/graftpunk/accounts.toml`
+(`gp config accounts edit` creates and opens it):
+
+```toml
+[mysite.store1]
+username = "alice@example.com"
+password = "$(your-secret-tool read mysite/store1)"
+
+[mysite.store2]
+username = "bob@example.com"
+password = "$(your-secret-tool read mysite/store2)"
+```
+
+Then sign in by name, from the command line:
+
+```bash
+gp mysite login --as store2
+gp config accounts list      # sites, accounts, and fields, never a value
+```
+
+Or from a program, which is never prompted:
+
+```python
+from graftpunk import GraftpunkClient, login_account
+
+name = login_account("mysite", "store2", headless=True)
+with GraftpunkClient("mysite", session=name) as client:
+    orders = client.orders()
+```
+
+The rules of the file, its use in a container, and the errors `login_account` raises
+are in [the plugin guide](docs/PLUGIN_DEVELOPMENT.md#several-accounts-of-one-site).
 
 ## Browser Backends
 

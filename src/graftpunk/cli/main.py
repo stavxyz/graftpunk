@@ -98,7 +98,7 @@ app = typer.Typer(
       gp session list          Show all cached sessions
       gp session show <name>   View session details
       gp session clear <name>  Remove a session
-      gp config                Show config / manage the workstation env file
+      gp config                Show config / manage the env and accounts files
 
     \b
     Documentation: https://github.com/stavxyz/graftpunk

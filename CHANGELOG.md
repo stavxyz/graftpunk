@@ -5,10 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.49.0] - 2026-12-28
+
+This is a minor release: a site can have several named accounts, each with its own sign-in details. `gp <site> login --as <name>` and `graftpunk.login_account(site, name)` sign in to one. A failed login no longer shows its secrets.
+
+### Upgrading
+
+1. **A failed login's message and log lines hide its secrets.** The text and the traceback of what a `login()` raised, the text it gives `sys.exit()`, and an unexpected return value show `***REDACTED***` in place of a password, a PIN, or any other login field that is not an identifier. A script that searched them for such a value no longer finds it. Values shorter than three characters are still shown.
+2. **`Logged in to <site>` is printed after the checks that follow a login have run.** Log lines of those checks now come before it, and an interrupt right after the session was saved prints nothing more. What is printed keeps its order.
+3. **`gp <site> login` warns when it cannot confirm the save.** If the session store cannot be read after a login, it prints `Could not confirm that this login saved ...`. With a local store it used to say that nothing was written. The exit status is still 0.
+4. **A recorded run hides more.** Events that a plugin logs with `ctx.observe.log()`, and the browser's `console.jsonl`, are scrubbed as the HAR is.
+5. **Without `gp`, a token that a login could not read is only logged** (`login_tokens_missing`). A program that calls a generated `login()` itself used to get a line on the console too.
+6. **Code that imported from `graftpunk.cli.login_commands`** finds `login_method`, `has_login_method`, `resolve_login_fields`, `known_credentials`, `credential_envvar`, `legacy_secret_field_of`, and `SECRET_KEYWORDS` in `graftpunk.plugins.login_fields`, and `resolve_login_callable` in `graftpunk.login_run`.
+7. **Nothing else changes until you write an accounts file.** Variables, `gp config` entries, and `--as` work as before. Once the file has accounts for a site, `--as` on that site takes only names that are in it.
+8. **A CLI install does not upgrade itself.** Run `uv tool upgrade graftpunk`, `pipx upgrade graftpunk`, or `pip install -U graftpunk`. On graftpunk-lite, use the same commands with `graftpunk-lite`. The `/graftpunk:graft` skill is 0.1.47, for the guide's new section.
+
+### Added
+
+- **Named accounts in `~/.config/graftpunk/accounts.toml`** (#419). A block such as `[mysite.store2]` holds the login fields of one account, as text or as a `$(...)` command that runs when a login needs it. `gp mysite login --as store2` uses that block alone. It takes nothing from the variables, asks for nothing, and stops with exit status 2 before a browser starts when the account is missing or incomplete. `GRAFTPUNK_ACCOUNTS_FILE` names another file.
+- **`graftpunk.login_account(site, account, headless=None)`** does the same from a program and returns the name of the saved session. It raises `AccountError`, `LoginRefusedError`, `LoginInterruptedError`, or `LoginNotSavedError`, all of them `LoginError`s that are safe to log.
+- **`gp config accounts list`, `path`, and `edit`.** The list never shows a value.
+- **A `gp --observe=full` run of a command is scrubbed of the text values of the site's accounts.**
+- `scripts/accounts_login_check.py` checks named accounts in Chrome, against a page of its own.
 
 ### Fixed
 
+- **Redaction finds a secret in more spellings**: HTML-escaped, percent-encoded in lower case, percent-encoded with `/` left as it is, and one that is not valid UTF-8, which used to raise.
+- **A session or account name can no longer end in a newline.**
 - **On macOS, Chrome no longer raises a "Keychain Not Found" dialog under a HOME that has no default keychain** (a scratch HOME in a test, a service account). A nodriver or stealth Selenium launch there now passes `--use-mock-keychain`, as ChromeDriver already did for plain Selenium (`use_stealth=False`). With a default keychain, or when macOS gives no answer, graftpunk does not add the switch. Under the switch, a profile you keep has its cookies encrypted with a fixed key, so they are not protected on disk, and it has to sign in again once the HOME has a default keychain.
 - **`ps` output that does not decode no longer skips the cleanup before a launch.** It also made one kind of launch fail: plain Selenium with chromedriver in a session of its own (in `gp`, or after `install_termination_cleanup()`). The sweep of old temp profiles now also keeps a directory when its name alone matches a listed browser's profile, because `ps` can garble the rest of a path that is not ASCII.
 
