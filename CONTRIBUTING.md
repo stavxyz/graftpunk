@@ -223,6 +223,17 @@ uv run python scripts/session_sharing_check.py
 uv run python scripts/session_sharing_check.py --configured
 ```
 
+### Do named accounts sign in to the right account?
+
+`scripts/accounts_login_check.py` serves a sign-in page with two made-up accounts on 127.0.0.1, and signs in to one with `gp mysite login --as store1` and to the other with `login_account("mysite", "store2")`, in Chrome, under a temporary HOME and config directory. It checks that each saved session is its own account's, that a refused password raises `LoginRefusedError` and leaves the saved session as it was, that an account without a password exits 2 before a browser starts, that no password is in any output, and that every Chrome it started has ended. Run it after a change to how a login finds its credentials, runs, or saves its session. It contacts no site and takes under a minute.
+
+```bash
+uv run python scripts/accounts_login_check.py
+uv run python scripts/accounts_login_check.py --headful   # show the browser windows
+```
+
+It exits 0 when every check is kept, and 1 when one is not.
+
 ### Does a session captured through ChromeDriver send the cookies Chrome sends?
 
 `scripts/chromedriver_cookies.py` starts one headless Chrome through ChromeDriver against two local servers, prints how `driver.get_cookies()` reports a host-only cookie, a `Domain` cookie, and one set by `[::1]`, and compares the cookies a session built from those reports sends to five local hosts with the ones Chrome sent.
