@@ -572,7 +572,13 @@ class SupabaseSessionStorage:
         Raises:
             StorageError: The metadata could not be read, or is broken
         """
-        stored = self._fetch_metadata(name)
+        from httpx import HTTPError
+
+        try:
+            stored = self._fetch_metadata(name)
+        except HTTPError as e:
+            LOG.error("get_session_metadata_failed", name=name, error=str(e))
+            raise StorageError(f"Failed to get metadata for '{name}': {e}") from e
         return None if stored is None else stored_metadata(name, stored)
 
     def _fetch_metadata(self, name: str) -> bytes | None:

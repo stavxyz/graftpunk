@@ -821,21 +821,32 @@ def run_script(scenario: str) -> str:
 
 
 @pytest.mark.parametrize(
-    ("scenario", "inner"),
+    ("scenario", "saved"),
     [
-        ("sync", "mysite@store1"),
-        ("to_thread", "mysite@store1"),
-        ("two_at_once", "mysite@store1 mysite@store2"),
+        ("sync", "acme@store1 mysite@store1"),
+        ("to_thread", "acme@store1 mysite@store1"),
+        ("two_at_once", "acme@store1 mysite@store1 mysite@store2"),
     ],
 )
-def test_a_login_can_sign_in_to_another_site(scenario: str, inner: str) -> None:
-    """The last number is how many of the nested logins ran at one time."""
-    assert run_script(scenario) == f"acme@store1 acme@store1 {inner} 1"
+def test_a_login_can_sign_in_to_another_site(scenario: str, saved: str) -> None:
+    assert run_script(scenario) == f"{saved} together:"
+
+
+@pytest.mark.parametrize(
+    ("scenario", "saved"),
+    [
+        ("outlived", "acme@store1 mysite@store1 mysite@store2"),
+        ("outlived_inside", "acme@store1 mysite@store1 mysite@store2 othersite@store1"),
+        ("outlived_waiting", "acme@store1 mysite@store1 mysite@store2 mysite@store3"),
+    ],
+)
+def test_a_call_that_outlives_its_login_waits_for_others(scenario: str, saved: str) -> None:
+    assert run_script(scenario) == f"{saved} together:"
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
 def test_a_forked_child_does_not_wait_for_a_login_of_its_parent() -> None:
-    assert run_script("fork") == "ended 0"
+    assert run_script("fork") == "mysite@store1 together:"
 
 
 def test_it_imports_neither_the_command_layer_nor_the_console() -> None:

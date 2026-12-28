@@ -90,6 +90,18 @@ def test_a_local_file_that_cannot_be_opened_is_an_error(tmp_path: Path) -> None:
     assert store.get_session_metadata(NAME) is None
 
 
+def test_a_supabase_that_does_not_answer_is_an_error(tmp_path: Path) -> None:
+    import httpx
+
+    store = supabase(GOOD, tmp_path)
+    away = httpx.ConnectError("no route")
+    store.client.storage.from_.return_value.download.side_effect = away
+    with pytest.raises(StorageError, match=NAME):
+        store.read_session_metadata(NAME)
+    with pytest.raises(httpx.ConnectError):
+        store.get_session_metadata(NAME)
+
+
 def test_a_held_save_is_read_first(tmp_path: Path) -> None:
     saves = HeldSaves()
     store = HeldSavesBackend(local(b"{", tmp_path), saves, holding=True)

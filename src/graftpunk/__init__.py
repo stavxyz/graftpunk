@@ -89,7 +89,8 @@ def login_account(site: str, account: str, *, headless: bool | None = None) -> s
     async ``login()``, through ``asyncio.to_thread``. It must not wait for a call made
     in a ``threading.Thread`` or with ``loop.run_in_executor``: those do not carry the
     context that tells such a call from an unrelated one, so the call waits for the
-    ``login()`` that waits for it.
+    ``login()`` that waits for it. The same goes for a call made in a thread or a task
+    that an earlier login left running.
 
     Two protections depend on how a plugin's own ``login()`` is written:
 

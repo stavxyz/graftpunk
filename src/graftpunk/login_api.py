@@ -18,6 +18,7 @@ import threading
 import traceback
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from typing import Any
 
 from graftpunk import _distribution
@@ -56,11 +57,21 @@ LOG = get_logger(__name__)
 # Two logins at once would share the plugin's one instance.
 _process_lock = threading.RLock()
 
-# The lock for a login started from within another, which holds the one it was started
-# under until it ends. asyncio.to_thread copies the context, so a call in its thread
-# finds this one.
-_nested_lock: ContextVar[threading.RLock | None] = ContextVar(
-    "graftpunk_nested_login_lock", default=None
+
+@dataclass(eq=False)
+class _RunningLogin:
+    """A login, for the calls started from within it: *lock* is theirs to take, since
+    the login itself holds the one it was started under until it ends."""
+
+    outer: _RunningLogin | None
+    lock: threading.RLock = field(default_factory=threading.RLock)
+    ended: bool = False
+
+
+# asyncio.to_thread copies the context, so a call in its thread finds the login it was
+# started from. A thread or a task can keep that context after the login has ended.
+_started_from: ContextVar[_RunningLogin | None] = ContextVar(
+    "graftpunk_running_login", default=None
 )
 
 
@@ -69,23 +80,43 @@ def _reset_locks_in_child() -> None:
     the fork, and nothing in the child would ever release it."""
     global _process_lock
     _process_lock = threading.RLock()
-    _nested_lock.set(None)
+    _started_from.set(None)
 
 
 if hasattr(os, "register_at_fork"):  # POSIX only
     os.register_at_fork(after_in_child=_reset_locks_in_child)
 
 
+def _innermost_running() -> _RunningLogin | None:
+    """The innermost login this call was started from that has not ended."""
+    login = _started_from.get()
+    while login is not None and login.ended:
+        login = login.outer
+    return login
+
+
 @contextlib.contextmanager
 def _one_at_a_time() -> Iterator[None]:
     """Wait for the logins started where this one was, and give the ones started from
-    within it a lock of their own."""
-    with _nested_lock.get() or _process_lock:
-        token = _nested_lock.set(threading.RLock())
-        try:
-            yield
-        finally:
-            _nested_lock.reset(token)
+    within it a lock of their own.
+
+    A call that a login leaves running when it ends keeps the lock it has, so it can
+    overlap a login that has nothing to do with it.
+    """
+    while True:
+        outer = _innermost_running()
+        with _process_lock if outer is None else outer.lock:
+            if outer is not None and outer.ended:
+                # It ended while this call waited: its lock keeps out no other login.
+                continue
+            login = _RunningLogin(outer)
+            token = _started_from.set(login)
+            try:
+                yield
+            finally:
+                login.ended = True
+                _started_from.reset(token)
+            return
 
 
 def login_account(site: str, account: str, *, headless: bool | None = None) -> str:
