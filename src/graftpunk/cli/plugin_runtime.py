@@ -23,6 +23,7 @@ from graftpunk.cli.command_factory import BUILTIN_OPTIONS
 from graftpunk.cli.errors import exit_ambiguous_session, exit_missing_browser_stack
 from graftpunk.cookies import BrowserCookieSession
 from graftpunk.exceptions import (
+    AccountError,
     AmbiguousSessionError,
     BrowserError,
     CommandError,
@@ -239,13 +240,16 @@ def _observe_secrets(
     plugin: CLIPluginProtocol, observe_mode: str, option_secrets: tuple[str, ...] = ()
 ) -> Redaction:
     """What a plugin command's run is scrubbed of: every login credential gp can
-    read (:func:`graftpunk.plugins.login_fields.known_credentials`), split as a
-    login run's are (:meth:`graftpunk.observe.run.Redaction.from_credentials`),
-    and the values of the command's secret options, as secrets."""
+    read (:func:`graftpunk.plugins.login_fields.known_credentials`) and the text
+    details of the site's accounts (:func:`graftpunk.accounts.static_credentials`),
+    split as a login run's are
+    (:meth:`graftpunk.observe.run.Redaction.from_credentials`), and the values of
+    the command's secret options, as secrets."""
     from graftpunk.observe.run import Redaction
 
     if observe_mode == "off":
         return Redaction()
+    from graftpunk.accounts import static_credentials
     from graftpunk.plugins.login_fields import known_credentials
 
     try:
@@ -253,7 +257,18 @@ def _observe_secrets(
     except Exception as exc:  # noqa: BLE001 - the run is still written, unscrubbed of these
         LOG.error("observe_secrets_unavailable", error=str(exc), exc_type=type(exc).__name__)
         credentials = Redaction()
-    return Redaction(credentials.secrets + option_secrets, credentials.identifiers)
+    secrets = credentials.secrets + option_secrets
+    identifiers = credentials.identifiers
+    try:
+        accounts = static_credentials(plugin)
+    except AccountError as exc:
+        LOG.warning("observe_accounts_unavailable", plugin=plugin.site_name, error=str(exc))
+        accounts = []
+    for account in accounts:
+        details = Redaction.from_credentials(account)
+        secrets += details.secrets
+        identifiers += details.identifiers
+    return Redaction(secrets, identifiers)
 
 
 def _inject_tokens_and_run(

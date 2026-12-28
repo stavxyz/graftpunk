@@ -34,7 +34,7 @@ from graftpunk.logging import get_logger, log_secrets
 from graftpunk.observe.run import Redaction
 from graftpunk.plugins.cli_plugin import CLIPluginProtocol
 from graftpunk.plugins.login_fields import resolve_login_fields
-from graftpunk.plugins.names import PluginNames, plugin_names, session_base
+from graftpunk.plugins.names import PluginNames, declared_aliases, plugin_names, session_base
 from graftpunk.session_identity import validate_account_label
 
 LOG = get_logger(__name__)
@@ -365,6 +365,61 @@ def account_credentials(
             raise stopped(name, problem)
         credentials[name] = output
     return {name: credentials[name] for name in fields}
+
+
+def static_credentials(plugin: CLIPluginProtocol) -> list[dict[str, str]]:
+    """The text details the accounts file holds for *plugin*, one dict for each table.
+
+    For scrubbing, so in doubt a detail is included: every block named for the
+    plugin's ``site_name``, its ``session_name``, or an alias counts, and so does
+    every table in it at any depth, usable for a login or not. No command is run,
+    and a command value is left out.
+
+    Raises:
+        AccountError: The path is not a regular file, and was not opened because
+            reading it could use up what a login needs; or
+            :func:`read_accounts_file` raises it.
+    """
+    path = paths.accounts_path()
+    if _is_used_up_by_reading(path):
+        raise AccountError(f"The accounts file {path} is not a regular file, so it was not read.")
+    accounts = read_accounts_file()
+    names = dict.fromkeys((*_own_blocks(plugin), *_aliases_of(plugin)))
+    # A list and not recursion: dotted table names can nest deeper than Python calls can.
+    tables = [accounts.blocks.get(name) for name in names]
+    found: list[dict[str, str]] = []
+    while tables:
+        table = tables.pop()
+        if isinstance(table, list):  # [[mysite]], which a login refuses
+            tables.extend(table)
+        if not isinstance(table, dict):
+            continue
+        tables.extend(table.values())
+        values = {key: parse_value(value) for key, value in table.items() if isinstance(value, str)}
+        texts = {key: value.text for key, value in values.items() if value.command is None}
+        if texts:
+            found.append(texts)
+    return found
+
+
+def _is_used_up_by_reading(path: Path) -> bool:
+    """Whether *path* exists and is not a regular file that can be read again."""
+    try:
+        mode = path.stat().st_mode
+    except OSError:
+        return False
+    # macOS reports the descriptor of a regular file as one, and opening its path
+    # there shares the descriptor's position. On Linux the real path is the file's
+    # own, and opening it starts from the beginning.
+    return not stat.S_ISREG(mode) or os.path.dirname(os.path.realpath(path)) == "/dev/fd"
+
+
+def _aliases_of(plugin: CLIPluginProtocol) -> tuple[str, ...]:
+    """The aliases *plugin* declares, or none when they cannot be read."""
+    try:
+        return declared_aliases(plugin)
+    except Exception:  # noqa: BLE001 - plugin boundary: a property may raise anything
+        return ()
 
 
 def _names_in(found: dict[str, Any]) -> str:
