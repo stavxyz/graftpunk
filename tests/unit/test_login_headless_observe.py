@@ -281,19 +281,36 @@ class TestEngineObserve:
         tab.select = AsyncMock(return_value=None)  # field never found -> PluginError
         mock_bs, _ = _nodriver_session_mock(tab)
         login = generate_login_method(_make_plugin("nodriver"))
-        mock_capture = MagicMock()
-        mock_capture.start_capture_async = AsyncMock()
+        page = "<input name='password' value='hunter2-pass'>"
+        capture = SimpleNamespace(
+            start_capture_async=AsyncMock(),
+            stop_capture_async=AsyncMock(),
+            take_screenshot=AsyncMock(return_value=None),
+            get_page_source=AsyncMock(return_value=page),
+            get_har_entries=lambda: [
+                {
+                    "request": {
+                        "url": "https://hl.example/in",
+                        "postData": {"text": "p=hunter2-pass"},
+                    }
+                }
+            ],
+            get_console_logs=lambda: [{"level": "log", "args": ["sent hunter2-pass"]}],
+        )
 
         with (
             patch("graftpunk.BrowserSession", mock_bs),
             patch("graftpunk.observe.OBSERVE_BASE_DIR", tmp_path),
-            patch("graftpunk.observe.capture.create_capture_backend", return_value=mock_capture),
-            patch("graftpunk.observe.run.save_observe_run", new_callable=AsyncMock) as save,
+            patch("graftpunk.observe.capture.create_capture_backend", return_value=capture),
             pytest.raises(PluginError),
         ):
-            await login({"username": "u", "password": "p"}, observe_mode="full")
+            await login({"username": "u", "password": "hunter2-pass"}, observe_mode="full")
 
-        save.assert_awaited_once()
+        (run_dir,) = (tmp_path / "hl-session").iterdir()
+        for name in ("network.har", "console.jsonl", "page-source.html"):
+            written = (run_dir / name).read_text()
+            assert "***REDACTED***" in written, name
+            assert "hunter2-pass" not in written, name
 
     def test_selenium_observe_full_uses_session_capture(self, tmp_path: Path) -> None:
         """Selenium: BrowserSession owns observe (perf-log drain is single-consumer),

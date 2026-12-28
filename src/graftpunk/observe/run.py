@@ -989,18 +989,18 @@ def write_capture_data(
     written = 0
 
     def scrubbed(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        clean = redact_har_entries(entries, redact)
-        # Scrub the body files first, since that can update an entry's
-        # _postDataSize; a failure there must not cost the HAR.
+        # The body files first: they are on disk already, whether or not the HAR will
+        # be, and scrubbing them can update an entry's _postDataSize. A failure there
+        # must not cost the HAR.
         try:
-            redact_request_body_files(clean, redact, storage.run_dir)
+            redact_request_body_files(entries, redact, storage.run_dir)
         except Exception as exc:  # noqa: BLE001 - each write is best-effort
             LOG.error(
                 "observe_request_body_redaction_failed",
                 error=str(exc),
                 exc_type=type(exc).__name__,
             )
-        return clean
+        return redact_har_entries(entries, redact)
 
     def one_at_a_time(entries: Iterable[dict[str, Any]]) -> Iterator[dict[str, Any]]:
         for entry in entries:
@@ -1142,7 +1142,8 @@ async def save_observe_run(
         redact: Secret values (e.g. the submitted credentials) to scrub from
             the HAR and the console logs before they are written, and from the
             request bodies written to ``bodies/``
-            (:func:`redact_request_body_files`). Response bodies
+            (:func:`redact_request_body_files`), the page source and the DOM
+            snapshots (:func:`redact_run_text_files`). Response bodies
             on disk are not scanned. A generator is read once and kept.
         scrub_credential_posts: For a run recorded without known credentials (a
             login typed by hand): also scrub the values of the run's own
@@ -1235,11 +1236,11 @@ async def save_observe_run(
                 )
                 or raw_entries
             )
-            step(
-                "page source and snapshot redaction",
-                lambda: redact_run_text_files(storage.run_dir, found.redaction),
-            )
             _report_credential_scrub(found, say)
+    step(
+        "page source and snapshot redaction",
+        lambda: redact_run_text_files(storage.run_dir, redact),
+    )
     scrubbed = step("HAR redaction", lambda: redact_har_entries(entries, redact))
     har_entries = scrubbed or []
     step(

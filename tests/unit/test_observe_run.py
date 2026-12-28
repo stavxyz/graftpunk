@@ -15,6 +15,7 @@ from rich.console import Console
 from graftpunk.logging import log_secrets
 from graftpunk.observe.run import (
     REDACTED,
+    Redaction,
     make_run_id,
     redact_har_entries,
     save_observe_run,
@@ -163,6 +164,33 @@ class TestSaveObserveRun:
         written = {name for name in files if (storage.run_dir / name).exists()}
         assert written == files - {unscrubbable}
         assert body.read_text() == f"p={REDACTED}"
+
+    def test_a_har_scrub_that_raises_still_scrubs_the_request_bodies(self, tmp_path: Path) -> None:
+        storage = ObserveStorage(tmp_path, "sess", "run1")
+        (storage.run_dir / "bodies").mkdir()
+        body = storage.run_dir / "bodies" / "sent.txt"
+        body.write_text("p=hunter2")
+        entry = _entry()
+        entry["request"]["_postDataFile"] = "bodies/sent.txt"
+        entry["odd"] = _Unscrubbable()
+
+        write_capture_data(storage, _backend([entry]), ["hunter2"])
+
+        assert not (storage.run_dir / "network.har").exists()
+        assert body.read_text() == f"p={REDACTED}"
+
+    @pytest.mark.asyncio
+    async def test_the_page_source_is_scrubbed_as_the_har_is(self, tmp_path: Path) -> None:
+        storage = ObserveStorage(tmp_path, "sess", "run1")
+        backend = _backend()
+        backend.get_page_source.return_value = "<input name=pin value='hunter2'><p>bob, bobsled</p>"
+        redact = Redaction(secrets=("hunter2",), identifiers=("bob",))
+
+        await save_observe_run(storage, backend, "login", redact=redact)
+
+        assert (storage.run_dir / "page-source.html").read_text() == (
+            f"<input name=pin value='{REDACTED}'><p>{REDACTED}, bobsled</p>"
+        )
 
     @pytest.mark.asyncio
     async def test_one_failed_write_does_not_stop_the_others_or_raise(self, tmp_path: Path) -> None:
