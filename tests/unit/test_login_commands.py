@@ -7,8 +7,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from graftpunk.cli.login_commands import resolve_login_callable, resolve_login_fields
+from graftpunk.cli.login_commands import resolve_login_callable
 from graftpunk.plugins.cli_plugin import LoginConfig, LoginStep, SitePlugin
+from graftpunk.plugins.login_fields import resolve_login_fields
 
 
 class PluginWithLoginMethod(SitePlugin):

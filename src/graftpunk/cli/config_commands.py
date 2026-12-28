@@ -15,8 +15,8 @@ from rich.markup import escape
 from rich.panel import Panel
 
 from graftpunk import paths, workstation_env
-from graftpunk.cli.login_commands import SECRET_KEYWORDS
 from graftpunk.config import get_settings
+from graftpunk.plugins.login_fields import SECRET_KEYWORDS
 
 console = Console(emoji=False)
 err_console = Console(stderr=True, emoji=False)

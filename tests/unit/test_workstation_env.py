@@ -114,7 +114,7 @@ class TestParser:
         assert any(e["event"] == "workstation_env_unreadable" for e in cap)
 
     def test_adjacent_command_substitutions_warn_but_still_classify_as_command(self, env_file):
-        # _COMMAND_RE's greedy DOTALL `.*` matches $(a)$(b) as ONE command
+        # command_in's greedy DOTALL `.*` matches $(a)$(b) as ONE command
         # whose inner text is "a)$(b" -- almost certainly a mistake. Still
         # classified (and executed) as a command; a warning makes the
         # resulting mangled-command failure diagnosable.

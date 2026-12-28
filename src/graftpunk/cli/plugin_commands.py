@@ -15,10 +15,7 @@ import typer
 
 from graftpunk import console as gp_console
 from graftpunk.cache import list_sessions
-from graftpunk.cli.login_commands import (
-    resolve_login_callable,
-    resolve_login_fields,
-)
+from graftpunk.cli.login_commands import resolve_login_callable
 from graftpunk.exceptions import AmbiguousSessionError, PluginError
 from graftpunk.logging import get_logger
 from graftpunk.plugins import discover_all_plugins
@@ -26,6 +23,7 @@ from graftpunk.plugins.cli_plugin import (
     CLIPluginProtocol,
     CommandSpec,
 )
+from graftpunk.plugins.login_fields import resolve_login_fields
 from graftpunk.plugins.names import CORE_COMMAND_NAMES, conflict_log_fields, plugin_names
 from graftpunk.session_identity import (
     compute_operating_session_name,

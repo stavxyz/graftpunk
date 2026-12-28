@@ -299,7 +299,7 @@ class TestTheRunHoldsNoSecret:
     ) -> None:
         spec = PluginParamSpec.option("api_key", secret=True)
         with patch(
-            "graftpunk.cli.login_commands.known_credentials", side_effect=RuntimeError("no env")
+            "graftpunk.plugins.login_fields.known_credentials", side_effect=RuntimeError("no env")
         ):
             har, bodies = _observed_run(tmp_path, _plugin(site, spec), ["--api-key", API_KEY])
 

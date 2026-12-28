@@ -145,9 +145,9 @@ class TestSecretFieldsAreScrubbedFromUrls:
         import typer
 
         from graftpunk.cli.command_factory import synthesize_command_fn
-        from graftpunk.cli.login_commands import credential_envvar
         from graftpunk.cli.plugin_runtime import run_plugin_command
         from graftpunk.plugins.cli_plugin import LoginConfig, LoginStep, SitePlugin, command
+        from graftpunk.plugins.login_fields import credential_envvar
 
         class Shop(SitePlugin):
             site_name = "myshop"

@@ -239,14 +239,14 @@ def _observe_secrets(
     plugin: CLIPluginProtocol, observe_mode: str, option_secrets: tuple[str, ...] = ()
 ) -> Redaction:
     """What a plugin command's run is scrubbed of: every login credential gp can
-    read (:func:`graftpunk.cli.login_commands.known_credentials`), split as a
+    read (:func:`graftpunk.plugins.login_fields.known_credentials`), split as a
     login run's are (:meth:`graftpunk.observe.run.Redaction.from_credentials`),
     and the values of the command's secret options, as secrets."""
     from graftpunk.observe.run import Redaction
 
     if observe_mode == "off":
         return Redaction()
-    from graftpunk.cli.login_commands import known_credentials
+    from graftpunk.plugins.login_fields import known_credentials
 
     try:
         credentials = Redaction.from_credentials(known_credentials(plugin))

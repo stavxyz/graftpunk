@@ -267,9 +267,9 @@ def test_the_login_options_the_guide_names_exist() -> None:
     from graftpunk.cli.login_commands import (
         create_login_fn,
         resolve_login_callable,
-        resolve_login_fields,
     )
     from graftpunk.plugins import LoginConfig, LoginStep, SitePlugin
+    from graftpunk.plugins.login_fields import resolve_login_fields
 
     class _GuidePlugin(SitePlugin):
         site_name = "guideprobe"

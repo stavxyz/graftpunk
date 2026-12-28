@@ -76,8 +76,8 @@ def exit_ambiguous_session(
 def _plugin_secret_field(base_name: str) -> str | None:
     """The secret field graftpunk 1.24.0 named *base_name*'s sessions after, if any."""
     try:
-        from graftpunk.cli.login_commands import SECRET_KEYWORDS, resolve_login_fields
         from graftpunk.cli.plugin_commands import get_plugin_for_session
+        from graftpunk.plugins.login_fields import SECRET_KEYWORDS, resolve_login_fields
 
         plugin = get_plugin_for_session(base_name)
         if plugin is None:

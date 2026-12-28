@@ -834,7 +834,7 @@ class TestPluginCommandRun:
 
     def test_static_credentials_are_known(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from graftpunk import workstation_env
-        from graftpunk.cli.login_commands import known_credentials
+        from graftpunk.plugins.login_fields import known_credentials
 
         monkeypatch.delenv("MYSHOP_PASSWORD", raising=False)
         monkeypatch.delenv("MYSHOP_USERNAME", raising=False)
@@ -849,7 +849,7 @@ class TestPluginCommandRun:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from graftpunk import workstation_env
-        from graftpunk.cli.login_commands import known_credentials
+        from graftpunk.plugins.login_fields import known_credentials
 
         monkeypatch.delenv("MYSHOP_PASSWORD", raising=False)
         monkeypatch.delenv("MYSHOP_USERNAME", raising=False)
