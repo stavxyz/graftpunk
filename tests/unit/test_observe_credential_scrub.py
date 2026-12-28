@@ -1966,8 +1966,9 @@ class TestACommandRunIsScrubbedOfTheSitesAccounts:
     def test_tables_nested_deeper_than_calls_can_be_are_read(
         self, write: Callable[[str], Path]
     ) -> None:
-        deep = ".".join(["a"] * (sys.getrecursionlimit() + 100))
-        write(f'[mysite.{deep}]\npassword = "{_STORE1}"\n')
+        # In two keys: a new tomllib refuses a key of more parts than the recursion limit.
+        part = ".".join(["a"] * (sys.getrecursionlimit() - 100))
+        write(f'[mysite.{part}]\n{part}.password = "{_STORE1}"\n')
         assert _observe_secrets(_MySite(), "full").secrets == (_STORE1,)
 
     @pytest.mark.parametrize("attribute", ["session_name", "login_config", "aliases"])
