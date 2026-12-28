@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,11 +20,13 @@ from graftpunk.chrome_orphans import (
     OWNER_SWITCH,
     ChromeProcess,
     ProcessOps,
+    _default_keychain_missing,
     _pid_alive,
     base_browser_args,
     browser_temp_profile,
     find_orphans,
     list_chrome_processes,
+    mock_keychain_args,
     owner_switch,
     reap_orphans,
     remove_browser_temp_profile,
@@ -192,6 +195,93 @@ class TestBrowserArgs:
         first.append("--lang=en-US")
 
         assert base_browser_args() == ["--test-type", owner_switch()]
+
+
+class TestTheMockKeychain:
+    """Without a default keychain, macOS puts a dialog on the screen for Chrome."""
+
+    @pytest.fixture()
+    def security(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], None]:
+        """Put a shell script in place of ``security``."""
+        tool = tmp_path / "security"
+        monkeypatch.setattr(
+            chrome_orphans, "_DEFAULT_KEYCHAIN_ARGV", [str(tool), "default-keychain"]
+        )
+
+        def write(body: str) -> None:
+            tool.write_text(f"#!/bin/sh\n{body}\n")
+            tool.chmod(0o755)
+
+        return write
+
+    def test_the_shared_switches_have_it_only_on_macos_without_a_keychain(
+        self, mock_keychain_switches: int
+    ) -> None:
+        assert mock_keychain_args() == ["--use-mock-keychain"] * mock_keychain_switches
+        assert base_browser_args().count("--use-mock-keychain") == mock_keychain_switches
+
+    def test_another_system_is_never_asked(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(chrome_orphans, "sys", SimpleNamespace(platform="linux"))
+        monkeypatch.setattr(
+            chrome_orphans, "_default_keychain_missing", lambda: pytest.fail("asked")
+        )
+
+        assert mock_keychain_args() == []
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX only: runs a shell script")
+    def test_the_answer_follows_home_within_a_process(
+        self,
+        security: Callable[[str], None],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        security(
+            'test -e "$HOME/login.keychain" && exit 0\n'
+            "echo 'security: SecKeychainCopyDefault: "
+            "A default keychain could not be found.' >&2; exit 1"
+        )
+        with_keychain = tmp_path / "with"
+        without = tmp_path / "without"
+        with_keychain.mkdir()
+        without.mkdir()
+        (with_keychain / "login.keychain").touch()
+
+        answers = []
+        with capture_logs() as logs:
+            for home in (with_keychain, without, with_keychain):
+                monkeypatch.setenv("HOME", str(home))
+                answers.append(_default_keychain_missing())
+
+        assert answers == [False, True, False]
+        assert logs == []
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX only: runs a shell script")
+    @pytest.mark.parametrize(
+        "body",
+        [
+            None,
+            "exec sleep 30",
+            "echo 'security: SecKeychainCopyDefault: Internal error.' >&2; exit 1",
+        ],
+        ids=["no-such-tool", "times-out", "another-failure"],
+    )
+    def test_no_answer_counts_as_a_keychain_and_is_logged_once(
+        self,
+        body: str | None,
+        security: Callable[[str], None],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        if body is not None:
+            security(body)
+        if body == "exec sleep 30":
+            monkeypatch.setattr(chrome_orphans, "_KEYCHAIN_TIMEOUT_S", 0.2)
+
+        with capture_logs() as logs:
+            assert _default_keychain_missing() is False
+
+        assert [(e["event"], e["log_level"]) for e in logs] == [
+            ("default_keychain_unknown", "debug")
+        ]
 
 
 class TestIsArmed:

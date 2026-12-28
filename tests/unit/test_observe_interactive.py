@@ -801,7 +801,9 @@ class TestObserveBrowserHygiene:
         return backend
 
     @pytest.mark.asyncio
-    async def test_the_shared_switches_reach_nodriver_start(self, tmp_path: Path) -> None:
+    async def test_the_shared_switches_reach_nodriver_start(
+        self, tmp_path: Path, mock_keychain_switches: int
+    ) -> None:
         from graftpunk.chrome_orphans import base_browser_args
         from graftpunk.cli.observe_browser import setup_observe_session
 
@@ -830,6 +832,7 @@ class TestObserveBrowserHygiene:
 
         (kwargs,) = started
         assert kwargs["browser_args"] == base_browser_args()
+        assert kwargs["browser_args"].count("--use-mock-keychain") == mock_keychain_switches
 
     @pytest.mark.asyncio
     async def test_the_sweep_runs_before_the_browser_starts(

@@ -78,6 +78,28 @@ def test_stealth_driver_runs_the_chromedriver_webdriver_manager_resolved(
 @patch("graftpunk.stealth.uc.Chrome")
 @patch("webdriver_manager.chrome.ChromeDriverManager")
 @patch("graftpunk.stealth.get_chrome_version")
+def test_the_stealth_driver_uses_the_mock_keychain_only_on_macos_without_a_keychain(
+    mock_version: MagicMock,
+    mock_manager: MagicMock,
+    mock_chrome: MagicMock,
+    tmp_path: Path,
+    wdm_driver: Path,
+    codesign_log: Path,
+    mock_keychain_switches: int,
+) -> None:
+    mock_version.return_value = "156"
+    mock_manager.return_value.install.return_value = str(wdm_driver)
+    mock_chrome.return_value = _started_chrome()
+
+    create_stealth_driver(headless=True, profile_dir=tmp_path / "profile")
+
+    arguments = mock_chrome.call_args.kwargs["options"].arguments
+    assert arguments.count("--use-mock-keychain") == mock_keychain_switches
+
+
+@patch("graftpunk.stealth.uc.Chrome")
+@patch("webdriver_manager.chrome.ChromeDriverManager")
+@patch("graftpunk.stealth.get_chrome_version")
 def test_stealth_driver_lets_webdriver_manager_detect_chrome_when_detection_fails(
     mock_version: MagicMock,
     mock_manager: MagicMock,
@@ -252,6 +274,22 @@ def test_the_standard_selenium_driver_asks_for_chromes_full_version(
 ) -> None:
     asked = _standard_backend(monkeypatch, "158.0.8127.37", lambda: "/path/to/chromedriver")
     assert asked == ["158.0.8127.37"]
+
+
+def test_the_standard_selenium_driver_uses_the_mock_keychain_only_on_macos_without_a_keychain(
+    monkeypatch: pytest.MonkeyPatch, mock_keychain_switches: int
+) -> None:
+    from graftpunk.backends.selenium import SeleniumBackend
+
+    monkeypatch.setattr("graftpunk.backends.selenium.get_chrome_version", _versions("158.0.1.2"))
+    monkeypatch.setattr(
+        "graftpunk.backends.selenium.webdriver_manager.chrome.ChromeDriverManager", MagicMock()
+    )
+    with patch("selenium.webdriver.Chrome", return_value=MagicMock()) as chrome:
+        SeleniumBackend(use_stealth=False, headless=True).start()
+
+    arguments = chrome.call_args.kwargs["options"].arguments
+    assert arguments.count("--use-mock-keychain") == mock_keychain_switches
 
 
 def test_the_standard_selenium_driver_without_a_chrome_version_is_a_browser_error(

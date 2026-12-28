@@ -1123,6 +1123,30 @@ class TestNoDriverBackendOrphanCleanup:
 
         assert started[0]["browser_args"][:-1] == [*base_browser_args(), "--lang=en-US"]
 
+    @pytest.mark.parametrize("configured", [[], ["--lang=en-US"]])
+    async def test_the_mock_keychain_is_used_only_on_macos_without_a_keychain(
+        self, mock_keychain_switches: int, configured: list[str]
+    ) -> None:
+        started: list = []
+        backend = NoDriverBackend(browser_args=configured)
+
+        with patch.dict("sys.modules", {"nodriver": self._fake_nodriver(started)}):
+            await backend._start_async()
+
+        assert started[0]["browser_args"].count("--use-mock-keychain") == mock_keychain_switches
+
+    async def test_a_configured_mock_keychain_is_passed_once(
+        self, mock_keychain_switches: int
+    ) -> None:
+        started: list = []
+        backend = NoDriverBackend(browser_args=["--use-mock-keychain", "--lang=en-US"])
+
+        with patch.dict("sys.modules", {"nodriver": self._fake_nodriver(started)}):
+            await backend._start_async()
+
+        assert started[0]["browser_args"].count("--use-mock-keychain") == 1
+        assert "--lang=en-US" in started[0]["browser_args"]
+
     async def test_each_start_marks_its_launch_with_a_switch_of_its_own(self) -> None:
         started: list = []
 

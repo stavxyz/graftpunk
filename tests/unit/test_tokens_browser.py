@@ -799,7 +799,9 @@ class TestBrowserExtractionHygiene:
     """The third launch site marks, sweeps, registers and cleans up like the other two (#96)."""
 
     @pytest.mark.asyncio
-    async def test_the_shared_switches_reach_nodriver_start(self) -> None:
+    async def test_the_shared_switches_reach_nodriver_start(
+        self, mock_keychain_switches: int
+    ) -> None:
         from graftpunk.chrome_orphans import base_browser_args
         from graftpunk.tokens import _extract_tokens_browser
 
@@ -816,6 +818,7 @@ class TestBrowserExtractionHygiene:
 
         (kwargs,) = started
         assert kwargs["browser_args"] == base_browser_args()
+        assert kwargs["browser_args"].count("--use-mock-keychain") == mock_keychain_switches
 
     @pytest.mark.asyncio
     async def test_the_sweep_runs_before_the_browser_starts(
