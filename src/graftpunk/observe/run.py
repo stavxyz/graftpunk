@@ -971,8 +971,8 @@ def write_capture_data(
 ) -> int:
     """Write a stopped capture's HAR, and its console logs when it has any.
 
-    The HAR and the request bodies in ``bodies/`` are scrubbed of *redact* first
-    (:func:`redact_har_entries`, :func:`redact_request_body_files`). Each write
+    The HAR, the console logs, and the request bodies in ``bodies/`` are scrubbed of
+    *redact* first (:func:`redact_har_entries`, :func:`redact_request_body_files`). Each write
     is guarded on its own and logged at error level when it fails, since the
     user opted into this run: a failure here never reaches the caller.
 
@@ -1022,7 +1022,7 @@ def write_capture_data(
     except Exception as exc:  # noqa: BLE001 - each write is best-effort
         LOG.error("observe_har_write_failed", error=str(exc), exc_type=type(exc).__name__)
     try:
-        console_logs = capture.get_console_logs()
+        console_logs = redact_har_entries(capture.get_console_logs(), redact)
         if console_logs:
             storage.write_console_logs(console_logs)
     except Exception as exc:  # noqa: BLE001 - each write is best-effort
@@ -1058,7 +1058,7 @@ def _scrub_note(found: CredentialScrub) -> str:
         "a password change), one under a name that holds no password, passwd or pwd and "
         "is not the name of a password input on a recorded page, a "
         f"boolean one or one under {_MIN_REDACT_LEN} characters, a username that is not an "
-        "email address, and any copy in response bodies, console.jsonl or the "
+        "email address, and any copy in response bodies or the "
         f"screenshots. See {_SCRUB_DOCS}.[/yellow]"
     )
 
@@ -1247,7 +1247,7 @@ async def save_observe_run(
     if har_entries and step("HAR", lambda: storage.write_har(har_entries)) is not None:
         say(f"[green]HAR data saved:[/green] {len(har_entries)} entries")
 
-    console_logs = backend.get_console_logs()
+    console_logs = redact_har_entries(backend.get_console_logs(), redact)
     if (
         console_logs
         and step("console logs", lambda: storage.write_console_logs(console_logs)) is not None

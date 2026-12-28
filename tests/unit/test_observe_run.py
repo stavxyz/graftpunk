@@ -12,7 +12,13 @@ import pytest
 from rich.console import Console
 
 from graftpunk.logging import log_secrets
-from graftpunk.observe.run import REDACTED, make_run_id, redact_har_entries, save_observe_run
+from graftpunk.observe.run import (
+    REDACTED,
+    make_run_id,
+    redact_har_entries,
+    save_observe_run,
+    write_capture_data,
+)
 from graftpunk.observe.storage import _SAFE_NAME_RE, ObserveStorage
 
 
@@ -102,6 +108,27 @@ class TestSaveObserveRun:
         har = json.loads((storage.run_dir / "network.har").read_text())
         assert "hunter2" not in json.dumps(har)
         assert REDACTED in json.dumps(har)
+
+    @pytest.mark.parametrize("written_by", ["save_observe_run", "write_capture_data"])
+    @pytest.mark.asyncio
+    async def test_console_logs_are_scrubbed_as_the_har_is(
+        self, written_by: str, tmp_path: Path
+    ) -> None:
+        storage = ObserveStorage(tmp_path, "sess", "run1")
+        backend = _backend()
+        logged = {"level": "log", "args": ["sent hunter2", {"pin": "hunter2"}], "timestamp": 1.5}
+        backend.get_console_logs.return_value = [logged]
+
+        if written_by == "save_observe_run":
+            await save_observe_run(storage, backend, "login", redact=["hunter2"])
+        else:
+            write_capture_data(storage, backend, ["hunter2"])
+
+        assert json.loads((storage.run_dir / "console.jsonl").read_text()) == {
+            "level": "log",
+            "args": [f"sent {REDACTED}", {"pin": REDACTED}],
+            "timestamp": 1.5,
+        }
 
     @pytest.mark.asyncio
     async def test_one_failed_write_does_not_stop_the_others_or_raise(self, tmp_path: Path) -> None:

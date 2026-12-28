@@ -347,8 +347,8 @@ password's (`email`, `username`, `emailOrPhoneNumber`); the email address of an
 earlier step posted at a path or with field names holding a step word such as
 `login` or `signin`; and with `--wrong-password-first` the
 password of the post marked failed. It scrubs them from `network.har`, the
-request bodies in `bodies/`, `page-source.html`, and `snapshots/`, keeping the
-field names so the digest still finds the login. It leaves any password sent
+request bodies in `bodies/`, `page-source.html`, `snapshots/`, and
+`console.jsonl`, keeping the field names so the digest still finds the login. It leaves any password sent
 by a request that is no credential post (a login a script posts elsewhere, a
 sign-up, a password change); a password under a name without `password`,
 `passwd`, or `pwd` that is not the name of a recorded password input; a
@@ -356,7 +356,7 @@ password under three characters, a boolean one, or a flag word; a password
 that is part of a field name (`pass`), which it replaces only in its request's
 own body; a username that is not an email address (`admin`); the email
 address of an earlier step with no step word (`POST /identify`); a credential post whose body it could not read; and response
-bodies in `bodies/`, `console.jsonl`, and the screenshots. It prints a line
+bodies in `bodies/` and the screenshots. It prints a line
 when a credential post's body could not be read (not valid JSON, a body file
 it cannot read, or a body not captured). When a recorded page had a password
 field, it always prints a note saying how many values it scrubbed and where
@@ -365,7 +365,7 @@ the run can still hold a password it did not recognise; the note never says the
 run is clean. The note names some of what can remain (a password sent by a
 request that is no credential post, one under a name with no hint that is no
 password input's name, a boolean or under-three-character one, a username that
-is not an email address, and copies in response bodies, `console.jsonl`, and
+is not an email address, and copies in response bodies and
 the screenshots); docs/HOW_IT_WORKS.md lists the rest. A password that is also
 an ordinary word is scrubbed everywhere it appears, URLs included, an email
 address everywhere but the HAR's URL fields, and a numeric password inside
