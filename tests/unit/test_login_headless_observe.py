@@ -533,7 +533,7 @@ class TestLoginCommandPlumbing:
         assert calls == [{"username": "u"}]
 
     def test_required_positional_of_same_name_is_not_fed_the_flag(self) -> None:
-        from graftpunk.cli.login_commands import _accepted_login_kwargs
+        from graftpunk.login_run import _accepted_login_kwargs
 
         def login(credentials: dict[str, str], headless: bool) -> bool:
             return True
@@ -541,7 +541,7 @@ class TestLoginCommandPlumbing:
         assert _accepted_login_kwargs(login, headless=None, observe_mode="off") == {}
 
     def test_var_keyword_accepts_everything(self) -> None:
-        from graftpunk.cli.login_commands import _accepted_login_kwargs
+        from graftpunk.login_run import _accepted_login_kwargs
 
         def login(credentials: dict[str, str], **kw: Any) -> bool:
             return True

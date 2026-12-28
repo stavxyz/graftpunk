@@ -2852,7 +2852,7 @@ class TestLoginRegistrationFailure:
             patch(DISCOVER_ALL, return_value=(DeclPluginWithCmd(),)),
             patch("graftpunk.cli.plugin_commands._notify_plugin_errors") as mock_notify,
             patch(
-                "graftpunk.cli.login_commands.generate_login_method",
+                "graftpunk.login_run.generate_login_method",
                 side_effect=RuntimeError("login generation failed"),
             ),
         ):

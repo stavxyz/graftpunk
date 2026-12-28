@@ -49,6 +49,7 @@ from graftpunk.plugins.login_ready import (
 )
 from graftpunk.plugins.login_settle import (
     driver_url,
+    note_login_advisory,
     note_login_url,
     note_login_url_nodriver,
     page_url_nodriver,
@@ -63,7 +64,7 @@ if TYPE_CHECKING:
 
 # NOTE: `BrowserSession` is imported lazily inside the two login bodies below,
 # NOT at module scope. This module is on the CLI's eager import path
-# (cli/main.py -> cli/plugin_commands.py -> cli/login_commands.py -> here), so a
+# (cli/main.py -> cli/plugin_commands.py -> login_run.py -> here), so a
 # module-level `from graftpunk import BrowserSession` pulls in the whole browser
 # stack and makes EVERY `gp` invocation, even `gp --version`, fail on
 # graftpunk-lite without its [browser] extra. See test_cli_import_stays_browser_free.
@@ -766,8 +767,8 @@ def _warn_missing_login_tokens(
     token_results: dict[str, str],
     notes: dict[str, str],
 ) -> None:
-    """Say which tokens the login read none of, on the console and as
-    ``login_tokens_missing``, with why where it is known (*notes*). It runs
+    """Say which tokens the login read none of, as an advisory of the login's
+    verdict and as ``login_tokens_missing``, with why where it is known (*notes*). It runs
     after the read and before the session is saved; the login still succeeds,
     and a command reads a missing token again before it runs. A
     ``response_header`` token is never read at login, so it is not reported."""
@@ -790,7 +791,7 @@ def _warn_missing_login_tokens(
         note = notes.get(t.name)
         return f"{t.name} ({where}: {note})" if note else f"{t.name} ({where})"
 
-    gp_console.warn(
+    note_login_advisory(
         f"The login succeeded but did not read token(s) {', '.join(map(describe, missing))}. "
         "Each command reads a missing token again before it runs (over HTTP, then in a "
         "browser for a page token whose extraction allows it). For a page that "

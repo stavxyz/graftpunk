@@ -9,8 +9,10 @@ time on, on a clock the poll's own pauses advance.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import math
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -22,7 +24,9 @@ from structlog.testing import capture_logs
 
 from graftpunk import tokens
 from graftpunk import tokens as tokens_mod
+from graftpunk.cli.login_commands import _print_engine_advisories
 from graftpunk.exceptions import PluginError, TokenExtractionError
+from graftpunk.plugins.login_settle import LoginVerdict, recording_login_verdict
 from graftpunk.tokens import Token, TokenConfig, _poll_for_tokens, prepare_session
 
 PAGE = "https://myshop.example/app"
@@ -562,6 +566,15 @@ class TestYamlExtractionAcrossReleases:
 # ---------------------------------------------------------------------------
 
 
+@contextlib.contextmanager
+def _printed_by_gp() -> Iterator[None]:
+    """What the login engine reports inside the block, printed as ``gp`` prints it."""
+    verdict = LoginVerdict()
+    with recording_login_verdict(verdict):
+        yield
+    _print_engine_advisories(verdict)
+
+
 class TestLoginReportsMissingTokens:
     def test_a_selenium_login_warns_and_still_caches(
         self, capsys: pytest.CaptureFixture[str]
@@ -609,6 +622,7 @@ class TestLoginReportsMissingTokens:
             # The token poll's own pauses, so no real second passes.
             patch("graftpunk.tokens.time.sleep"),
             patch("graftpunk.observe.capture.create_capture_backend", return_value=capture),
+            _printed_by_gp(),
             capture_logs() as logs,
         ):
             assert generate_login_method(Shop())({"username": "u"}) is True
@@ -643,7 +657,7 @@ class TestLoginReportsMissingTokens:
         plugin.token_config = TokenConfig(tokens=(_token(), _token("X-Gone")))
         session = MagicMock()
 
-        with capture_logs() as logs:
+        with _printed_by_gp(), capture_logs() as logs:
             await _extract_and_cache_tokens_nodriver(plugin, session, tab, "https://myshop.example")
 
         assert set(getattr(session, _CACHE_ATTR)) == {"X-CSRF"}
@@ -659,7 +673,7 @@ class TestLoginReportsMissingTokens:
         plugin.token_config = TokenConfig(tokens=(_token(),))
         session = MagicMock()
         session.driver.page_source = '<meta X-CSRF="v">'
-        with capture_logs() as logs:
+        with _printed_by_gp(), capture_logs() as logs:
             _extract_and_cache_tokens_selenium(plugin, session, "https://myshop.example")
         assert not [e for e in logs if e["event"] == "login_tokens_missing"]
         assert capsys.readouterr().err == ""
@@ -689,6 +703,7 @@ class TestLoginReportsTokensItCouldNotRead:
                 "graftpunk.tokens.extract_tokens_from_tab",
                 AsyncMock(side_effect=RuntimeError("tab closed")),
             ),
+            _printed_by_gp(),
             capture_logs() as logs,
         ):
             await _extract_and_cache_tokens_nodriver(plugin, session, MagicMock(), PAGE)
@@ -709,7 +724,7 @@ class TestLoginReportsTokensItCouldNotRead:
         plugin.token_config = TokenConfig(tokens=(_token(),))
         session = MagicMock()
         session.driver.get.side_effect = RuntimeError("chromedriver went away")
-        with capture_logs() as logs:
+        with _printed_by_gp(), capture_logs() as logs:
             _extract_and_cache_tokens_selenium(plugin, session, "https://myshop.example")
 
         assert [e["tokens"] for e in logs if e["event"] == "login_tokens_missing"] == [["X-CSRF"]]
@@ -728,7 +743,7 @@ class TestLoginReportsTokensItCouldNotRead:
         plugin.token_config = TokenConfig(tokens=(Token.from_cookie("xsrf", "X-XSRF"),))
         session = MagicMock()
         session.cookies = _two_domain_jar(("a", "b"))
-        with capture_logs() as logs:
+        with _printed_by_gp(), capture_logs() as logs:
             if backend == "nodriver":
                 await login_engine._extract_and_cache_tokens_nodriver(
                     plugin, session, MagicMock(), PAGE
@@ -750,7 +765,7 @@ class TestLoginReportsTokensItCouldNotRead:
         plugin.token_config = TokenConfig(tokens=(Token.from_cookie("xsrf", "X-XSRF"),))
         session = MagicMock()
         session.cookies = _two_domain_jar(("same", "same"))
-        with capture_logs() as logs:
+        with _printed_by_gp(), capture_logs() as logs:
             if backend == "nodriver":
                 await login_engine._extract_and_cache_tokens_nodriver(
                     plugin, session, MagicMock(), PAGE

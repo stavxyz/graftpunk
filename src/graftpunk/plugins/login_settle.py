@@ -62,11 +62,13 @@ class LoginVerdict:
         url: The page the login ended on, or empty when it could not be read.
         url_live: False when *url* is nodriver's ``Tab.url`` copy, which may name a
             page from before the last navigation, because the page did not answer.
+        advisories: Warnings about a login that goes on, for whoever ran it to show.
     """
 
     reason: str = ""
     url: str = ""
     url_live: bool = True
+    advisories: list[str] = dataclasses.field(default_factory=list)
 
 
 _VERDICT: ContextVar[LoginVerdict | None] = ContextVar("graftpunk_login_verdict", default=None)
@@ -92,6 +94,13 @@ def note_login_failure(reason: str) -> None:
     verdict = _VERDICT.get()
     if verdict is not None:
         verdict.reason = reason
+
+
+def note_login_advisory(text: str) -> None:
+    """Record a warning for whoever ran the login, when a verdict is being collected."""
+    verdict = _VERDICT.get()
+    if verdict is not None:
+        verdict.advisories.append(text)
 
 
 def note_login_url(read_url: Callable[[], str]) -> None:

@@ -15,9 +15,9 @@ import typer
 
 from graftpunk import console as gp_console
 from graftpunk.cache import list_sessions
-from graftpunk.cli.login_commands import resolve_login_callable
 from graftpunk.exceptions import AmbiguousSessionError, PluginError
 from graftpunk.logging import get_logger
+from graftpunk.login_run import resolve_login_callable
 from graftpunk.plugins import discover_all_plugins
 from graftpunk.plugins.cli_plugin import (
     CLIPluginProtocol,

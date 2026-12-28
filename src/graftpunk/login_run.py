@@ -1,0 +1,610 @@
+"""One login of one plugin, run without printing: prepare it, sign in, return what happened.
+
+:func:`prepare_login` works out the session the login writes and deals with a slot
+graftpunk 1.24.0 named after a secret; :func:`sign_in` runs the login and checks
+what it saved. Neither prints, prompts, or exits. Each returns its messages as
+:class:`Advisory` data, so ``gp`` can print them where its users expect them and a
+program can call the same code.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import inspect
+import os
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+from graftpunk import _distribution
+from graftpunk.cache import get_session_metadata, list_sessions, login_saves
+from graftpunk.logging import get_logger
+from graftpunk.observe import OBSERVE_BASE_DIR
+from graftpunk.plugins.cli_plugin import (
+    CLIPluginProtocol,
+    SitePlugin,
+    has_declarative_login,
+)
+from graftpunk.plugins.login_engine import generate_login_method
+from graftpunk.plugins.login_fields import (
+    SECRET_KEYWORDS,
+    legacy_secret_field_of,
+    login_method,
+)
+from graftpunk.plugins.login_settle import LoginVerdict, recording_login_verdict
+from graftpunk.session_context import SESSION_FILE_NAME
+from graftpunk.session_identity import (
+    derive_account_identity,
+    join_session_name,
+    split_session_name,
+)
+from graftpunk.session_migration import (
+    LegacySlotMigration,
+    finish_superseded_slot,
+    migrate_legacy_account_slot,
+    records_legacy_secret,
+    replace_legacy_record,
+)
+from graftpunk.session_scope import operating_session
+
+LOG = get_logger(__name__)
+
+_TIMEOUT_CLASS_NAMES = frozenset({"TimeoutError", "TimeoutException", "Timeout"})
+
+
+@dataclass(frozen=True)
+class Advisory:
+    """A message for whoever runs the login. It never decides how the login ended."""
+
+    level: Literal["info", "warn"]
+    text: str
+
+
+class _Advisories:
+    """Collects the messages of one step, in the order they are given."""
+
+    def __init__(self) -> None:
+        self.items: list[Advisory] = []
+
+    def info(self, text: str) -> None:
+        self.items.append(Advisory("info", text))
+
+    def warn(self, text: str) -> None:
+        self.items.append(Advisory("warn", text))
+
+
+@dataclass(frozen=True)
+class PreparedLogin:
+    """A login that is ready to run.
+
+    Attributes:
+        plugin: The plugin to sign in with.
+        credentials: The resolved login fields. Kept out of ``repr``.
+        target_name: The session name the login writes.
+        identifier: The account identifier among the credentials, if any.
+        migration: What was done about a slot graftpunk 1.24.0 named after a secret.
+        stored_before: The metadata *target_name* had before the attempt, or None when
+            it had none or it could not be read.
+        advisories: Messages to show before the login runs.
+    """
+
+    plugin: CLIPluginProtocol
+    credentials: dict[str, str] = field(repr=False)
+    target_name: str
+    identifier: str | None
+    migration: LegacySlotMigration | None = field(repr=False)
+    stored_before: dict[str, Any] | None = field(repr=False)
+    advisories: tuple[Advisory, ...] = ()
+
+
+@dataclass(frozen=True)
+class LoginOutcome:
+    """How a login ended.
+
+    Attributes:
+        status: ``"ok"``, ``"refused"`` (the login returned False), or ``"raised"``.
+        verdict: What the login engine recorded: the reason, the page, and its own
+            messages.
+        landed: Whether the login wrote the target session. None when the store could
+            not be read after the login, and for a login that did not succeed.
+        migration: The prepared login's migration, finished if the login finished it.
+        advisories: Messages to show after the report that the login succeeded.
+        error_text: The text of the exception, when the login raised.
+        error_type: The name of its type.
+        error_reason: What a caller can branch on, when the login raised.
+        missing_module: The absent browser module, when that is the reason.
+    """
+
+    status: Literal["ok", "refused", "raised"]
+    verdict: LoginVerdict
+    landed: bool | None = None
+    migration: LegacySlotMigration | None = field(default=None, repr=False)
+    advisories: tuple[Advisory, ...] = ()
+    error_text: str = ""
+    error_type: str = ""
+    error_reason: Literal["", "timeout", "missing_browser", "other"] = ""
+    missing_module: str = ""
+
+
+def resolve_login_callable(plugin: CLIPluginProtocol) -> Callable[..., Any] | None:
+    """Return the login callable for a plugin, or None if login is not available.
+
+    Checks two sources in order:
+    1. A user-defined ``login()`` method (not decorated as a CLI command).
+    2. A declarative ``login_config`` that can generate a login method.
+
+    Args:
+        plugin: Plugin instance to inspect.
+
+    Returns:
+        A callable that accepts a credentials dict, or None.
+    """
+    login = login_method(plugin)
+    if login is not None:
+        return login
+    if has_declarative_login(plugin):
+        login_func = generate_login_method(plugin)
+        LOG.debug("declarative_login_generated", plugin=plugin.site_name)
+        return login_func
+    return None
+
+
+def accepts_headless(login_callable: Callable[..., Any]) -> bool:
+    """True when the login callable takes a ``headless`` kwarg (generated logins do)."""
+    return "headless" in _accepted_login_kwargs(login_callable, headless=None)
+
+
+def absent_browser_module(plugin: CLIPluginProtocol) -> str | None:
+    """The browser module *plugin*'s login needs and this environment lacks, or None.
+
+    A login generated from ``login_config`` drives a browser; a hand-written
+    ``login()`` may be plain requests, so only the generated one is checked.
+    """
+    if login_method(plugin) is None and has_declarative_login(plugin):
+        return _distribution.absent_browser_module(getattr(plugin, "backend", ""))
+    return None
+
+
+def prepare_login(
+    plugin: CLIPluginProtocol, credentials: dict[str, str], *, label: str = ""
+) -> PreparedLogin:
+    """Work out the session a login writes, and deal with a slot named after a secret.
+
+    Args:
+        plugin: The plugin to sign in with.
+        credentials: The resolved login fields.
+        label: The account label for the session name, already validated. Empty
+            derives it from the credentials.
+    """
+    say = _Advisories()
+    # The operating identity: derived from the RESOLVED credentials.
+    identifier, derived_label = derive_account_identity(credentials)
+    label = label or derived_label or ""
+    target_name = join_session_name(plugin.session_name, label) if label else plugin.session_name
+    migration = _migrate_legacy_slot(plugin, credentials, target_name, identifier, say)
+    # The one pre-attempt metadata fetch; the comparison and the
+    # emission happen only after a successful login. A storage hiccup
+    # must not stop a login over an advisory warning.
+    try:
+        stored_before = get_session_metadata(target_name)
+    except Exception as exc:  # noqa: BLE001 (advisory read; never blocks login)
+        LOG.warning(
+            "session_metadata_lookup_failed",
+            session=target_name,
+            error=str(exc),
+            exc_type=type(exc).__name__,
+        )
+        stored_before = None
+    return PreparedLogin(
+        plugin=plugin,
+        credentials=credentials,
+        target_name=target_name,
+        identifier=identifier,
+        migration=migration,
+        stored_before=stored_before,
+        advisories=tuple(say.items),
+    )
+
+
+def sign_in(
+    prepared: PreparedLogin,
+    login_callable: Callable[..., Any],
+    *,
+    headless: bool | None = None,
+    observe_mode: str = "off",
+    while_signing_in: contextlib.AbstractContextManager[Any] | None = None,
+) -> LoginOutcome:
+    """Run *login_callable* for *prepared* and return how it ended.
+
+    The saves graftpunk holds are written only when the login did not return
+    False or raise. ``KeyboardInterrupt`` and ``SystemExit`` pass through.
+
+    Args:
+        prepared: What :func:`prepare_login` returned.
+        login_callable: What :func:`resolve_login_callable` returned.
+        headless: Overrides ``LoginConfig.headless`` when not None.
+        observe_mode: The ``--observe`` mode the login records under.
+        while_signing_in: Entered for the sign-in and its saves, and left before
+            anything is logged or checked about them (gp's spinner).
+    """
+    plugin = prepared.plugin
+    target_name = prepared.target_name
+    identifier = prepared.identifier
+    # A hand-written ``login(credentials)`` does not declare observe_mode, so
+    # _accepted_login_kwargs rightly drops it -- and then nothing told
+    # ``browser_session()`` the option was set, and ``--observe full`` wrote
+    # no run at all for such a plugin (#411). The plugin instance carries it
+    # instead, which needs no change to any plugin's signature.
+    #
+    # Narrowed to SitePlugin, which is where the attribute lives, rather
+    # than adding it to CLIPluginProtocol: that protocol is @runtime_checkable
+    # and discover_all_plugins() validates instances against it, so a data
+    # member there would make any plugin not derived from SitePlugin fail
+    # discovery. Nothing is lost -- browser_session() is a SitePlugin method,
+    # so only a SitePlugin can ever read this.
+    if isinstance(plugin, SitePlugin):
+        plugin.observe_mode = observe_mode
+    login_kwargs = _accepted_login_kwargs(
+        login_callable,
+        headless=headless,
+        observe_mode=observe_mode,
+        session_name=target_name,
+        account_identifier=identifier,
+    )
+    verdict = LoginVerdict()
+    try:
+        with (
+            recording_login_verdict(verdict),
+            while_signing_in or contextlib.nullcontext(),
+            operating_session(target_name, identifier),
+            login_saves() as write_saves,
+        ):
+            result = login_callable(prepared.credentials, **login_kwargs)
+            # An awaitable back means an async login, whatever shape the callable
+            # had (an async def, a sync wrapper or callable object around one, or
+            # a custom awaitable), so it is run here rather than read as an
+            # unexpected return.
+            if inspect.isawaitable(result):
+                # Suppress asyncio "Loop ... is closed" warning that fires when
+                # asyncio.run() closes the event loop while nodriver's subprocess
+                # handlers are still pending. Suppression covers the entire
+                # asyncio.run() call because the warning fires during shutdown,
+                # which is inseparable from the run() call itself.
+                from graftpunk.logging import suppress_asyncio_noise
+
+                with suppress_asyncio_noise():
+                    result = asyncio.run(_awaited(result))
+            if result is not False:
+                write_saves()
+
+        if result is False:
+            return LoginOutcome("refused", verdict, migration=prepared.migration)
+        if result is not True:
+            LOG.warning(
+                "login_unexpected_return",
+                plugin=plugin.site_name,
+                result_type=type(result).__name__,
+                result=repr(result),
+            )
+    except Exception as exc:  # noqa: BLE001 (the caller decides what a failed login does)
+        module = _distribution.missing_browser_module(exc)
+        if module is None:
+            LOG.exception(
+                "plugin_login_failed",
+                plugin=plugin.site_name,
+                error=str(exc),
+                exc_type=type(exc).__name__,
+            )
+        return LoginOutcome(
+            "raised",
+            verdict,
+            migration=prepared.migration,
+            error_text=str(exc),
+            error_type=type(exc).__name__,
+            error_reason=(
+                "missing_browser"
+                if module is not None
+                else ("timeout" if _is_timeout(exc) else "other")
+            ),
+            missing_module=module or "",
+        )
+    return _after_success(prepared, verdict)
+
+
+def _after_success(prepared: PreparedLogin, verdict: LoginVerdict) -> LoginOutcome:
+    """Check what a login that succeeded saved, and finish with a slot it supersedes.
+
+    Advisory only: the login has already succeeded, so nothing here can turn it
+    into a failed one. Each step gets its own try, so a storage hiccup in one
+    costs that step's message alone.
+    """
+    plugin = prepared.plugin
+    target_name = prepared.target_name
+    identifier = prepared.identifier
+    stored_before = prepared.stored_before
+    migration = prepared.migration
+    say = _Advisories()
+    landed: bool | None = None
+    legacy_record = _holds_legacy_record(plugin, target_name, stored_before)
+    try:
+        # A 1.24.0 record of a secret is replaced below; naming it in a
+        # "recorded for" warning would print the secret (#293).
+        if not legacy_record:
+            _warn_if_slot_changes_hands_post(stored_before, identifier, target_name, say)
+        # What prepare_login computed, not what landed: compare the slot across
+        # the login, since the one pre-attempt fetch already captured it.
+        # Existence alone would not answer it: a hand-written login caching
+        # under self.session_name by hand now writes the bare base (#174),
+        # and if the target slot happened to exist already from an earlier
+        # login, an existence test would stay silent while the user keeps
+        # using a stale session. A pre-attempt fetch that failed leaves
+        # stored_before None; a slot that exists afterwards is then taken as
+        # landed, because nothing here can prove otherwise.
+        say.info(f"Session name: {target_name}")
+        stored_after = get_session_metadata(target_name)
+        landed = stored_after is not None and (
+            stored_before is None
+            or stored_after.get("modified_at") != stored_before.get("modified_at")
+        )
+        if not landed:
+            LOG.warning(
+                "login_cached_outside_target_slot",
+                plugin=plugin.site_name,
+                target=target_name,
+            )
+            say.warn(
+                f"Nothing was written to '{target_name}' by this login. If it "
+                "caches by hand, call cache_login_session(self, session) or "
+                "accept session_name and account_identifier keyword arguments."
+            )
+    except Exception as exc:  # noqa: BLE001 (advisory output: the login already succeeded)
+        LOG.warning(
+            "post_login_advisory_failed",
+            stage="target_slot_check",
+            plugin=plugin.site_name,
+            session=target_name,
+            error=str(exc),
+            exc_type=type(exc).__name__,
+        )
+
+    if migration is not None and migration.action == "superseded":
+        migration = _finish_superseded(plugin, migration, say, landed=landed is True)
+    if legacy_record:
+        _replace_legacy_record(plugin, target_name, identifier, say)
+    return LoginOutcome(
+        "ok", verdict, landed=landed, migration=migration, advisories=tuple(say.items)
+    )
+
+
+def _is_timeout(exc: BaseException) -> bool:
+    """Whether *exc*, or an exception that led to it, is a timeout.
+
+    By class name, since the browser and HTTP libraries each have a class of
+    their own and the browser ones may not be installed.
+    """
+    return any(
+        cls.__name__ in _TIMEOUT_CLASS_NAMES for link in _chain(exc) for cls in type(link).__mro__
+    )
+
+
+def _chain(exc: BaseException) -> Iterator[BaseException]:
+    """*exc*, then what led to it, followed as ``_distribution.missing_browser_module`` does."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        yield current
+        current = current.__cause__ or current.__context__
+
+
+def _accepted_login_kwargs(login_callable: Callable[..., Any], **candidates: Any) -> dict[str, Any]:
+    """Keep only the kwargs ``login_callable`` declares as optional (or ``**kwargs``).
+
+    Generated declarative logins accept ``headless`` and ``observe_mode``; a
+    plugin's hand-written ``login(credentials)`` usually does not, and must
+    not receive arguments it never asked for. A same-named *required*
+    positional parameter does not count either: it would receive ``None``
+    for an unset flag, which is not what such a signature means.
+    """
+    try:
+        params = inspect.signature(login_callable).parameters
+    except (TypeError, ValueError):
+        return {}
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return dict(candidates)
+    return {
+        k: v
+        for k, v in candidates.items()
+        if k in params
+        and (
+            params[k].kind is inspect.Parameter.KEYWORD_ONLY
+            or params[k].default is not inspect.Parameter.empty
+        )
+    }
+
+
+async def _awaited(awaitable: Any) -> Any:
+    """*awaitable*'s result: ``asyncio.run`` takes only a coroutine, and a login may
+    return any awaitable."""
+    return await awaitable
+
+
+def _warn_if_slot_changes_hands_post(
+    stored: dict[str, Any] | None,
+    incoming_identifier: str | None,
+    session_name: str,
+    say: _Advisories,
+) -> None:
+    """Warn when a successful login overwrote a slot recorded for another account.
+
+    The pure compare/emit half: :func:`prepare_login` performs the one
+    pre-attempt metadata fetch, and :func:`sign_in` calls this only after success.
+    Both identifiers must be present and unequal; a missing identifier on either
+    side never warns (legacy slots, refresh writes). Note ``get_session_metadata`` returns
+    ``dict | None`` (cache.py:222) -- read with ``.get``, never ``getattr``.
+    """
+    if not incoming_identifier:
+        return
+    stored_id = stored.get("account_identifier") if stored else None
+    if stored_id and stored_id != incoming_identifier:
+        LOG.warning(
+            "session_slot_changing_account",
+            session=session_name,
+            stored=stored_id,
+            incoming=incoming_identifier,
+        )
+        say.warn(
+            f"Session '{session_name}' was recorded for {stored_id}; this login "
+            f"replaces it as {incoming_identifier}."
+        )
+
+
+def _migrate_legacy_slot(
+    plugin: CLIPluginProtocol,
+    credentials: dict[str, str],
+    target_name: str,
+    identifier: str | None,
+    say: _Advisories,
+) -> LegacySlotMigration | None:
+    """Deal with the slot graftpunk 1.24.0 named after a secret for these credentials (#293).
+
+    Runs before the login attempt (see
+    :func:`graftpunk.session_migration.migrate_legacy_account_slot`); a stale
+    slot that must wait for the login is finished by :func:`_finish_superseded`.
+    Advisory: a failure is logged and the login goes on. The old name is never
+    printed or logged, since it holds the secret.
+    """
+    try:
+        migration = migrate_legacy_account_slot(
+            plugin.session_name,
+            credentials,
+            SECRET_KEYWORDS,
+            target_name=target_name,
+            identifier=identifier,
+            observe_base_dir=OBSERVE_BASE_DIR,
+            environ=os.environ,
+            cwd=Path.cwd(),
+            existing_names=list_sessions,
+        )
+    except Exception as exc:  # noqa: BLE001 (a migration hiccup must not block a login)
+        LOG.warning(
+            "legacy_account_slot_migration_failed",
+            plugin=plugin.site_name,
+            session=target_name,
+            exc_type=type(exc).__name__,
+        )
+        return None
+    if migration is not None:
+        _report_before_login(migration, say)
+    return migration
+
+
+def _report_before_login(migration: LegacySlotMigration, say: _Advisories) -> None:
+    """What the pre-login step did, naming the field and never the old name."""
+    target_name = migration.new_name
+    source = f"the {migration.source_field} field, which is not an account identifier"
+    if migration.action == "superseded":
+        if migration.problem:
+            say.warn(migration.problem)
+    else:
+        _report_slot_outcome(migration, say)
+    if migration.leftovers:
+        base = split_session_name(target_name)[0]
+        one = migration.leftovers == 1
+        count = "Another session" if one else f"{migration.leftovers} sessions"
+        say.warn(
+            f"{count} of {base} cached by graftpunk 1.24.0 or earlier "
+            f"{'is' if one else 'are'} named after {source}, and gp cannot tell which "
+            f"account {'it belongs' if one else 'each belongs'} to, so it leaves "
+            f"{'it' if one else 'them'} alone. To remove one you no longer use, find its "
+            "name with: gp session list, then run: gp session clear <name>"
+        )
+
+
+def _finish_superseded(
+    plugin: CLIPluginProtocol, migration: LegacySlotMigration, say: _Advisories, *, landed: bool
+) -> LegacySlotMigration:
+    """Delete a superseded stale slot once the login has written its slot (#293). Advisory."""
+    try:
+        finished = finish_superseded_slot(
+            migration, landed=landed, observe_base_dir=OBSERVE_BASE_DIR, cwd=Path.cwd()
+        )
+    except Exception as exc:  # noqa: BLE001 (advisory: the login already succeeded)
+        LOG.warning(
+            "legacy_account_slot_migration_failed",
+            plugin=plugin.site_name,
+            session=migration.new_name,
+            exc_type=type(exc).__name__,
+        )
+        return migration
+    _report_slot_outcome(finished, say)
+    return finished
+
+
+def _report_slot_outcome(migration: LegacySlotMigration, say: _Advisories) -> None:
+    """What happened to the stale slot, if anything, and the pins that named it."""
+    target_name = migration.new_name
+    why = (
+        f"its name came from the {migration.source_field} field, which is not an account identifier"
+    )
+    if migration.action == "renamed":
+        say.info(f"Renamed this account's earlier session to '{target_name}': {why}.")
+    elif migration.action == "deleted":
+        say.info(f"Removed this account's earlier session: {why}.")
+    elif migration.action == "kept" and migration.problem:
+        say.warn(migration.problem)
+        return
+    else:
+        return
+    if migration.pin_updated:
+        say.info(f"Updated {SESSION_FILE_NAME} here to {target_name}.")
+    if migration.env_pinned:
+        say.warn(f"GRAFTPUNK_SESSION names the old session; set it to {target_name}.")
+    say.info(f"If another directory pins the old session, run there: gp session use {target_name}")
+
+
+def _holds_legacy_record(
+    plugin: CLIPluginProtocol, target_name: str, stored: dict[str, Any] | None
+) -> bool:
+    """Whether *target_name* records a secret 1.24.0 took for the account (#293).
+
+    That includes a slot whose own name is the recorded value: its record is
+    kept, but it is still a secret, so it is not printed either. A check that
+    fails answers True: it only withholds a warning that would otherwise print
+    the recorded value, and the replacement after the login checks again.
+    """
+    try:
+        return legacy_secret_field_of(plugin) is not None and records_legacy_secret(stored)
+    except Exception as exc:  # noqa: BLE001 (advisory: never blocks a login)
+        LOG.warning("legacy_record_check_failed", exc_type=type(exc).__name__)
+        return True
+
+
+def _replace_legacy_record(
+    plugin: CLIPluginProtocol, target_name: str, identifier: str | None, say: _Advisories
+) -> None:
+    """After a successful login: make sure *target_name* no longer records a 1.24.0 secret."""
+    try:
+        secret_field = legacy_secret_field_of(plugin)
+        replace_legacy_record(target_name, identifier, secret_field=secret_field)
+        metadata = get_session_metadata(target_name)
+    except Exception as exc:  # noqa: BLE001 (advisory: the login already succeeded)
+        LOG.warning(
+            "legacy_account_record_not_replaced",
+            session=target_name,
+            exc_type=type(exc).__name__,
+        )
+        say.warn(
+            f"Could not replace the account recorded on '{target_name}' by an earlier "
+            "graftpunk; the next successful login tries again."
+        )
+        return
+    if records_legacy_secret(metadata):
+        # Only a slot named after its own record gets here: it keeps the record.
+        return
+    say.info(
+        f"Replaced the account recorded on '{target_name}': it came from the "
+        f"{secret_field} field, which is not an account identifier."
+    )
