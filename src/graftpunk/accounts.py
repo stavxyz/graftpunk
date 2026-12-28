@@ -1,0 +1,299 @@
+"""The accounts file: the sign-in details of each named account of a site.
+
+::
+
+    [mysite.store1]
+    username = "alice@example.com"
+    password = "$(your-secret-tool read mysite/store1)"
+
+The file is read, and an account's commands are run, once for each login: nothing
+here is remembered between two calls. No error, log line, or ``repr`` made here
+holds a value from the file, and an error holds no output of a command. The log
+does hold a failed command's error output, without the account's known secrets.
+
+An :class:`~graftpunk.exceptions.AccountError` is raised after the handler that
+found the problem has ended, never inside it: the original error can hold the
+document or a command's output, and would stay on the new one as its context.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import stat
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from graftpunk import paths, plugins
+from graftpunk.command_values import command_in, run_command
+from graftpunk.exceptions import AccountError
+from graftpunk.logging import get_logger, log_secrets
+from graftpunk.observe.run import Redaction
+from graftpunk.plugins.cli_plugin import CLIPluginProtocol
+from graftpunk.plugins.login_fields import resolve_login_fields
+from graftpunk.plugins.names import plugin_names
+from graftpunk.session_identity import validate_account_label
+
+LOG = get_logger(__name__)
+
+# The end of tomllib's message. What comes before it can quote the document.
+_TOML_POSITION_RE = re.compile(r"\(at (line \d+, column \d+|end of document)\)\Z")
+
+
+@dataclass(frozen=True)
+class AccountValue:
+    """One value of an account: the text to use, or the command that prints it."""
+
+    text: str = field(repr=False)
+    command: str | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class AccountsFile:
+    """What the accounts file held when it was read.
+
+    Attributes:
+        path: Where it was read from, or would have been.
+        blocks: The document: a table for each site, holding a table for each account.
+    """
+
+    path: Path
+    blocks: dict[str, Any] = field(repr=False)
+
+    def sites(self) -> list[str]:
+        """The names of the blocks that hold at least one account."""
+        return [name for name, block in self.blocks.items() if _accounts_in(block)]
+
+
+def _accounts_in(block: Any) -> dict[str, dict[str, Any]]:
+    """The tables in *block*, whether or not their names are usable ones."""
+    if not isinstance(block, dict):
+        return {}
+    return {name: table for name, table in block.items() if isinstance(table, dict)}
+
+
+def _is_usable(name: str) -> bool:
+    try:
+        validate_account_label(name)
+    except ValueError:
+        return False
+    return True
+
+
+def parse_value(text: str) -> AccountValue:
+    """Tell a command from a text value.
+
+    A value that is wholly ``$(...)`` is a command. Single quotes are taken off
+    only when what they hold is wholly ``$(...)``, which is how such a text is
+    written. Any other value is kept exactly as it is.
+    """
+    command = command_in(text)
+    if command is not None:
+        return AccountValue(text, command)
+    if len(text) > 1 and text[0] == text[-1] == "'" and command_in(text[1:-1]) is not None:
+        return AccountValue(text[1:-1])
+    return AccountValue(text)
+
+
+def read_accounts_file() -> AccountsFile:
+    """Read the accounts file (:func:`graftpunk.paths.accounts_path`).
+
+    The path is opened once and read to its end, so it can name a descriptor. A
+    regular file that others can open logs ``accounts_file_permissive_mode``. The
+    default file not existing is no accounts.
+
+    Raises:
+        AccountError: The file cannot be read, is not UTF-8, or is not valid TOML,
+            or ``GRAFTPUNK_ACCOUNTS_FILE`` names one that does not exist.
+    """
+    path = paths.accounts_path()
+    data, problem = _read(path)
+    if problem:
+        raise AccountError(f"Cannot read the accounts file {path}: {problem}.")
+    if data is None:
+        return AccountsFile(path, {})
+    blocks, problem = _parse(data)
+    if problem:
+        raise AccountError(f"The accounts file {path} is {problem}.")
+    return AccountsFile(path, blocks)
+
+
+def _read(path: Path) -> tuple[bytes | None, str]:
+    """The bytes of *path*, or None and why not. No reason when it may be absent."""
+    try:
+        with path.open("rb") as handle:
+            mode = os.fstat(handle.fileno()).st_mode
+            data = handle.read()
+    except OSError as exc:
+        named = bool(os.environ.get(paths.ACCOUNTS_FILE_ENV))
+        # A link to nowhere is a file somebody made, so its accounts are unknown.
+        if isinstance(exc, FileNotFoundError) and not named and not path.is_symlink():
+            return None, ""
+        return None, exc.strerror or type(exc).__name__
+    if stat.S_ISREG(mode) and mode & 0o077:
+        LOG.warning(
+            "accounts_file_permissive_mode",
+            path=str(path),
+            mode=oct(stat.S_IMODE(mode)),
+            hint="expected 0600 file permissions",
+        )
+    return data, ""
+
+
+def _parse(data: bytes) -> tuple[dict[str, Any], str]:
+    """The document in *data*, or an empty one and what is wrong with it."""
+    try:
+        return tomllib.loads(data.decode("utf-8-sig")), ""
+    except UnicodeDecodeError:
+        return {}, "not UTF-8 text"
+    except (ValueError, RecursionError) as exc:
+        # tomllib lets int()'s ValueError and a RecursionError through as they
+        # are, and those give no position.
+        position = _TOML_POSITION_RE.search(str(exc))
+        if position is None:
+            return {}, "not valid TOML"
+        where = position.group(1).replace("end of document", "the end of the file")
+        return {}, f"not valid TOML: the problem is at {where}"
+
+
+def block_for(plugin: CLIPluginProtocol, accounts: AccountsFile) -> str | None:
+    """The name of the block that holds *plugin*'s accounts, or None.
+
+    That is its ``site_name``, then its ``session_name``, whichever first has an
+    account, so two plugins that share one saved session can share accounts.
+
+    Raises:
+        AccountError: A block is named for an alias of *plugin*, or one of its own
+            blocks holds details but no account. Going on without the block would
+            sign in with other details than the ones in the file.
+    """
+    site = plugin.site_name
+    own = dict.fromkeys((site, plugin.session_name))
+    names = plugin_names(plugins.discover_all_plugins())
+    for name in accounts.blocks:
+        if name not in own and names.resolve(name) is plugin:
+            raise AccountError(
+                f"In the accounts file {accounts.path}, [{name}] is named for an alias of "
+                f"{site}. Name each account [{site}.<account>].",
+                site=site,
+            )
+    for name in own:
+        block = accounts.blocks.get(name)
+        if _accounts_in(block):
+            return name
+        if block is not None and block != {}:
+            raise AccountError(
+                f"In the accounts file {accounts.path}, [{name}] holds details without an "
+                f"account name. Write them under [{name}.<account>], such as [{name}.store2].",
+                site=site,
+            )
+    return None
+
+
+def account_credentials(
+    plugin: CLIPluginProtocol, label: str, accounts: AccountsFile
+) -> dict[str, str]:
+    """The login fields of *plugin*'s account *label*, its commands run.
+
+    Every field is checked before any command runs, and they all come from the
+    account: nothing is taken from the variables. A key that is not a login field
+    logs ``account_unknown_field``.
+
+    Raises:
+        AccountError: There is no such account, or one of its fields is missing,
+            empty, or not text, or has a command that fails or prints nothing.
+            :func:`block_for` raises it too.
+    """
+    site = plugin.site_name
+    block = block_for(plugin, accounts)
+    if block is None:
+        raise AccountError(
+            f"The accounts file {accounts.path} has no accounts for {site}.",
+            site=site,
+            account=label,
+        )
+    found = _accounts_in(accounts.blocks[block])
+    if label not in found or not _is_usable(label):
+        raise AccountError(
+            f"The accounts file {accounts.path} has no account {label!r} for {site}. "
+            + _names_in(found),
+            site=site,
+            account=label,
+        )
+    account = found[label]
+    fields = resolve_login_fields(plugin)
+    for key in account:
+        if key not in fields:
+            LOG.warning(
+                "account_unknown_field",
+                path=str(accounts.path),
+                site=site,
+                account=label,
+                field=key,
+            )
+
+    def stopped(name: str, problem: str) -> AccountError:
+        return AccountError(
+            f"The {name} of [{block}.{label}] in the accounts file {accounts.path} {problem}.",
+            site=site,
+            account=label,
+            field=name,
+        )
+
+    values: dict[str, AccountValue] = {}
+    for name in fields:
+        value = account.get(name)
+        if value is None:
+            raise stopped(name, "is missing")
+        if not isinstance(value, str):
+            raise stopped(name, "is not text: put it in quotes")
+        if not value:
+            raise stopped(name, "is empty")
+        values[name] = parse_value(value)
+
+    credentials = {name: value.text for name, value in values.items() if value.command is None}
+    for name, value in values.items():
+        if value.command is None:
+            continue
+        # The other details of this account are the ones a failing command can show.
+        with log_secrets(Redaction.from_credentials(credentials).secrets):
+            output, problem = _run(
+                value.command, path=str(accounts.path), site=site, account=label, field=name
+            )
+        if problem:
+            raise stopped(name, problem)
+        credentials[name] = output
+    return {name: credentials[name] for name in fields}
+
+
+def _names_in(found: dict[str, Any]) -> str:
+    """Which accounts there are, for a message about one that is not."""
+    usable = [name for name in found if _is_usable(name)]
+    texts = [f"It has: {', '.join(usable)}."] if usable else []
+    texts += [
+        f"{name!r} is not a usable account name: use lowercase letters, digits, '-' and '_'."
+        for name in found
+        if name not in usable
+    ]
+    return " ".join(texts)
+
+
+def _run(command: str, **where: str) -> tuple[str, str]:
+    """What *command* printed, or an empty text and what went wrong, which is logged
+    with *where*."""
+    try:
+        result = run_command(command)
+    except (OSError, ValueError) as exc:
+        # By type alone: the text of a UnicodeDecodeError shows bytes of the output.
+        LOG.error("account_command_failed", exc_type=type(exc).__name__, **where)
+        if isinstance(exc, UnicodeDecodeError):
+            return "", "has a command whose output is not text"
+        return "", "has a command that could not be run"
+    if result.value:
+        return result.value, ""
+    LOG.error("account_command_failed", returncode=result.returncode, stderr=result.stderr, **where)
+    if result.value is None:
+        return "", f"has a command that failed with status {result.returncode}"
+    return "", "has a command that printed nothing"

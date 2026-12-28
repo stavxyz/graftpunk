@@ -86,6 +86,8 @@ def isolated_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
     # Set environment variable for config directory
     monkeypatch.setenv("GRAFTPUNK_CONFIG_DIR", str(config_dir))
+    # It would name the developer's own accounts file, outside that directory.
+    monkeypatch.delenv("GRAFTPUNK_ACCOUNTS_FILE", raising=False)
 
     from graftpunk import workstation_env
     from graftpunk.config import reset_settings

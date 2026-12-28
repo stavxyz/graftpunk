@@ -234,3 +234,26 @@ class TestOneResolver:
             if e["event"].startswith("workstation_env_command_")
         ]
         assert events == [("workstation_env_command_unsupported_for_field", "GRAFTPUNK_CONFIG_DIR")]
+
+
+class TestAccountsPath:
+    def test_it_is_beside_the_workstation_env_file(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("GRAFTPUNK_CONFIG_DIR", str(tmp_path))
+        assert paths.accounts_path() == tmp_path / "accounts.toml"
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            ("/etc/acme.toml", Path("/etc/acme.toml")),
+            ("~/acme.toml", Path("home/acme.toml")),
+            ("acme.toml", Path("cwd/acme.toml")),
+            ("", Path("config/accounts.toml")),
+        ],
+    )
+    def test_the_variable_names_another(self, value, expected, monkeypatch, tmp_path):
+        (tmp_path / "cwd").mkdir()
+        monkeypatch.chdir(tmp_path / "cwd")
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        monkeypatch.setenv("GRAFTPUNK_CONFIG_DIR", str(tmp_path / "config"))
+        monkeypatch.setenv(paths.ACCOUNTS_FILE_ENV, value)
+        assert paths.accounts_path() == tmp_path / expected

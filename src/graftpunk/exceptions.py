@@ -213,6 +213,36 @@ class UnexpectedResponseError(CommandError):
         super().__init__(f"{method} {path} returned {content_type or 'no content type'}, not JSON")
 
 
+class LoginError(GraftpunkError):
+    """A login to a named account did not end with a saved session.
+
+    Attributes:
+        site: The plugin's ``site_name``, or empty when the problem is not one site's.
+        account: The account's name, or empty likewise.
+    """
+
+    def __init__(self, message: str, *, site: str = "", account: str = "") -> None:
+        super().__init__(message)
+        self.site = site
+        self.account = account
+
+
+class AccountError(LoginError):
+    """An account is missing or incomplete, or the accounts file cannot be read.
+
+    No sign-in was attempted.
+
+    Attributes:
+        field: The login field that has no usable value, when that is the problem.
+    """
+
+    def __init__(
+        self, message: str, *, site: str = "", account: str = "", field: str | None = None
+    ) -> None:
+        super().__init__(message, site=site, account=account)
+        self.field = field
+
+
 class KeepaliveError(GraftpunkError):
     """Raised when a keepalive operation fails."""
 
