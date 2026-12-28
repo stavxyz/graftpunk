@@ -22,7 +22,7 @@ After this change the sign-in details of each account have a name, and `gp mysit
 ## Not goals
 
 - Storing secrets in an encrypted form. A value can be a command that asks a secret manager, as in `gp config` today.
-- Settings that belong to a plugin (#74), or a default account for commands. `gp session use` and `GP_SESSION` already choose the session.
+- Settings that belong to a plugin (#74), or a default account for commands. `gp session use` and `GRAFTPUNK_SESSION` already choose the session.
 - Named accounts in environment variables. The file is the only source of them.
 
 ## Approaches
@@ -46,10 +46,11 @@ username = "bob@example.com"
 password = "$(your-secret-tool read mysite/store2)"
 ```
 
-- The first name is the plugin's `site_name`, as typed after `gp`. The second is the account name, with the rule `--as` already has (`[a-z0-9][a-z0-9_-]*`).
+- The first name is the plugin's `site_name`, not an alias of it. The second is the account name, with the rule `--as` already has (`[a-z0-9][a-z0-9_-]*`).
 - The keys are the plugin's login fields. A value is text. One that is wholly `$(...)` is a command, run through `/bin/sh` when a login needs it and at no other time. The classification is the env file's own (`workstation_env._classify`), so a value in single quotes inside the string stays literal.
 - Two plugins that share one saved session (the same `session_name`) can share accounts: when a plugin has no block of its own under `site_name`, the block named for its `session_name` is used.
-- The file is read once per process and path. A mode open to others logs a warning, as for the env file.
+- A block named for an alias stops an `--as` login of that plugin, and the message gives the name to use. `gp config accounts list` marks a block that belongs to no installed plugin.
+- The file is read, and its commands are run, once for each login. A program that runs for days gets a changed password at its next login, and a path or a descriptor used twice never gives the first file's accounts. A mode open to others logs a warning, as for the env file.
 
 ### In a container or a CI job
 
@@ -61,14 +62,14 @@ username = "$(printenv STORE2_USERNAME)"
 password = "$(cat /run/secrets/store2_password)"
 ```
 
-A program that keeps the details itself can write a file for one login and point `GRAFTPUNK_ACCOUNTS_FILE` at it, including a `/dev/fd/N` path, since the file is opened once and read to its end.
+A program that keeps the details itself can write a file for one login and point `GRAFTPUNK_ACCOUNTS_FILE` at it, including a `/dev/fd/N` path, since a login opens the file once and reads it to its end.
 
 ## What a login does
 
 | Command | The site has no accounts in the file | The site has accounts |
 |---|---|---|
 | `gp mysite login` | As today | As today: the variables, then a prompt |
-| `gp mysite login --as store2` | As today: `--as` only names the session | Uses `store2`, or stops when there is no `store2` |
+| `gp mysite login --as store2` | As today: `--as` only names the session. When the file has accounts for other sites, the login first says that it has none for this one and that the variables are used | Uses `store2`, or stops when there is no `store2` |
 
 For a named account:
 
@@ -97,25 +98,43 @@ from graftpunk import login_account
 session_name = login_account("mysite", "store2", headless=True)
 ```
 
-- It does what the command does, with the same code: the account's credentials, the target session, the saved session kept until the login reports success, and the legacy slot handling. It returns the name of the saved session, for `GraftpunkClient`.
-- It never prompts and never prints.
-- An account that is missing or incomplete raises `AccountError`; a refused login raises `LoginFailedError` with the reason and the page. Neither message holds a value.
+- It does what the command does, with the same code: the account's credentials, the target session, the saved session kept until the login reports success (for the saves graftpunk holds, see below), and the legacy slot handling. It returns the name of the saved session, for `GraftpunkClient`.
+- graftpunk itself never prompts and never prints here. What a plugin's own `login()` does is the plugin's.
+- Every failure is a `LoginError`, in three kinds, so that a program can tell what to do next:
+  - `AccountError`: the account is missing or incomplete, or the file cannot be read. No sign-in was attempted.
+  - `LoginRefusedError`: the login reported failure (it returned False). It carries the reason and the page, when they are known.
+  - `LoginInterruptedError`: the login raised (a timeout, a browser that stopped, a missing browser package). The original error is its cause.
+- A login that reports success and saves nothing under the account's session raises `LoginError`: a returned name always has a session this login wrote. The command warns and exits 0 there, as today.
 - It is a blocking call. From a running event loop it raises an error that says to use a thread.
 - An account is required. A program that uses the variables already has its credentials.
 
 The shared part moves out of `cli/login_commands.py` into a module of its own, which the command and the call both use. The command keeps the prompts, the messages, and the exit statuses.
 
-## Keeping values out of logs
+## A plugin with its own `login()`
 
-- No log line, error, or listing holds a value. A failed command's error output is logged as the env file's is today.
-- An observe run of a login is scrubbed of the credentials it used, as today. A run of any other command is scrubbed of the text values of every account of that site. A command value is not run for this, so it is not known there, as today.
+Named accounts work the same for it: it is handed the account's credentials. Two protections depend on how it is written, today and after this change:
+
+- The saved session is held until the login reports success when the plugin signs in through `browser_session()`. A `login()` that calls `cache_session` or `cache_login_session` itself saves at once.
+- Its observe run is scrubbed by the shape of what is posted, not by the values, since `browser_session()` is not given the credentials.
+
+The documentation of `login_account` says both. Changing them is not part of this work.
+
+## Keeping secrets out of logs
+
+"Secret" here is a field whose name graftpunk already treats as one (password, secret, token, or key). An account's identifier, such as a username or an email address, is recorded, printed, and logged as today.
+
+- No listing holds any value, secret or not.
+- No log line or error holds a secret. This is partly new: the login command prints and logs a failed login's exception text, its traceback, and an unexpected return value as they come. They are scrubbed of the login's secrets, for logins with and without `--as`.
+- A run of a command that is not a login is scrubbed of the text values of every account of that site. A command value is not run for this, so it is not known there, as today.
 
 ## Testing
 
 - The table above, each stop with its message and status, and that no stop starts a browser or changes a stored session.
 - That a named login never reads the variables: with both present, and with the account's password missing.
-- The call and the command give the same stored session, and a failed one leaves it as it was.
-- A sentinel secret appears in no log, error, listing, or observe run.
+- The call and the command give the same stored session, and a failed one leaves it as it was, for a generated login and for one that uses `browser_session()`.
+- Two logins in one process from two files at the same path each use their own file.
+- Each kind of error from the call, and that its text and its cause's logged text hold no secret.
+- A sentinel secret appears in no log, error, or listing, nor in the observe run of a generated login, including when the login raises an error that holds it.
 - With no file, the present login tests pass unchanged.
 - By hand before release: two accounts of a local sign-in page, through the command and the call.
 
