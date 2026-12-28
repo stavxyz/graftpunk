@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import copy
 import datetime
+import html
 import html.parser
 import json
 import os
@@ -19,6 +21,7 @@ from typing import Any
 
 from requests.utils import requote_uri
 
+from graftpunk._safe_text import visible_text
 from graftpunk.har.documents import names_a_password as names_a_password
 from graftpunk.logging import get_logger
 from graftpunk.observe.storage import ObserveStorage, replacing, write_private_file
@@ -97,36 +100,71 @@ def make_run_id() -> str:
     return datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}"
 
 
+def _utf8(text: str) -> bytes:
+    """*text* in UTF-8, for any str: a byte that was not UTF-8 when Python read it
+    (an environment variable's, held as a lone surrogate) is that byte again, and
+    text with any other surrogate is encoded as it stands."""
+    try:
+        return text.encode("utf-8", "surrogateescape")
+    except UnicodeEncodeError:
+        return text.encode("utf-8", "surrogatepass")
+
+
+_PERCENT_ESCAPE = re.compile(r"%[0-9A-F]{2}")
+
+
 def _secret_forms(secret: str) -> set[str]:
     """Every encoding of ``secret`` that can appear on the wire in a login flow,
-    or in a log line's text."""
+    or in a log line's text. Never raises."""
+    # Log lines and pages show a lone surrogate as U+FFFD.
+    shown = visible_text(secret)
+    return _written_forms(secret) | (_written_forms(shown) if shown != secret else set())
+
+
+def _written_forms(secret: str) -> set[str]:
     # As Python's repr writes it inside a str's repr (alone, or in a
     # container's or an object's repr): "\\", control and non-printable
     # characters escaped, and "'" escaped when the whole string holds both
     # quote kinds. Python escapes each character on its own.
     in_repr = "".join(repr(character)[1:-1] for character in secret)
-    return {
-        secret,
-        in_repr,
-        in_repr.replace("'", "\\'"),
-        urllib.parse.quote_plus(secret),
-        urllib.parse.quote(secret, safe=""),
+    in_html = html.escape(secret)
+    raw = _utf8(secret)
+    in_url = {
+        urllib.parse.quote_plus(raw),
+        urllib.parse.quote(raw, safe=""),
         # With its default arguments, which leave "/" raw.
-        urllib.parse.quote(secret),
-        # Twice: a return URL inside a return URL.
-        urllib.parse.quote(urllib.parse.quote(secret, safe=""), safe=""),
-        json.dumps(secret)[1:-1],
-        base64.b64encode(secret.encode()).decode(),
-        # What requests makes of a value put into the URL string itself (a
-        # path segment, or a query written into the URL): "/", "@", "!" and
-        # the like stay raw, a space or "|" is percent-encoded.
-        requote_uri(secret),
+        urllib.parse.quote(raw),
         # What a browser's HTML form posts: the WHATWG URL Standard's
         # application/x-www-form-urlencoded serializer (section 5.2) leaves only
         # ASCII letters and digits and "*-._" raw, writes a space as "+", and
         # percent-encodes "~", which quote_plus leaves raw. From the spec, not
         # checked against live Chrome.
-        urllib.parse.quote_plus(secret, safe="*").replace("~", "%7E"),
+        urllib.parse.quote_plus(raw, safe="*").replace("~", "%7E"),
+    }
+    with contextlib.suppress(UnicodeEncodeError):
+        # What requests makes of a value put into the URL string itself (a
+        # path segment, or a query written into the URL): "/", "@", "!" and
+        # the like stay raw, a space or "|" is percent-encoded. It has no form
+        # for a lone surrogate.
+        in_url.add(requote_uri(secret))
+    # Some servers write the escapes in lower case.
+    in_url |= {_PERCENT_ESCAPE.sub(lambda m: m.group().lower(), form) for form in in_url}
+    # Twice: a return URL inside a return URL.
+    once = urllib.parse.quote(raw, safe="")
+    lowered = _PERCENT_ESCAPE.sub(lambda m: m.group().lower(), once)
+    return in_url | {
+        secret,
+        in_repr,
+        in_repr.replace("'", "\\'"),
+        urllib.parse.quote(once, safe=""),
+        urllib.parse.quote(lowered, safe=""),
+        json.dumps(secret)[1:-1],
+        base64.b64encode(raw).decode(),
+        # HTML has two spellings of each quote, and text outside an attribute
+        # may leave quotes raw.
+        in_html,
+        in_html.replace("&quot;", "&#34;").replace("&#x27;", "&#39;"),
+        html.escape(secret, quote=False),
     }
 
 
@@ -299,7 +337,7 @@ class _Scrubber:
         redaction = as_redaction(redact)
         forms = tuple(_redaction_forms(redaction.identifiers))
         # Bytes are matched as latin-1 text, one character per byte.
-        byte_forms = tuple(f.encode("utf-8").decode("latin-1") for f in forms)
+        byte_forms = tuple(_utf8(f).decode("latin-1") for f in forms)
         return cls(
             secret_forms=tuple(_redaction_forms(redaction.secrets)),
             identifier_forms=forms,
@@ -308,7 +346,9 @@ class _Scrubber:
             identifier_bytes_re=(
                 re.compile("|".join(re.escape(f) for f in byte_forms)) if forms else None
             ),
-            basic_values=_kept_secrets(redaction.everything),
+            basic_values=tuple(
+                form for s in _kept_secrets(redaction.everything) for form in (s, visible_text(s))
+            ),
         )
 
     def __bool__(self) -> bool:
@@ -368,7 +408,7 @@ def _scrub_bytes(raw: bytes, ordered: list[str]) -> bytes:
     login with a file part, say) is not left in it. The mask keeps the length,
     so a length-prefixed binary format keeps its offsets.
     """
-    for form in sorted({f.encode("utf-8") for f in ordered}, key=len, reverse=True):
+    for form in sorted({_utf8(f) for f in ordered}, key=len, reverse=True):
         if form in raw:
             raw = raw.replace(form, b"*" * len(form))
     return raw
