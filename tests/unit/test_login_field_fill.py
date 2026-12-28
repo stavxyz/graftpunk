@@ -436,7 +436,8 @@ class TestPublicWaitForElement:
         tab = MagicMock()
         tab.query_selector = AsyncMock(side_effect=[None, found])
 
-        assert await wait_for_element(tab, "#account", timeout=0.05) is found
+        # Under the interval between looks (0.5 s), with room for a slow first look.
+        assert await wait_for_element(tab, "#account", timeout=0.4) is found
 
     @pytest.mark.asyncio
     async def test_an_element_that_never_appears_raises(self) -> None:
