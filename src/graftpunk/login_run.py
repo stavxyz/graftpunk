@@ -103,6 +103,7 @@ class PreparedLogin:
         migration: What was done about a slot graftpunk 1.24.0 named after a secret.
         stored_before: The metadata *target_name* had before the attempt, or None when
             it had none or it could not be read.
+        stored_before_known: Whether it could be read.
         advisories: Messages to show before the login runs.
     """
 
@@ -113,6 +114,7 @@ class PreparedLogin:
     migration: LegacySlotMigration | None = field(repr=False)
     stored_before: dict[str, Any] | None = field(repr=False)
     advisories: tuple[Advisory, ...] = ()
+    stored_before_known: bool = True
 
 
 @dataclass(frozen=True)
@@ -151,7 +153,7 @@ def login_secrets(credentials: Mapping[str, str]) -> tuple[str, ...]:
     return Redaction.from_credentials(credentials).secrets
 
 
-def _secrets_put_in(credentials: Mapping[Any, Any]) -> tuple[str, ...]:
+def secrets_put_in(credentials: Mapping[Any, Any]) -> tuple[str, ...]:
     """:func:`login_secrets` of the dict as the login left it: a value it trimmed or
     a one-time code it added. Only text, since a login may keep anything there."""
     return login_secrets(
@@ -256,6 +258,7 @@ def _prepare_login(
     # The one pre-attempt metadata fetch; the comparison and the
     # emission happen only after a successful login. A storage hiccup
     # must not stop a login over an advisory warning.
+    stored_before_known = True
     try:
         stored_before = get_session_metadata(target_name)
     except Exception as exc:  # noqa: BLE001 (advisory read; never blocks login)
@@ -266,6 +269,7 @@ def _prepare_login(
             exc_type=type(exc).__name__,
         )
         stored_before = None
+        stored_before_known = False
     return PreparedLogin(
         plugin=plugin,
         credentials=credentials,
@@ -274,6 +278,7 @@ def _prepare_login(
         migration=migration,
         stored_before=stored_before,
         advisories=tuple(say.items),
+        stored_before_known=stored_before_known,
     )
 
 
@@ -308,9 +313,9 @@ def sign_in(
         except SystemExit as exc:
             code = exc.code
         else:
-            return _scrubbed_outcome(outcome, secrets + _secrets_put_in(prepared.credentials))
+            return _scrubbed_outcome(outcome, secrets + secrets_put_in(prepared.credentials))
         # Outside the handler, or Python would hang the original on it as its context.
-        raise SystemExit(_scrubbed_exit_code(code, secrets + _secrets_put_in(prepared.credentials)))
+        raise SystemExit(_scrubbed_exit_code(code, secrets + secrets_put_in(prepared.credentials)))
 
 
 def _sign_in(
@@ -374,7 +379,7 @@ def _sign_in(
         if result is False:
             return LoginOutcome("refused", verdict, migration=prepared.migration)
         if result is not True:
-            with log_secrets(_secrets_put_in(prepared.credentials)):
+            with log_secrets(secrets_put_in(prepared.credentials)):
                 LOG.warning(
                     "login_unexpected_return",
                     plugin=plugin.site_name,
@@ -387,7 +392,7 @@ def _sign_in(
         # would leave with this one, and its secret, as its context.
         error_text = safe_text(exc) or type(exc).__name__
         if module is None:
-            with log_secrets(_secrets_put_in(prepared.credentials)):
+            with log_secrets(secrets_put_in(prepared.credentials)):
                 LOG.exception(
                     "plugin_login_failed",
                     plugin=plugin.site_name,
@@ -403,7 +408,7 @@ def _sign_in(
             error_reason=(
                 "missing_browser"
                 if module is not None
-                else ("timeout" if _is_timeout(exc) else "other")
+                else ("timeout" if is_timeout(exc) else "other")
             ),
             missing_module=module or "",
         )
@@ -475,7 +480,7 @@ def _after_success(prepared: PreparedLogin, verdict: LoginVerdict) -> LoginOutco
     )
 
 
-def _is_timeout(exc: BaseException) -> bool:
+def is_timeout(exc: BaseException) -> bool:
     """Whether *exc*, or an exception that led to it, is a timeout.
 
     By class name, since the browser and HTTP libraries each have a class of

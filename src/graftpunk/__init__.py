@@ -46,10 +46,15 @@ from graftpunk.client import GraftpunkClient
 from graftpunk.config import GraftpunkSettings, get_settings
 from graftpunk.encryption import decrypt_data, encrypt_data, get_encryption_key
 from graftpunk.exceptions import (
+    AccountError,
     AmbiguousSessionError,
     BrowserError,
     EncryptionError,
     GraftpunkError,
+    LoginError,
+    LoginInterruptedError,
+    LoginNotSavedError,
+    LoginRefusedError,
     MissingEncryptionKeyError,
     NewerSessionRecord,
     RealSessionClassUnavailable,
@@ -61,6 +66,71 @@ from graftpunk.exceptions import (
 )
 from graftpunk.graftpunk_session import get_role_headers, list_roles, register_role
 from graftpunk.storage.base import SessionMetadata, SessionStorageBackend
+
+
+def login_account(site: str, account: str, *, headless: bool | None = None) -> str:
+    """Sign in to a named account of the accounts file and return its session's name.
+
+    It does what ``gp <site> login --as <account>`` does for an account of that file,
+    without printing or asking for anything::
+
+        name = login_account("mysite", "store2", headless=True)
+        with GraftpunkClient("mysite", session=name) as client:
+            ...
+
+    The file is read, and the account's commands are run, once for each call. No detail
+    comes from the environment variables of a login without an account.
+
+    The call blocks until the login has ended. Calls from several threads of a process
+    run one at a time. From a coroutine, call it in a thread
+    (``await asyncio.to_thread(login_account, "mysite", "store2")``).
+
+    Two protections depend on how a plugin's own ``login()`` is written:
+
+    - The session saved before is kept until the login reports success when the plugin
+      signs in through ``browser_session()``. A ``login()`` that calls ``cache_session``
+      or ``cache_login_session`` itself replaces it at once, even if it then fails.
+    - An observe run that ``browser_session()`` records is scrubbed by the shape of what
+      is posted, and not by the account's values, which it is not given.
+
+    graftpunk itself prints nothing here; what a plugin's own code prints, or logs with
+    the standard library, is the plugin's. graftpunk's warnings go to its log, those
+    about the saved session as ``login_advisory``.
+
+    Args:
+        site: The plugin's ``site_name``, or one of its aliases.
+        account: The account's name in the accounts file.
+        headless: Whether the login's browser is headless. None leaves it to the
+            plugin. A login that does not take the choice logs
+            ``login_headless_ignored``.
+
+    Returns:
+        The name of the session this login saved, for :class:`GraftpunkClient`.
+
+    Raises:
+        AccountError: The account is missing or incomplete, or the accounts file cannot
+            be read. No sign-in was attempted.
+        LoginRefusedError: The login reported failure. ``reason`` and ``url`` say why and
+            on which page, when they are known.
+        LoginInterruptedError: The login raised or called ``sys.exit``, or its session
+            could not be stored. ``reason`` tells a timeout and a missing browser package
+            from the rest.
+        LoginNotSavedError: The login reported success, but it saved nothing under the
+            account's session, or the store could not be read to confirm that it did.
+        PluginError: There is no such site, it has no login, or its plugin cannot be read.
+        ValueError: *account* cannot be the name of an account.
+        RuntimeError: The call came from a running event loop.
+
+        The first four are each a :class:`LoginError`, with ``site`` and ``account``, and
+        are safe to log: they hold no secret of the login and no reference to the
+        original error, whose traceback is in graftpunk's log without the secrets. A
+        secret shorter than three characters is not recognized.
+    """
+    # Imported here: importing graftpunk loads no login code.
+    from graftpunk.login_api import login_account as run_login
+
+    return run_login(site, account, headless=headless)
+
 
 # The one owner of how graftpunk describes itself inside the package. The gp --help
 # banner and the gp version panel derive from these; the module docstring above
@@ -147,6 +217,7 @@ __all__ = [
     "LONG_DESCRIPTION",
     # Python API
     "GraftpunkClient",
+    "login_account",
     # Session management
     "BrowserSession",
     "create_stealth_driver",
@@ -183,8 +254,13 @@ __all__ = [
     "get_settings",
     # Exceptions
     "GraftpunkError",
+    "AccountError",
     "AmbiguousSessionError",
     "BrowserError",
+    "LoginError",
+    "LoginInterruptedError",
+    "LoginNotSavedError",
+    "LoginRefusedError",
     "SessionExpiredError",
     "SessionNotFoundError",
     "EncryptionError",
