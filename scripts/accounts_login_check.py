@@ -14,8 +14,8 @@ signs in to ``store1`` with ``gp mysite login --as store1`` and to ``store2`` wi
 - no password is in anything the logins printed or logged, at gp's ``-vv`` too;
 - every Chrome it started has ended.
 
-No site is contacted, and nothing outside the temporary directory is written but
-Chrome's own temporary profiles. Chrome starts once for each of the three logins that
+No site is contacted, and nothing outside the temporary directory is written; Chrome's
+own temporary profiles are in it too. Chrome starts once for each of the three logins that
 get that far, with ``--use-mock-keychain --password-store=basic``. Run it after a
 change to how a login finds its credentials, runs, or saves its session.
 
@@ -26,6 +26,7 @@ Exit 0 when every check is kept, 1 when one is not.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import shlex
@@ -175,19 +176,20 @@ class Check:
         self.accounts.touch(mode=0o600)
         self.secret = scratch / "store2_password"
         self.secret.write_text(ACCOUNTS["store2"][1] + "\n", encoding="utf-8")
-        # graftpunk has no setting for Chrome's switches. exec keeps the process id, so
-        # the file names each Chrome itself.
+        # graftpunk has no setting for Chrome's switches.
         launcher = scratch / "chrome"
         launcher.write_text(
-            f"#!/bin/sh\necho $$ >> {shlex.quote(str(self.started))}\n"
+            f"#!/bin/sh\necho started >> {shlex.quote(str(self.started))}\n"
             f'exec {shlex.quote(chrome)} {" ".join(SWITCHES)} "$@"\n',
             encoding="utf-8",
         )
         launcher.chmod(0o700)
         self.scratch = scratch
+        (scratch / "t").mkdir()
         self.env = {
-            **{k: os.environ[k] for k in ("PATH", "TMPDIR", "LANG", "DISPLAY") if k in os.environ},
+            **{k: os.environ[k] for k in ("PATH", "LANG", "DISPLAY") if k in os.environ},
             "HOME": str(scratch),
+            "TMPDIR": str(scratch / "t"),
             "GRAFTPUNK_CONFIG_DIR": str(config),
             "GRAFTPUNK_BROWSER_EXECUTABLE_PATH": str(launcher),
             # The Chromes other programs left on this machine are not this check's to end.
@@ -245,8 +247,9 @@ class Check:
     def whoami(self, account: str) -> dict[str, str]:
         return self.program(PROGRAM_WHOAMI, f"mysite@{account}")
 
-    def chromes(self) -> list[int]:
-        return [int(pid) for pid in self.started.read_text().split()]
+    def launched(self) -> int:
+        """How many times Chrome was started."""
+        return len(self.started.read_text().split())
 
     def report(self, what: str, kept: bool, found: object = "") -> None:
         self.failed += not kept
@@ -256,26 +259,30 @@ class Check:
         print(f"{'ok  ' if kept else 'FAIL'} {what}" + ("" if kept else f": {found}"), flush=True)
 
 
-def running(pid: int) -> bool:
-    """Whether *pid* is still a Chrome of this check, and not a later process's."""
-    listed = subprocess.run(  # noqa: S603
-        ["ps", "-ww", "-o", "args=", "-p", str(pid)],  # noqa: S607
+def running_in(scratch: Path) -> list[int]:
+    """The processes whose command line names *scratch*: Chrome's name its profile."""
+    listed = subprocess.run(
+        ["ps", "-ww", "-eo", "pid=,args="],  # noqa: S607
         capture_output=True,
         text=True,
         errors="replace",
-        check=False,
+        check=True,
     )
-    return all(switch in listed.stdout for switch in SWITCHES)
+    return [int(line.split()[0]) for line in listed.stdout.splitlines() if str(scratch) in line]
 
 
-def left_running(pids: list[int]) -> list[int]:
-    """Those of *pids* that have not ended after a few seconds, which it then ends."""
+def end_left_running(scratch: Path) -> int:
+    """End what still runs in *scratch* after a few seconds, and return how many that was."""
     deadline = time.monotonic() + 5
-    while (left := [pid for pid in pids if running(pid)]) and time.monotonic() < deadline:
+    while (left := running_in(scratch)) and time.monotonic() < deadline:
         time.sleep(0.5)
     for pid in left:
-        os.kill(pid, signal.SIGKILL)
-    return left
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+    # The directory cannot be removed while a process still writes to it.
+    while running_in(scratch) and time.monotonic() < deadline + 10:
+        time.sleep(0.2)
+    return len(left)
 
 
 def check(site: Check) -> None:
@@ -296,11 +303,16 @@ def check(site: Check) -> None:
     refused = got == {"raised": "LoginRefusedError"}
     site.report("a wrong password raises LoginRefusedError", refused, got)
 
-    launched = len(site.chromes())
+    launched = site.launched()
+    printed_before = len(site.printed)
     site.write_accounts(store1=store1, store2=None)
     status = site.gp_login("store2")
-    site.report("a missing password exits 2", status == 2, f"exit {status}")
-    more = len(site.chromes()) - launched
+    # Without spaces, since gp wraps its message. A usage error exits 2 too.
+    said = "".join(site.printed[printed_before:].split())
+    named = "Thepasswordof[mysite.store2]" in said and "ismissing" in said
+    found = f"exit {status}, and the field was {'' if named else 'not '}named"
+    site.report("a missing password is named, and exits 2", status == 2 and named, found)
+    more = site.launched() - launched
     site.report("and starts no browser", more == 0, f"{more} started")
 
     after = site.whoami("store2")
@@ -308,6 +320,9 @@ def check(site: Check) -> None:
     site.report("store2's session is as it was saved", kept, f"{saved['store2']}, now {after}")
     shown = sum(spelling in site.printed for spelling in SPELLINGS)
     site.report("no password in any output", shown == 0, f"{shown} spellings found")
+    # Without it, the line above would hold for an error that has nothing to hide.
+    hidden = "refused=***REDACTED***" in site.printed
+    site.report("the refused one was hidden in the error", hidden, "the error does not show it")
 
 
 def main() -> int:
@@ -318,18 +333,20 @@ def main() -> int:
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Site)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
+    # In /tmp and not in TMPDIR, whose path on macOS is so long that the path of Chrome's
+    # socket below it would pass the system's limit.
+    with tempfile.TemporaryDirectory(prefix="gp-", dir="/tmp") as directory:  # noqa: S108
+        scratch = Path(directory).resolve()
         origin = f"http://127.0.0.1:{server.server_port}"
         chrome = str(find_chrome_executable())
-        site = Check(Path(directory).resolve(), origin, chrome, headful=headful)
+        site = Check(scratch, origin, chrome, headful=headful)
         try:
             check(site)
         finally:
-            pids = site.chromes()
-            left = left_running(pids)
+            left = end_left_running(scratch)
             server.shutdown()
-        ended = not left and len(pids) == LOGINS
-        found = f"{len(pids)} started, {len(left)} had to be ended"
+        ended = left == 0 and site.launched() == LOGINS
+        found = f"{site.launched()} started, {left} processes had to be ended"
         site.report(f"one Chrome for each of the {LOGINS} logins, and all have ended", ended, found)
     return 1 if site.failed else 0
 
