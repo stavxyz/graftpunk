@@ -10,13 +10,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from structlog.testing import capture_logs
 
-from graftpunk import accounts, paths
+from graftpunk import accounts, paths, workstation_env
 from graftpunk.accounts import (
     AccountsFile,
     AccountValue,
     account_credentials,
     block_for,
+    has_account,
     parse_value,
     read_accounts_file,
 )
@@ -310,6 +312,91 @@ def test_a_field_without_a_value_stops_and_names_it(
     assert "password" in str(error)
     assert "store2" in str(error)
     assert "from-the-variables" not in str(error)
+
+
+@pytest.mark.parametrize(
+    ("written", "text", "lines"),
+    [
+        ('"$(printf secret) "', "$(printf secret) ", 1),
+        ('"""\n$(printf secret)\n"""', "$(printf secret)\n", 1),
+        ("\"'$(printf secret)'\"", "$(printf secret)", 0),
+        ('"$(printf secret)"', "secret", 0),
+        ('"plain"', "plain", 0),
+    ],
+    ids=["space", "newline", "quoted", "command", "plain"],
+)
+def test_a_text_that_holds_a_command_is_used_as_text_with_a_warning(
+    written: str, text: str, lines: int, write: Callable[..., Path]
+) -> None:
+    write(f'[mysite.store2]\nusername = "bob"\npassword = {written}\n')
+    with capture_logs() as logs:
+        assert credentials()["password"] == text
+    found = [e for e in logs if e["event"] == "account_partial_substitution_unsupported"]
+    assert [(e["site"], e["account"], e["field"]) for e in found] == [
+        ("mysite", "store2", "password")
+    ] * lines
+    assert "secret" not in repr(found)
+
+
+@pytest.mark.parametrize("variable", [None, ""])
+def test_a_path_given_as_a_command_is_an_error(
+    variable: str | None,
+    write: Callable[..., Path],
+    isolated_config: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = write('[mysite.store2]\nusername = "bob"\npassword = "x"\n')
+    env = isolated_config / "env"
+    env.write_text(f"GRAFTPUNK_ACCOUNTS_FILE=$(echo {path})\n")
+    env.chmod(0o600)
+    if variable is not None:
+        monkeypatch.setenv("GRAFTPUNK_ACCOUNTS_FILE", variable)
+    workstation_env._invalidate_cache()
+    with pytest.raises(AccountError, match="GRAFTPUNK_ACCOUNTS_FILE .* command"):
+        read_accounts_file()
+
+    monkeypatch.setenv("GRAFTPUNK_ACCOUNTS_FILE", str(path))
+    assert read_accounts_file().sites() == ["mysite"]
+
+
+@pytest.mark.parametrize(
+    ("label", "text", "found"),
+    [
+        ("store2", '[mysite.store2]\npassword = "$(touch ran)"\n', True),
+        ("store3", '[mysite.store2]\nusername = "bob"\n', False),
+        ("store2", '[other.store2]\nusername = "bob"\n', False),
+        ("store2", '[shop.store2]\nusername = "bob"\n', False),
+        ("store2", "[broken", False),
+        ("Store2", '[mysite.Store2]\nusername = "bob"\n', False),
+    ],
+)
+def test_has_account(
+    label: str,
+    text: str,
+    found: bool,
+    write: Callable[..., Path],
+    installed: Callable[..., None],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    plugin = MySite()
+    installed(plugin)
+    write(text)
+    assert has_account(plugin, label) is found
+    assert not (tmp_path / "ran").exists()
+
+
+def test_has_account_leaves_a_pipe_for_the_login(monkeypatch: pytest.MonkeyPatch) -> None:
+    read_end, write_end = os.pipe()
+    try:
+        os.write(write_end, b'[mysite.store2]\nusername = "bob"\n')
+        os.close(write_end)
+        monkeypatch.setenv("GRAFTPUNK_ACCOUNTS_FILE", f"/dev/fd/{read_end}")
+        assert has_account(MySite(), "store2") is False
+        assert read_accounts_file().sites() == ["mysite"]
+    finally:
+        os.close(read_end)
 
 
 def test_a_failed_command_gives_its_status_and_logs_its_output(

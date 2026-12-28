@@ -5,15 +5,16 @@ reads no markup and wraps nothing, and through :func:`_shown`. No value is ever
 printed and no command is run.
 """
 
+from pathlib import Path
 from typing import Any
 
 import typer
 
 from graftpunk import console as gp_console
-from graftpunk import paths
 from graftpunk.accounts import (
     AccountsFile,
     BlockUse,
+    accounts_file_path,
     accounts_in,
     block_uses,
     ensure_accounts_file,
@@ -52,13 +53,13 @@ def list_cmd() -> None:
 @accounts_app.command("path")
 def path_cmd() -> None:
     """Print the accounts file's path."""
-    typer.echo(str(paths.accounts_path()))
+    typer.echo(str(_path_or_exit()))
 
 
 @accounts_app.command("edit")
 def edit_cmd() -> None:
     """Open the accounts file in $VISUAL, else $EDITOR, else vi."""
-    path = paths.accounts_path()
+    path = _path_or_exit()
     try:
         ensure_accounts_file(path)
         exit_code = open_in_editor(path)
@@ -66,6 +67,14 @@ def edit_cmd() -> None:
         gp_console.error(str(exc))
         raise typer.Exit(1) from exc
     raise typer.Exit(exit_code)
+
+
+def _path_or_exit() -> Path:
+    try:
+        return accounts_file_path()
+    except AccountError as exc:
+        gp_console.error(_shown(str(exc)))
+        raise typer.Exit(1) from None
 
 
 def _lines(accounts: AccountsFile) -> list[str]:
@@ -81,12 +90,22 @@ def _lines(accounts: AccountsFile) -> list[str]:
     for site, tables in found.items():
         lines.append("  ".join([_shown(site), *_marks(accounts.blocks[site], uses[site])]))
         for name, account in tables.items():
-            details = [f"{_shown(key)} {_kind(value)}" for key, value in account.items()]
+            details = _details(account, uses[site].fields)
             if not is_usable(name):
                 details.insert(0, "(not a usable name)")
             details = details or ["(no details)"]
             lines.append("  ".join([f"  {_shown(name):<{width}}", *details]))
     return lines
+
+
+def _details(account: dict[str, Any], fields: tuple[str, ...]) -> list[str]:
+    """Each key of *account*, and what a login that needs *fields* makes of it. With no
+    *fields*, nothing is known of that login."""
+    details = []
+    for key, value in account.items():
+        mark = " (not a login field)" if fields and key not in fields else ""
+        details.append(f"{_shown(key)} {_kind(value)}{mark}")
+    return details + [f"{_shown(name)} [missing]" for name in fields if name not in account]
 
 
 def _marks(block: Any, use: BlockUse) -> list[str]:

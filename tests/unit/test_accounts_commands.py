@@ -13,9 +13,10 @@ import pytest
 from click.testing import Result
 from typer.testing import CliRunner
 
+from graftpunk import workstation_env
 from graftpunk.accounts import block_for, ensure_accounts_file, read_accounts_file
 from graftpunk.cli.main import app
-from graftpunk.plugins import SitePlugin, discover_all_plugins
+from graftpunk.plugins import LoginConfig, LoginStep, SitePlugin, discover_all_plugins
 
 SENTINEL = "s3nt!nel-pass"
 NO_PLUGIN = "(no installed plugin has this name)"
@@ -45,6 +46,43 @@ class AcmeAdmin(SitePlugin):
 class Acme(SitePlugin):
     site_name = "acme"
     base_url = "https://acme.example"
+
+
+class SignsIn(SitePlugin):
+    site_name = "mysite"
+    session_name = "mysite"
+    base_url = "https://mysite.example"
+    aliases = ("shop",)
+
+    def login(self, credentials: dict[str, str]) -> bool:
+        return True
+
+
+class SignsInWithPin(SitePlugin):
+    """Shares the accounts of ``SignsIn``, and needs a PIN too."""
+
+    site_name = "mysite-reports"
+    session_name = "mysite"
+    base_url = "https://mysite.example"
+    login_config = LoginConfig(
+        steps=[LoginStep(fields={"username": "#u", "pin": "#p"}, submit="#go")], url="/login"
+    )
+
+
+class BrokenConfig(SitePlugin):
+    site_name = "broken"
+    session_name = "broken"
+    base_url = "https://broken.example"
+
+    def login(self, credentials: dict[str, str]) -> bool:
+        return True
+
+
+def _no_login_config(self: BrokenConfig) -> None:
+    raise RuntimeError("no login config today")
+
+
+BrokenConfig.login_config = property(_no_login_config)  # type: ignore[assignment]
 
 
 class BrokenSession(SitePlugin):
@@ -133,6 +171,55 @@ def test_the_kind_of_a_value_is_the_one_a_login_sees(
         "mysite",
         f"  store1  password {shown}",
     ]
+
+
+def test_a_field_a_login_misses_or_does_not_know_is_marked(
+    write: Callable[[str], Path], installed: Callable[..., None]
+) -> None:
+    installed(SignsIn())
+    assert listed(
+        '[mysite.store1]\nusername = "a"\npasword = "y"\n[mysite.store2]\n'
+        '[mysite.store3]\nusername = "a"\npassword = "y"\n[shop.store4]\nother = "z"\n',
+        write,
+    ) == [
+        "mysite",
+        "  store1  username [set]  pasword [set] (not a login field)  password [missing]",
+        "  store2  username [missing]  password [missing]",
+        "  store3  username [set]  password [set]",
+        "shop  (an alias: use mysite)",
+        "  store4  other [set]",
+    ]
+
+
+def test_the_fields_are_those_of_every_login_that_uses_the_block(
+    write: Callable[[str], Path], installed: Callable[..., None]
+) -> None:
+    installed(SignsIn(), SignsInWithPin(), BrokenConfig())
+    text = '[mysite.store1]\nusername = "a"\npassword = "y"\n[broken.store1]\nodd = "z"\n'
+    assert listed(text, write) == [
+        "mysite",
+        "  store1  username [set]  password [set]  pin [missing]",
+        "broken",
+        "  store1  odd [set]",
+    ]
+    text += '[mysite-reports.store1]\nusername = "a"\npin = "1"\n'
+    assert listed(text, write)[1] == "  store1  username [set]  password [set]"
+
+
+@pytest.mark.parametrize("command", ["list", "path", "edit"])
+def test_a_path_given_as_a_command_is_refused(
+    command: str, isolated_config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("VISUAL", "true")
+    env = isolated_config / "env"
+    env.write_text("GRAFTPUNK_ACCOUNTS_FILE=$(echo /elsewhere)\n")
+    env.chmod(0o600)
+    workstation_env._invalidate_cache()
+    result = run(command)
+    assert result.exit_code == 1
+    assert "GRAFTPUNK_ACCOUNTS_FILE" in result.stderr
+    assert result.stdout == ""
+    assert not (isolated_config / "accounts.toml").exists()
 
 
 def test_an_alias_block_names_the_right_one(write: Callable[[str], Path]) -> None:

@@ -27,13 +27,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from graftpunk import paths, plugins
+from graftpunk import paths, plugins, workstation_env
 from graftpunk.command_values import command_in, run_command
 from graftpunk.exceptions import AccountError
 from graftpunk.logging import get_logger, log_secrets
 from graftpunk.observe.run import Redaction
-from graftpunk.plugins.cli_plugin import CLIPluginProtocol
-from graftpunk.plugins.login_fields import resolve_login_fields
+from graftpunk.plugins.cli_plugin import CLIPluginProtocol, has_declarative_login
+from graftpunk.plugins.login_fields import has_login_method, resolve_login_fields
 from graftpunk.plugins.names import PluginNames, declared_aliases, plugin_names, session_base
 from graftpunk.session_identity import validate_account_label
 
@@ -99,8 +99,30 @@ def parse_value(text: str) -> AccountValue:
     return AccountValue(text)
 
 
+def accounts_file_path() -> Path:
+    """The path of the accounts file (:func:`graftpunk.paths.accounts_path`).
+
+    Raises:
+        AccountError: The path is a ``$(...)`` command in the workstation env file.
+            None is run for this setting, and to go on with the default file would
+            sign in with other details than the ones in the file that was meant.
+    """
+    name = paths.ACCOUNTS_FILE_ENV
+    try:
+        commands = workstation_env.load().command_entry_names()
+    except OSError:
+        # A directory that cannot be searched: reading the file in it says so.
+        commands = set()
+    if name in commands and not os.environ.get(name):
+        raise AccountError(
+            f"{name} is a $(...) command in {paths.workstation_env_path()}, and none is run "
+            "for this setting. Set it to the path itself."
+        )
+    return paths.accounts_path()
+
+
 def read_accounts_file() -> AccountsFile:
-    """Read the accounts file (:func:`graftpunk.paths.accounts_path`).
+    """Read the accounts file (:func:`accounts_file_path`).
 
     The path is opened once and read to its end, so it can name a descriptor. A
     regular file that others can open logs ``accounts_file_permissive_mode``. The
@@ -110,8 +132,9 @@ def read_accounts_file() -> AccountsFile:
         AccountError: The file cannot be read, is not UTF-8, or is not valid TOML;
             ``GRAFTPUNK_ACCOUNTS_FILE`` names one that does not exist; or a
             descriptor gives nothing or less than its whole file.
+            :func:`accounts_file_path` raises it too.
     """
-    path = paths.accounts_path()
+    path = accounts_file_path()
     data, problem = _read(path)
     if problem:
         raise AccountError(f"Cannot read the accounts file {path}: {problem}.")
@@ -225,11 +248,24 @@ class BlockUse:
         alias_of: The ``site_name`` to use instead, when it is an alias.
         passed_over_by: Each plugin that could use the block through its
             ``session_name`` and has one of its own, when no plugin uses the block.
+        fields: The login fields of the plugins that use the block. Empty when none
+            does, or when they cannot be read.
     """
 
     known: bool = True
     alias_of: str | None = None
     passed_over_by: tuple[str, ...] = ()
+    fields: tuple[str, ...] = ()
+
+
+def _fields_of_login(plugin: CLIPluginProtocol) -> tuple[str, ...]:
+    """The login fields of *plugin*, or none when it has no login or cannot say."""
+    try:
+        if has_login_method(plugin) or has_declarative_login(plugin):
+            return tuple(resolve_login_fields(plugin))
+    except Exception:  # noqa: BLE001, S110 - plugin boundary: a property may raise anything
+        pass
+    return ()
 
 
 def block_uses(accounts: AccountsFile) -> dict[str, BlockUse]:
@@ -248,7 +284,11 @@ def block_uses(accounts: AccountsFile) -> dict[str, BlockUse]:
             for plugin in sharing
         )
         sites = dict.fromkeys(plugin.site_name for plugin in sharing)
-        uses[name] = BlockUse(passed_over_by=tuple(sites) if passed_over else ())
+        users = [plugin for plugin in sharing if _selected_block(plugin, accounts) == name]
+        fields = dict.fromkeys(field for plugin in users for field in _fields_of_login(plugin))
+        uses[name] = BlockUse(
+            passed_over_by=tuple(sites) if passed_over else (), fields=tuple(fields)
+        )
     return uses
 
 
@@ -283,6 +323,22 @@ def block_for(plugin: CLIPluginProtocol, accounts: AccountsFile) -> str | None:
     return selected
 
 
+def has_account(plugin: CLIPluginProtocol, label: str) -> bool:
+    """Whether the accounts file has an account *label* for *plugin*.
+
+    No command is run. A file that cannot be read has none, and neither has one that
+    reading here would use up for a login.
+    """
+    if not is_usable(label) or _is_used_up_by_reading(paths.accounts_path()):
+        return False
+    try:
+        accounts = read_accounts_file()
+        block = block_for(plugin, accounts)
+    except AccountError:
+        return False
+    return block is not None and label in accounts_in(accounts.blocks[block])
+
+
 def account_credentials(
     plugin: CLIPluginProtocol, label: str, accounts: AccountsFile
 ) -> dict[str, str]:
@@ -291,7 +347,9 @@ def account_credentials(
     Every field is checked before any command runs, and they all come from the
     account: nothing is taken from the variables. A key that is not a login field
     logs ``account_unknown_field``, as does a detail beside the site's accounts, with
-    an empty ``account``.
+    an empty ``account``. A text that holds ``$(`` and was not quoted as one logs
+    ``account_partial_substitution_unsupported``: it may be a command with a stray
+    space or newline.
 
     Raises:
         AccountError: There is no such account, or one of its fields is missing,
@@ -351,6 +409,15 @@ def account_credentials(
         if not value:
             raise stopped(name, "is empty")
         values[name] = parse_value(value)
+        if values[name].command is None and values[name].text == value and "$(" in value:
+            LOG.warning(
+                "account_partial_substitution_unsupported",
+                path=str(accounts.path),
+                site=site,
+                account=label,
+                field=name,
+                hint="used as text: only a value that is $(...) from end to end is a command",
+            )
 
     credentials = {name: value.text for name, value in values.items() if value.command is None}
     for name, value in values.items():
