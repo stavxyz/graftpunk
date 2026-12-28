@@ -768,6 +768,14 @@ class LoginConfig:
             before the step acts, at whichever is smaller of it and 5 seconds.
         settle: Seconds to wait after the success signal, once the document has
             finished loading, before cookies are captured. Defaults to 1.0.
+        bot_check: Text the site shows when it checks for bots, such as in place of
+            its sign-in form. When the login raises and the page or one of its
+            same-origin frames shows the text (case and line breaks do not matter),
+            the login fails with a ``PluginError`` that says so, raised from the
+            login's own error, and logs ``login_blocked_by_bot_check``. graftpunk does
+            not answer the check. A login that returns False is not looked at. A
+            hand-written ``login()`` that uses ``browser_session()`` gets this too.
+            Empty string (default) looks for nothing.
     """
 
     steps: tuple[LoginStep, ...] | list[LoginStep]  # Always tuple after __post_init__
@@ -781,6 +789,7 @@ class LoginConfig:
     success_url: str = ""
     timeout: float = 30.0
     settle: float = 1.0
+    bot_check: str = ""
 
     def __post_init__(self) -> None:
         # Convert list to tuple for immutability and validate each element
@@ -809,6 +818,9 @@ class LoginConfig:
         # Validate success_url non-whitespace when non-empty
         if self.success_url and not self.success_url.strip():
             raise ValueError("LoginConfig.success_url must not be whitespace")
+        # Validate bot_check non-whitespace when non-empty
+        if self.bot_check and not self.bot_check.strip():
+            raise ValueError("LoginConfig.bot_check must not be whitespace")
         # Validate the post-submit poll budget and the settle pause. The type check
         # comes first: a string reached the comparison below as a raw TypeError from
         # the interpreter, and True passed it as the number 1, which is a one second
@@ -1398,7 +1410,9 @@ class SitePlugin:
         Handles browser creation, startup, cookie transfer, caching, and cleanup.
         On success (no exception), transfers cookies and caches session. Under
         ``gp <plugin> login`` it is stored only once ``login()`` succeeds.
-        On exception, quits browser without caching.
+        On exception, quits browser without caching. When the page then shows the
+        text of ``login_config.bot_check``, the exception leaves as the ``__cause__``
+        of a ``PluginError`` that says so.
 
         The session it caches carries the header roles (User-Agent, client
         hints and the other headers the browser sent) captured from the
@@ -1416,6 +1430,7 @@ class SitePlugin:
                 # ... custom login logic ...
         """
         from graftpunk import BrowserSession
+        from graftpunk.plugins.login_bot_check import bot_check_named_nodriver
         from graftpunk.plugins.login_capture import emulate_focus, start_login_capture
 
         session = BrowserSession(backend="nodriver", headless=False)
@@ -1455,7 +1470,8 @@ class SitePlugin:
             # None means it never started, so there is nothing to write and
             # ``save_observe_run`` would be handed a dead backend.
             observe_storage = made.get("storage") if header_capture is not None else None
-            yield session, tab
+            async with bot_check_named_nodriver(self, tab):
+                yield session, tab
             # Capture current URL before caching: the session's recorded domain
             # comes from it. nodriver's Tab.url is a copy that may predate the
             # login's last navigation, so only the page's own answer is used.
@@ -1516,7 +1532,9 @@ class SitePlugin:
         Handles browser creation, cookie transfer, caching, and cleanup.
         On success (no exception), transfers cookies and caches session. Under
         ``gp <plugin> login`` it is stored only once ``login()`` succeeds.
-        On exception, quits browser without caching.
+        On exception, quits browser without caching. When the page then shows the
+        text of ``login_config.bot_check``, the exception leaves as the ``__cause__``
+        of a ``PluginError`` that says so.
 
         Note: Unlike browser_session(), this does not navigate to base_url
         before yielding. The caller must navigate manually.
@@ -1535,6 +1553,7 @@ class SitePlugin:
                 # ... custom login logic ...
         """
         from graftpunk import BrowserSession
+        from graftpunk.plugins.login_bot_check import bot_check_named_selenium
         from graftpunk.plugins.login_capture import header_only_capture
 
         session = BrowserSession(backend="selenium", headless=False, performance_log=True)
@@ -1543,7 +1562,8 @@ class SitePlugin:
                 self,
                 lambda: header_only_capture("selenium", session.driver, None, record_console=False),
             )
-            yield session, session.driver
+            with bot_check_named_selenium(self, session.driver):
+                yield session, session.driver
             # Capture current URL before caching (used for domain display)
             try:
                 session.current_url = session.driver.current_url

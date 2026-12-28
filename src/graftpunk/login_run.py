@@ -155,7 +155,7 @@ class LoginOutcome:
     advisories: tuple[Advisory, ...] = ()
     error_text: str = ""
     error_type: str = ""
-    error_reason: Literal["", "timeout", "missing_browser", "other"] = ""
+    error_reason: Literal["", "timeout", "missing_browser", "bot_check", "other"] = ""
     missing_module: str = ""
 
 
@@ -458,12 +458,8 @@ def _sign_in(
             verdict,
             migration=prepared.migration,
             error_text=error_text,
-            error_type=type(exc).__name__,
-            error_reason=(
-                "missing_browser"
-                if module is not None
-                else ("timeout" if is_timeout(exc) else "other")
-            ),
+            error_type=type(_original(exc)).__name__,
+            error_reason="missing_browser" if module is not None else interruption_reason(exc),
             missing_module=module or "",
         )
     return _after_success(prepared, verdict)
@@ -544,6 +540,22 @@ def _after_success(prepared: PreparedLogin, verdict: LoginVerdict) -> LoginOutco
     return LoginOutcome(
         "ok", verdict, landed=landed, migration=migration, advisories=tuple(say.items)
     )
+
+
+def _original(exc: BaseException) -> BaseException:
+    """What the login raised: *exc*, or what it was raised from when it names a check
+    for bots in place of the login's own error."""
+    if isinstance(exc, PluginError) and exc._bot_check and exc.__cause__ is not None:
+        return exc.__cause__
+    return exc
+
+
+def interruption_reason(exc: BaseException) -> Literal["bot_check", "timeout", "other"]:
+    """Why a login raised *exc*. A check for bots is mostly found because a wait for the
+    form ran out, so it is looked for first."""
+    if any(isinstance(link, PluginError) and link._bot_check for link in _chain(exc)):
+        return "bot_check"
+    return "timeout" if is_timeout(exc) else "other"
 
 
 def is_timeout(exc: BaseException) -> bool:

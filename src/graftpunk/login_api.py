@@ -38,7 +38,7 @@ from graftpunk.login_run import (
     PreparedLogin,
     absent_browser_module,
     accepts_headless,
-    is_timeout,
+    interruption_reason,
     login_secrets,
     prepare_login,
     resolve_login_callable,
@@ -299,7 +299,7 @@ def _interrupted(
         f"The login to {site} as {account} did not finish: {text}",
         site=site,
         account=account,
-        reason="timeout" if is_timeout(exc) else "other",
+        reason=interruption_reason(exc),
         original_type=original_type,
     )
 

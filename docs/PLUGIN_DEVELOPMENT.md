@@ -2625,6 +2625,52 @@ hand.
 - `settle`: seconds to wait after the success signal and after the document
   finishes loading, before cookies are captured. Defaults to `1.0`. Unused when
   no success signal is configured.
+- `bot_check`: text the site shows when it checks for bots, such as in place of
+  its sign-in form. See [When the site checks for bots](#when-the-site-checks-for-bots).
+
+### When the site checks for bots
+
+A site can show a check for bots where its sign-in form should be. The login then
+fails because a field never appears, which reads like a broken selector. Copy a
+sentence that the site shows only then into `bot_check`:
+
+```python
+from graftpunk.plugins import LoginConfig, LoginStep
+
+login_config = LoginConfig(
+    steps=[LoginStep(fields={"username": "#user", "password": "#pass"}, submit="#go")],
+    failure="Invalid email or password.",
+    success="a.sign-out",
+    bot_check="One more check is required",
+)
+```
+
+When the login raises, graftpunk reads the page and its same-origin frames once for
+that text. Case and line breaks do not matter. If the text is there, the login's error
+says that the site showed a check for bots, `login_account` raises
+`LoginInterruptedError` with the reason `"bot_check"`, and the log gets the warning
+`login_blocked_by_bot_check` with the plugin's name and the page's URL without its
+query. Text in a frame of another origin, in a frame with `display: none`, or in a
+shadow root is not found.
+
+**Only a login that raises is looked at.** A check that the site shows after the submit
+mostly ends in a login that returns `False`, which `login_account` reports as
+`LoginRefusedError`. Set `success` or `success_url` as well: with neither, such a login
+can pass for a good one.
+
+graftpunk does not answer such a check and does not try again. Do not repeat the login
+in a loop: log in later. A generated nodriver login waits 30 seconds for its first
+field, so a person at a visible window can answer the check in that time. A generated
+Selenium login does not wait for a field, and its window closes at once.
+
+A hand-written `login()` gets the same when it uses `browser_session()` or
+`browser_session_sync()`. Set `login_config` on its plugin: `gp` calls the plugin's own
+`login()`, not the steps, but `LoginConfig` needs at least one, and `gp` asks for the
+fields that the steps name.
+
+**What the block raised becomes the `__cause__`** of the `PluginError` that names the
+check. Code around `browser_session()` that catches a type of its own no longer catches
+it when the page shows the text.
 
 ### Getting the signals right
 
@@ -3178,7 +3224,7 @@ A login that does not end with a saved session raises one of four errors. All ar
 |---|---|---|
 | `AccountError` | The account is missing or incomplete, or the file cannot be read. No sign-in was attempted. `field` names the field, when it is one field's problem | Correct the file. Trying again does not help, unless a command failed for a passing reason |
 | `LoginRefusedError` | The login ran and reported failure. `reason` and `url` say why and on which page, when that is known | Read `reason`. Do not repeat it in a loop: a wrong password can lock the account |
-| `LoginInterruptedError` | The login raised or called `sys.exit`, or its session could not be stored. `reason` is `"timeout"`, `"missing_browser"`, or `"other"`, and `original_type` names the original error. A field or a submit button that did not appear in time is a timeout, but not with the Selenium backend, which does not wait for one | Try again later after a timeout, and check the selector in the message if it comes back. Install the browser packages for `"missing_browser"`. Otherwise read graftpunk's log (stderr, unless the program has configured structlog), which has the traceback |
+| `LoginInterruptedError` | The login raised or called `sys.exit`, or its session could not be stored. `reason` is `"timeout"`, `"missing_browser"`, `"bot_check"`, or `"other"`, and `original_type` names the type of the error the login raised. A field or a submit button that did not appear in time is a timeout, but not with the Selenium backend, which does not wait for one | Try again later after a timeout, and check the selector in the message if it comes back. Install the browser packages for `"missing_browser"`. For `"bot_check"`, a person has to log in ([When the site checks for bots](#when-the-site-checks-for-bots)). Otherwise read graftpunk's log (stderr, unless the program has configured structlog), which has the traceback |
 | `LoginNotSavedError` | The login reported success, but nothing was saved under the account's session, or graftpunk could not confirm that it was | See below |
 
 ```python

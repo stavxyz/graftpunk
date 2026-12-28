@@ -24,6 +24,10 @@ from graftpunk.plugins.cli_plugin import cache_login_session
 # A patch on this module reaches only what login_engine itself calls
 # (_start_login_capture, _store_header_roles); _start_login_capture now calls
 # login_capture.header_only_capture and logs through login_capture.LOG.
+from graftpunk.plugins.login_bot_check import (
+    bot_check_named_nodriver,
+    bot_check_named_selenium,
+)
 from graftpunk.plugins.login_capture import (
     emulate_focus,
 )
@@ -921,19 +925,20 @@ def _generate_nodriver_login(plugin: SitePlugin) -> Any:
             # After the capture: its start enables the Network domain these events need.
             network = NetworkActivity()
             try:
-                return await _run_nodriver_steps(
-                    plugin=plugin,
-                    session=session,
-                    tab=tab,
-                    credentials=credentials,
-                    login_target=login_target,
-                    failure_text=failure_text,
-                    base_url=base_url,
-                    header_capture=_header_capture,
-                    session_name=session_name,
-                    account_identifier=account_identifier,
-                    network=network if network.attach(tab) else None,
-                )
+                async with bot_check_named_nodriver(plugin, tab):
+                    return await _run_nodriver_steps(
+                        plugin=plugin,
+                        session=session,
+                        tab=tab,
+                        credentials=credentials,
+                        login_target=login_target,
+                        failure_text=failure_text,
+                        base_url=base_url,
+                        header_capture=_header_capture,
+                        session_name=session_name,
+                        account_identifier=account_identifier,
+                        network=network if network.attach(tab) else None,
+                    )
             finally:
                 await note_login_url_nodriver(tab)
                 if observe_storage is not None:
@@ -1189,17 +1194,18 @@ def _generate_selenium_login(plugin: SitePlugin) -> Any:
                 )
 
             try:
-                return _run_selenium_steps(
-                    plugin=plugin,
-                    session=session,
-                    credentials=credentials,
-                    login_target=login_target,
-                    failure_text=failure_text,
-                    base_url=base_url,
-                    header_capture=_header_capture,
-                    session_name=session_name,
-                    account_identifier=account_identifier,
-                )
+                with bot_check_named_selenium(plugin, session.driver):
+                    return _run_selenium_steps(
+                        plugin=plugin,
+                        session=session,
+                        credentials=credentials,
+                        login_target=login_target,
+                        failure_text=failure_text,
+                        base_url=base_url,
+                        header_capture=_header_capture,
+                        session_name=session_name,
+                        account_identifier=account_identifier,
+                    )
             finally:
                 note_login_url(lambda: driver_url(session.driver))
 
