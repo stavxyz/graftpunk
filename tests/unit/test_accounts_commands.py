@@ -13,7 +13,7 @@ import pytest
 from click.testing import Result
 from typer.testing import CliRunner
 
-from graftpunk.accounts import ensure_accounts_file
+from graftpunk.accounts import block_for, ensure_accounts_file, read_accounts_file
 from graftpunk.cli.main import app
 from graftpunk.plugins import SitePlugin, discover_all_plugins
 
@@ -36,13 +36,28 @@ class AcmeReports(SitePlugin):
     base_url = "https://acme.example"
 
 
+class AcmeAdmin(SitePlugin):
+    site_name = "acme-admin"
+    session_name = "acme"
+    base_url = "https://acme.example"
+
+
+class Acme(SitePlugin):
+    site_name = "acme"
+    base_url = "https://acme.example"
+
+
 class BrokenSession(SitePlugin):
     site_name = "broken"
     base_url = "https://acme.example"
 
-    @property
-    def session_name(self) -> str:  # type: ignore[override]
-        raise RuntimeError("no session name today")
+
+def _no_session_name(self: BrokenSession) -> str:
+    raise RuntimeError("no session name today")
+
+
+# SitePlugin sets the attribute as the class is made, over one in the class body.
+BrokenSession.session_name = property(_no_session_name)  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)
@@ -134,6 +149,44 @@ def test_a_block_used_through_a_session_name_is_not_marked(
     assert listed('[acme.store1]\nusername = "alice"\n', write)[0] == "acme"
 
 
+OWN = '[acme-reports.a]\npin = "1"\n'
+SHARED = '[acme.a]\npin = "1"\n'
+
+
+@pytest.mark.parametrize(
+    ("text", "plugins", "mark"),
+    [
+        (OWN + SHARED, (AcmeReports,), "  (not used: acme-reports has its own block)"),
+        # A plugin's login stops at details without an account, and does not go on.
+        (
+            '[acme-reports]\npin = "1"\n' + SHARED,
+            (AcmeReports,),
+            "  (not used: acme-reports has its own block)",
+        ),
+        ("[acme-reports]\n" + SHARED, (AcmeReports,), ""),
+        (OWN + SHARED, (AcmeReports, AcmeAdmin), ""),
+        (
+            OWN + '[acme-admin.a]\npin = "1"\n' + SHARED,
+            (AcmeReports, AcmeAdmin),
+            "  (not used: acme-reports and acme-admin have their own blocks)",
+        ),
+        (OWN + SHARED, (AcmeReports, Acme), ""),
+    ],
+)
+def test_a_session_name_block_is_marked_when_no_plugin_falls_back_to_it(
+    text: str,
+    plugins: tuple[type[SitePlugin], ...],
+    mark: str,
+    write: Callable[[str], Path],
+    installed: Callable[..., None],
+) -> None:
+    present = [plugin() for plugin in plugins]
+    installed(*present)
+    assert f"acme{mark}" in listed(text, write)
+    selected = {block_for(plugin, read_accounts_file()) for plugin in present if not mark}
+    assert mark or "acme" in selected
+
+
 def test_a_block_that_differs_only_in_case_is_no_plugins(write: Callable[[str], Path]) -> None:
     assert listed('[MySite.store2]\nusername = "bob"\n', write)[0] == f"MySite  {NO_PLUGIN}"
 
@@ -155,11 +208,18 @@ def test_an_unusable_account_name_is_marked(write: Callable[[str], Path]) -> Non
         ),
         (
             f'[mysite]\npassword = "{SENTINEL}"\n[mysite.store1]\npin = "1"\n',
-            ["mysite  (details without an account name)", "  store1  pin [set]"],
+            [
+                "mysite  (details without an account name are ignored)",
+                "  store1  pin [set]",
+            ],
         ),
         (
             f'[shop]\npassword = "{SENTINEL}"\n',
             ["shop  (an alias: use mysite)  (details without an account name)"],
+        ),
+        (
+            f'shop = "{SENTINEL}"\n',
+            ["shop  (an alias: use mysite)  (not a block of accounts)"],
         ),
         (f'password = "{SENTINEL}"\n', ["password  (not a block of accounts)"]),
         (
@@ -212,12 +272,25 @@ def test_a_plugin_that_cannot_give_its_session_name_does_not_stop_the_list(
     write: Callable[[str], Path], installed: Callable[..., None]
 ) -> None:
     installed(BrokenSession(), MySite())
+    with pytest.raises(RuntimeError):
+        _ = BrokenSession().session_name
     assert listed('[broken.store1]\npin = "1"\n[mysite.store1]\npin = "1"\n', write) == [
         "broken",
         "  store1  pin [set]",
         "mysite",
         "  store1  pin [set]",
     ]
+
+
+def test_block_for_a_plugin_that_cannot_give_its_session_name_is_its_sites(
+    write: Callable[[str], Path], installed: Callable[..., None]
+) -> None:
+    plugin = BrokenSession()
+    installed(plugin)
+    write('[broken.store1]\npin = "1"\n')
+    assert block_for(plugin, read_accounts_file()) == "broken"
+    write('[mysite.store1]\npin = "1"\n')
+    assert block_for(plugin, read_accounts_file()) is None
 
 
 def test_without_a_plugin_table_the_list_claims_nothing_about_plugins(
@@ -330,6 +403,68 @@ def test_edit_where_no_file_can_be_made_exits_1_with_the_reason(
     assert result.exit_code == 1
     assert str(tmp_path / "file") in result.stderr.replace("\n", "")
     assert not ran.exists()
+
+
+def test_edit_on_a_directory_exits_1_and_opens_nothing(
+    editor: Callable[[str], None], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("GRAFTPUNK_ACCOUNTS_FILE", str(tmp_path / "dir"))
+    (tmp_path / "dir").mkdir()
+    ran = tmp_path / "ran"
+    editor(f"open({str(ran)!r}, 'w')")
+    result = run("edit")
+    assert result.exit_code == 1
+    assert "Is a directory" in result.stderr
+    assert not ran.exists()
+
+
+BOTH_EDITS = pytest.mark.parametrize(
+    ("command", "name"),
+    [(["config", "accounts", "edit"], "accounts.toml"), (["config", "edit"], "env")],
+)
+
+
+@BOTH_EDITS
+def test_an_interrupted_edit_leaves_a_replaced_file_private(
+    command: list[str], name: str, monkeypatch: pytest.MonkeyPatch, isolated_config: Path
+) -> None:
+    path = isolated_config / name
+
+    def replace_then_interrupt(argv: list[str]) -> int:
+        new = path.with_name("new")
+        new.write_text("")
+        new.chmod(0o644)
+        new.replace(path)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("subprocess.call", replace_then_interrupt)
+    assert CliRunner().invoke(app, command).exit_code != 0
+    assert mode(path) == 0o600
+
+
+@BOTH_EDITS
+def test_a_missing_editor_leaves_a_present_file_private(
+    command: list[str], name: str, monkeypatch: pytest.MonkeyPatch, isolated_config: Path
+) -> None:
+    path = isolated_config / name
+    path.write_text("")
+    path.chmod(0o644)
+    monkeypatch.setenv("VISUAL", "definitely-not-a-real-editor-binary")
+    assert CliRunner().invoke(app, command).exit_code == 1
+    assert mode(path) == 0o600
+
+
+@BOTH_EDITS
+@pytest.mark.parametrize("variable", ["VISUAL", "EDITOR"])
+def test_an_editor_with_an_open_quote_is_a_plain_error(
+    command: list[str], name: str, variable: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("VISUAL", raising=False)
+    monkeypatch.setenv(variable, "code '--wait")
+    result = CliRunner().invoke(app, command)
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert f"${variable} cannot be read as a command: No closing quotation" in result.stderr
 
 
 def test_ensure_accounts_file_leaves_a_present_one_alone(tmp_path: Path) -> None:

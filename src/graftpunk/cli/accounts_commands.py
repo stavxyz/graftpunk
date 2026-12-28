@@ -13,11 +13,12 @@ from graftpunk import console as gp_console
 from graftpunk import paths
 from graftpunk.accounts import (
     AccountsFile,
+    BlockUse,
     accounts_in,
+    block_uses,
     ensure_accounts_file,
     is_usable,
     parse_value,
-    proper_block_names,
     read_accounts_file,
 )
 from graftpunk.cli.config_commands import open_in_editor
@@ -61,7 +62,7 @@ def edit_cmd() -> None:
     try:
         ensure_accounts_file(path)
         exit_code = open_in_editor(path)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         gp_console.error(str(exc))
         raise typer.Exit(1) from exc
     raise typer.Exit(exit_code)
@@ -69,16 +70,16 @@ def edit_cmd() -> None:
 
 def _lines(accounts: AccountsFile) -> list[str]:
     try:
-        proper = proper_block_names(accounts)
+        uses = block_uses(accounts)
     except Exception as exc:  # noqa: BLE001 - plugin boundary: a property may raise anything
         # Without the plugins no block can be called wrong.
         LOG.warning("accounts_plugins_unavailable", error=str(exc), exc_type=type(exc).__name__)
-        proper = {name: name for name in accounts.blocks}
+        uses = {name: BlockUse() for name in accounts.blocks}
     found = {site: accounts_in(block) for site, block in accounts.blocks.items()}
     width = max((len(_shown(name)) for tables in found.values() for name in tables), default=0)
     lines: list[str] = []
     for site, tables in found.items():
-        lines.append("  ".join([_shown(site), *_marks(site, accounts.blocks[site], proper[site])]))
+        lines.append("  ".join([_shown(site), *_marks(accounts.blocks[site], uses[site])]))
         for name, account in tables.items():
             details = [f"{_shown(key)} {_kind(value)}" for key, value in account.items()]
             if not is_usable(name):
@@ -88,19 +89,26 @@ def _lines(accounts: AccountsFile) -> list[str]:
     return lines
 
 
-def _marks(site: str, block: Any, proper: str | None) -> list[str]:
-    """What is wrong with the block named *site*, whose name should be *proper*."""
-    if not isinstance(block, dict):
-        return ["(not a block of accounts)"]
+def _marks(block: Any, use: BlockUse) -> list[str]:
+    """What is wrong with *block*, whose name the plugins make *use* of."""
     marks: list[str] = []
-    if proper is None:
+    if use.alias_of is not None:
+        marks.append(f"(an alias: use {_shown(use.alias_of)})")
+    if not isinstance(block, dict):
+        return [*marks, "(not a block of accounts)"]
+    if not use.known:
         marks.append("(no installed plugin has this name)")
-    elif proper != site:
-        marks.append(f"(an alias: use {_shown(proper)})")
+    if use.passed_over_by:
+        sites = " and ".join(_shown(site) for site in use.passed_over_by)
+        own = "has its own block" if len(use.passed_over_by) == 1 else "have their own blocks"
+        marks.append(f"(not used: {sites} {own})")
+    found = accounts_in(block)
     if not block:
         marks.append("(no accounts)")
-    elif len(accounts_in(block)) < len(block):
+    elif not found:
         marks.append("(details without an account name)")
+    elif len(found) < len(block):
+        marks.append("(details without an account name are ignored)")
     return marks
 
 

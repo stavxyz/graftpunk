@@ -18,6 +18,7 @@ document or a command's output, and would stay on the new one as its context.
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import stat
@@ -184,7 +185,12 @@ def ensure_accounts_file(path: Path) -> None:
 
     A file that exists is left as it is. When *path* is a link to a file that does
     not exist, that file is created.
+
+    Raises:
+        OSError: The file cannot be created, or *path* is a directory.
     """
+    if path.is_dir():
+        raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(path))
     if path.exists():
         return
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -202,21 +208,48 @@ def _alias_owner(name: str, names: PluginNames[CLIPluginProtocol]) -> CLIPluginP
     return owner if owner is not None and name not in _own_blocks(owner) else None
 
 
-def proper_block_names(accounts: AccountsFile) -> dict[str, str | None]:
-    """Each block of *accounts* with the name it should have.
+def _selected_block(plugin: CLIPluginProtocol, accounts: AccountsFile) -> str | None:
+    """The first of *plugin*'s own blocks that holds anything, or None."""
+    for name in _own_blocks(plugin):
+        if accounts.blocks.get(name) not in (None, {}):
+            return name
+    return None
 
-    That is its own name when an installed plugin can use it, the plugin's
-    ``site_name`` when it is named for an alias, and None when no installed plugin
-    has the name.
+
+@dataclass(frozen=True)
+class BlockUse:
+    """What the installed plugins make of a block's name.
+
+    Attributes:
+        known: Whether it is a plugin's ``site_name``, ``session_name``, or alias.
+        alias_of: The ``site_name`` to use instead, when it is an alias.
+        passed_over_by: Each plugin that could use the block through its
+            ``session_name`` and has one of its own, when no plugin uses the block.
     """
+
+    known: bool = True
+    alias_of: str | None = None
+    passed_over_by: tuple[str, ...] = ()
+
+
+def block_uses(accounts: AccountsFile) -> dict[str, BlockUse]:
+    """What the installed plugins make of the name of each block of *accounts*."""
     installed = plugins.discover_all_plugins()
     names = plugin_names(installed)
-    own = {name for plugin in installed for name in _own_blocks(plugin)}
-    proper: dict[str, str | None] = {}
+    uses: dict[str, BlockUse] = {}
     for name in accounts.blocks:
-        owner = _alias_owner(name, names)
-        proper[name] = name if name in own else owner.site_name if owner else None
-    return proper
+        sharing = [plugin for plugin in installed if name in _own_blocks(plugin)]
+        if not sharing:
+            owner = _alias_owner(name, names)
+            uses[name] = BlockUse(owner is not None, owner.site_name if owner else None)
+            continue
+        passed_over = all(
+            name != plugin.site_name and _selected_block(plugin, accounts) not in (None, name)
+            for plugin in sharing
+        )
+        sites = dict.fromkeys(plugin.site_name for plugin in sharing)
+        uses[name] = BlockUse(passed_over_by=tuple(sites) if passed_over else ())
+    return uses
 
 
 def block_for(plugin: CLIPluginProtocol, accounts: AccountsFile) -> str | None:
@@ -239,17 +272,15 @@ def block_for(plugin: CLIPluginProtocol, accounts: AccountsFile) -> str | None:
                 f"{site}. Name each account [{site}.<account>].",
                 site=site,
             )
-    for name in _own_blocks(plugin):
-        block = accounts.blocks.get(name)
-        if accounts_in(block):
-            return name
-        if block is not None and block != {}:
-            raise AccountError(
-                f"In the accounts file {accounts.path}, [{name}] holds details without an "
-                f"account name. Write them under [{name}.<account>], such as [{name}.store2].",
-                site=site,
-            )
-    return None
+    selected = _selected_block(plugin, accounts)
+    if selected is not None and not accounts_in(accounts.blocks[selected]):
+        raise AccountError(
+            f"In the accounts file {accounts.path}, [{selected}] holds details without an "
+            f"account name. Write them under [{selected}.<account>], such as "
+            f"[{selected}.store2].",
+            site=site,
+        )
+    return selected
 
 
 def account_credentials(

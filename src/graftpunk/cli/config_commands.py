@@ -171,27 +171,34 @@ def unset_cmd(name: str) -> None:
 def open_in_editor(path: Path) -> int:
     """Open *path* in $VISUAL, else $EDITOR, else vi, and return its exit status.
 
-    The file is private to its owner (0600) afterwards.
+    The file is private to its owner (0600) afterwards, also when the editor could
+    not be started or the wait for it was interrupted.
 
     Raises:
         OSError: The editor cannot be started, or the mode cannot be set.
+        ValueError: The variable cannot be split into a command, as with an open quote.
     """
-    editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
+    variable = "VISUAL" if os.environ.get("VISUAL") else "EDITOR"
+    editor = os.environ.get(variable) or "vi"
     # shlex.split: $EDITOR/$VISUAL commonly carry flags (e.g.
     # `EDITOR="code --wait"`) -- passing the whole string as argv[0]
     # would exec a binary literally named "code --wait" and fail.
-    argv = [*shlex.split(editor), str(path)]
-    exit_code = subprocess.call(argv)  # noqa: S603
-    # Some editors write via a temp-file-then-rename (replace-on-write),
-    # which leaves the new inode with the process umask's permissions
-    # rather than preserving the original 0600 -- re-assert it here so
-    # every write path (not just workstation_env's own writers) honors
-    # the spec's "every CLI write is 0600" invariant. An editor that
-    # deleted the file outright isn't our error to report -- skip the
-    # chmod and return the editor's own exit code.
-    if path.is_file():
-        os.chmod(path, 0o600)
-    return exit_code
+    try:
+        argv = [*shlex.split(editor), str(path)]
+    except ValueError as exc:
+        raise ValueError(f"${variable} cannot be read as a command: {exc}") from exc
+    try:
+        return subprocess.call(argv)  # noqa: S603
+    finally:
+        # Some editors write via a temp-file-then-rename (replace-on-write),
+        # which leaves the new inode with the process umask's permissions
+        # rather than preserving the original 0600 -- re-assert it here so
+        # every write path (not just workstation_env's own writers) honors
+        # the spec's "every CLI write is 0600" invariant. An editor that
+        # deleted the file outright isn't our error to report -- skip the
+        # chmod and return the editor's own exit code.
+        if path.is_file():
+            os.chmod(path, 0o600)
 
 
 @config_app.command("edit")
@@ -200,7 +207,7 @@ def edit_cmd() -> None:
     try:
         workstation_env.ensure_file()
         exit_code = open_in_editor(paths.workstation_env_path())
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         # Covers ensure_file()/chmod failures and, notably, the editor
         # binary itself being missing (subprocess.call raises
         # FileNotFoundError rather than returning a nonzero exit code).
