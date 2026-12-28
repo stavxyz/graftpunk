@@ -15,8 +15,10 @@ from rich.status import Status
 
 from graftpunk import console as gp_console
 from graftpunk import workstation_env
+from graftpunk.accounts import account_credentials, block_for, read_accounts_file
 from graftpunk.cache import get_session_metadata
 from graftpunk.cli.errors import exit_missing_browser_stack
+from graftpunk.exceptions import AccountError
 from graftpunk.logging import get_logger
 from graftpunk.login_run import (
     Advisory,
@@ -59,14 +61,18 @@ def make_login_body(
 ) -> Callable[..., None]:
     """Build the login command BODY: credential resolution -> login callable.
 
-    Credential resolution order: environment variables ({SITE_PREFIX}_{FIELD}
+    With ``--as``, a site that has accounts in the accounts file signs in with the
+    named one, and every field comes from it. An account that is missing or
+    incomplete, or a file that cannot be read, exits with status 2. Any other login
+    never takes a credential from that file.
+
+    Otherwise, credential resolution order: environment variables ({SITE_PREFIX}_{FIELD}
     or plugin-level username_envvar/password_envvar overrides), then the
     workstation env file (static or $(…) command values, resolved lazily), then
     interactive prompts (masked for password/secret/token/key fields), each after
     a line on stderr naming the variable that had no value. The resolved
     credentials dict is passed INTO the login callable.
     """
-    secret_keywords = SECRET_KEYWORDS
 
     def body(ctx: typer.Context, **kwargs: Any) -> None:
         # Before any prompt or workstation env lookup: a $(...) credential
@@ -91,34 +97,9 @@ def make_login_body(
                 validate_account_label(as_label)
             except ValueError as exc:
                 raise typer.BadParameter(str(exc)) from exc
-        credentials: dict[str, str] = {}
-
-        for field_name in fields:
-            is_secret = any(kw in field_name.lower() for kw in secret_keywords)
-            envvar = credential_envvar(plugin, field_name)
-
-            # env -> workstation file, via the single precedence-owning
-            # lookup() (empty-string env counts as a miss and falls through
-            # to the file tier — deliberate change from the old
-            # login_envvar_empty behavior). Command values (e.g.
-            # $(op read ...)) execute here, at login time only.
-            env_file = workstation_env.load()
-            env_value = env_file.lookup(envvar)
-            if env_value:
-                credentials[field_name] = env_value
-            else:
-                # The name is where a plugin that shares another's login goes wrong: its
-                # own site_name gives a variable nobody has set.
-                entry = env_file.get(envvar)
-                if entry is not None and entry.kind == workstation_env.COMMAND:
-                    why = f"The gp config command for {envvar} gave no value"
-                else:
-                    why = f"{envvar} has no value in the environment or in gp config"
-                gp_console.info(f"{why}, so gp asks for it.")
-                credentials[field_name] = typer.prompt(
-                    field_name.replace("_", " ").title(),
-                    hide_input=is_secret,
-                )
+        credentials = _account_credentials(plugin, as_label) if as_label else None
+        if credentials is None:
+            credentials = _credentials_from_variables(plugin, fields)
 
         prepared = prepare_login(plugin, credentials, label=as_label)
         _print_advisories(prepared.advisories)
@@ -166,6 +147,64 @@ def make_login_body(
             )
 
     return body
+
+
+def _account_credentials(plugin: CLIPluginProtocol, label: str) -> dict[str, str] | None:
+    """The details of account *label* in the accounts file, or None when the file has
+    no accounts for *plugin*, which is said when it has some for other sites.
+
+    An ``AccountError`` is printed and exits with status 2.
+    """
+    try:
+        accounts = read_accounts_file()
+        if block_for(plugin, accounts) is not None:
+            return account_credentials(plugin, label, accounts)
+    except AccountError as exc:
+        gp_console.error(str(exc))
+        raise SystemExit(2) from None
+    others = accounts.sites()
+    if others:
+        gp_console.info(
+            f"The accounts file has no accounts for {plugin.site_name} (it has "
+            f"{', '.join(others)}), so this login uses the variables, and --as only "
+            "names the session."
+        )
+    return None
+
+
+def _credentials_from_variables(
+    plugin: CLIPluginProtocol, fields: dict[str, str]
+) -> dict[str, str]:
+    """Each of *fields* from its variable, the workstation env file, or a prompt."""
+    credentials: dict[str, str] = {}
+
+    for field_name in fields:
+        is_secret = any(kw in field_name.lower() for kw in SECRET_KEYWORDS)
+        envvar = credential_envvar(plugin, field_name)
+
+        # env -> workstation file, via the single precedence-owning
+        # lookup() (empty-string env counts as a miss and falls through
+        # to the file tier, a deliberate change from the old
+        # login_envvar_empty behavior). Command values (e.g.
+        # $(op read ...)) execute here, at login time only.
+        env_file = workstation_env.load()
+        env_value = env_file.lookup(envvar)
+        if env_value:
+            credentials[field_name] = env_value
+        else:
+            # The name is where a plugin that shares another's login goes wrong: its
+            # own site_name gives a variable nobody has set.
+            entry = env_file.get(envvar)
+            if entry is not None and entry.kind == workstation_env.COMMAND:
+                why = f"The gp config command for {envvar} gave no value"
+            else:
+                why = f"{envvar} has no value in the environment or in gp config"
+            gp_console.info(f"{why}, so gp asks for it.")
+            credentials[field_name] = typer.prompt(
+                field_name.replace("_", " ").title(),
+                hide_input=is_secret,
+            )
+    return credentials
 
 
 def _print_advisories(advisories: Iterable[Advisory]) -> None:
@@ -262,8 +301,9 @@ def create_login_fn(
             "as_label",
             type=str,
             default="",
-            help="Account label for the cached session "
-            "(default: derived from the login identifier)",
+            help="Account to sign in as: its details come from the accounts file "
+            "(gp config accounts path) when the site has any there. Also names the "
+            "saved session (default: derived from the login identifier).",
             click_kwargs={"flag": "--as"},
         )
     ]
