@@ -2635,10 +2635,13 @@ fails because a field never appears, which reads like a broken selector. Copy a
 sentence that the site shows only then into `bot_check`:
 
 ```python
-    login_config = LoginConfig(
-        steps=[...],
-        bot_check="One more check is required",
-    )
+from graftpunk.plugins import LoginConfig, LoginStep
+
+login_config = LoginConfig(
+    steps=[LoginStep(fields={"username": "#user", "password": "#pass"}, submit="#go")],
+    failure="Invalid email or password.",
+    bot_check="One more check is required",
+)
 ```
 
 When the login raises, graftpunk reads the page and its same-origin frames once for
