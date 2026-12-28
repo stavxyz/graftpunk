@@ -18,6 +18,7 @@ from typer.testing import CliRunner
 from graftpunk import paths
 from graftpunk.cache import get_session_metadata, list_sessions, load_session_for_api
 from graftpunk.cli.plugin_commands import register_plugin_commands
+from graftpunk.plugins import LoginConfig, LoginStep, SitePlugin
 from tests.unit.login_doubles import Acme, browser
 
 SENTINEL = "s3nt!nel-pass"
@@ -65,6 +66,18 @@ class Recording(Acme):
         return super().login(credentials)
 
 
+class Generated(SitePlugin):
+    """Its login is generated from ``login_config``, so it needs the browser packages."""
+
+    site_name = "acme"
+    session_name = "acme"
+    base_url = "https://acme.example"
+    login_config = LoginConfig(
+        steps=[LoginStep(fields={"username": "#u", "password": "#p"}, submit="#go")], url="/login"
+    )
+    sid = "new"
+
+
 @pytest.fixture
 def write(isolated_config: Path) -> Callable[[str], Path]:
     """Write the default accounts file, private to its owner."""
@@ -87,7 +100,7 @@ class Ran:
     logs: list[Any]
 
 
-def login(plugin: Recording, *options: str, env: dict[str, str] | None = None) -> Ran:
+def login(plugin: Recording | Generated, *options: str, env: dict[str, str] | None = None) -> Ran:
     """Run ``gp acme login`` with *options*. A prompt ends it with status 1."""
     app = typer.Typer()
     page = AsyncMock(return_value=SimpleNamespace(live=False, url=""))
@@ -258,6 +271,60 @@ def test_a_bad_name_is_reported_before_the_file(write: Callable[[str], Path]) ->
     assert result.exit_code == 2
     assert "Store2" in result.output
     assert "accounts file" not in said(result)
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [ACCOUNTS, ACCOUNTS + '[acme.""]\nusername = "bob"\n'],
+    ids=["named", "one-without-a-name"],
+)
+def test_an_empty_name_is_not_an_account(contents: str, write: Callable[[str], Path]) -> None:
+    """``--as "$STORE"`` with STORE unset must not sign in as whoever the variables name."""
+    write(contents)
+    plugin = Recording()
+    result = login(plugin, "--as", "")
+    assert (result.exit_code, plugin.handed) == (2, [])
+    assert "has no account '' for acme. It has: store1, store2." in said(result)
+
+
+def test_an_empty_name_stops_for_a_file_that_cannot_be_read(
+    write: Callable[[str], Path],
+) -> None:
+    write(BROKEN_TOML)
+    plugin = Recording()
+    result = login(plugin, "--as", "")
+    assert (result.exit_code, plugin.handed) == (2, [])
+    assert "is not valid TOML" in said(result)
+
+
+@pytest.mark.parametrize("contents", [None, OTHER_SITE], ids=["no-file", "other-sites"])
+def test_an_empty_name_is_as_today_without_accounts(
+    contents: str | None, write: Callable[[str], Path]
+) -> None:
+    if contents is not None:
+        write(contents)
+    plugin = Recording()
+    result = login(plugin, "--as", "")
+    assert result.exit_code == 0, result.output
+    assert plugin.handed == [FROM_VARIABLES]
+    assert result.output == (
+        "  \u2713 Logged in to acme (session cached)\n  Session name: acme@alice\n"
+    )
+
+
+def test_a_missing_browser_package_is_reported_before_a_command_runs(
+    write: Callable[[str], Path], tmp_path: Path
+) -> None:
+    ran = tmp_path / "ran"
+    path = write(f'[acme.store2]\nusername = "bob"\npassword = "$(echo x >> \'{ran}\')"\n')
+    # Reading the file would warn about this.
+    path.chmod(0o644)
+    with patch("graftpunk._distribution.absent_browser_module", return_value="nodriver"):
+        result = login(Generated(), "--as", "store2")
+    assert result.exit_code == 1
+    assert "no module named 'nodriver'" in said(result)
+    assert not ran.exists()
+    assert "accounts_file_permissive_mode" not in [entry["event"] for entry in result.logs]
 
 
 def test_each_login_runs_the_commands_once(write: Callable[[str], Path], tmp_path: Path) -> None:

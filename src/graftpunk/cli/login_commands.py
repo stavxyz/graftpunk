@@ -91,17 +91,19 @@ def make_login_body(
         )
         # Validate before any prompting: a typo in --as must not cost the
         # user a password entry first.
-        as_label: str = kwargs.pop("as_label", "") or ""
+        as_label: str | None = kwargs.pop("as_label", None)
         if as_label:
             try:
                 validate_account_label(as_label)
             except ValueError as exc:
                 raise typer.BadParameter(str(exc)) from exc
-        credentials = _account_credentials(plugin, as_label) if as_label else None
+        # An empty name was still given (--as "$STORE" with STORE unset): it must not
+        # sign in with the variables when the site has accounts to choose from.
+        credentials = None if as_label is None else _account_credentials(plugin, as_label)
         if credentials is None:
             credentials = _credentials_from_variables(plugin, fields)
 
-        prepared = prepare_login(plugin, credentials, label=as_label)
+        prepared = prepare_login(plugin, credentials, label=as_label or "")
         _print_advisories(prepared.advisories)
         observe_mode = _observe_mode_from_ctx(ctx)
         outcome = sign_in(
@@ -151,7 +153,8 @@ def make_login_body(
 
 def _account_credentials(plugin: CLIPluginProtocol, label: str) -> dict[str, str] | None:
     """The details of account *label* in the accounts file, or None when the file has
-    no accounts for *plugin*, which is said when it has some for other sites.
+    no accounts for *plugin*, which is said when it has some for other sites and
+    *label*, which may be empty, names the session.
 
     An ``AccountError`` is printed and exits with status 2.
     """
@@ -163,7 +166,7 @@ def _account_credentials(plugin: CLIPluginProtocol, label: str) -> dict[str, str
         gp_console.error(str(exc))
         raise SystemExit(2) from None
     others = accounts.sites()
-    if others:
+    if others and label:
         gp_console.info(
             f"The accounts file has no accounts for {plugin.site_name} (it has "
             f"{', '.join(others)}), so this login uses the variables, and --as only "
@@ -277,8 +280,9 @@ def create_login_fn(
 ) -> Callable[..., None]:
     """Synthesize the ``login`` command function.
 
-    Credentials are gathered at runtime (env, workstation file, prompts), so
-    the only parameters are ``--headless`` / ``--headful``, and those only
+    Credentials are gathered at runtime (the accounts file, or env, workstation
+    file, and prompts), so the only parameters are ``--as``, which chooses the
+    account, and ``--headless`` / ``--headful``, those two only
     when the login callable can honour them (generated declarative logins;
     a hand-written ``login(credentials)`` gets neither, rather than an
     advertised flag that silently does nothing).
@@ -293,14 +297,15 @@ def create_login_fn(
         help_text = inspect.getdoc(login_callable) or f"Log in to {plugin.site_name}"
         help_text = help_text.split("\n")[0]
 
-    # --as is offered by EVERY generated login command: the label names the
-    # cached session, which the CLI (not the login callable) decides, so a
-    # hand-written login(credentials) honours it just as a generated one does.
+    # --as is offered by EVERY generated login command: it chooses the
+    # credentials and names the cached session, which the CLI (not the login
+    # callable) decides, so a hand-written login(credentials) honours it just as
+    # a generated one does.
     param_specs: list[PluginParamSpec] = [
         PluginParamSpec.option(
             "as_label",
             type=str,
-            default="",
+            default=None,
             help="Account to sign in as: its details come from the accounts file "
             "(gp config accounts path) when the site has any there. Also names the "
             "saved session (default: derived from the login identifier).",
