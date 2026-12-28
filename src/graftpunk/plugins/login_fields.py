@@ -1,7 +1,7 @@
 """A plugin's login fields, their variables, and which credentials are known.
 
-Modules that never run a login need these rules, so importing this one loads
-neither the command layer nor the login engine.
+Modules that never run a login need these rules, so this module imports neither
+the command layer nor the login engine.
 """
 
 from __future__ import annotations
