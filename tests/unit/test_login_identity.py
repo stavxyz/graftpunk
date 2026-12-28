@@ -577,7 +577,7 @@ class TestLoginWrapperOrchestration:
         with (
             capture_logs() as logs,
             patch(
-                "graftpunk.login_run.get_session_metadata",
+                "graftpunk.login_run.read_session_metadata",
                 side_effect=one_good_fetch_then_failure,
             ),
         ):

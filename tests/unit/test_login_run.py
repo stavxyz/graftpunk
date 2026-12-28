@@ -154,11 +154,15 @@ def test_success_that_saves_nothing_did_not_land() -> None:
 
 def test_an_unreadable_store_leaves_landed_unknown() -> None:
     with patch.object(
-        login_run, "get_session_metadata", side_effect=[None, StorageError("the store went away")]
+        login_run, "read_session_metadata", side_effect=[None, StorageError("the store went away")]
     ) as read:
         outcome = run(True)
     assert read.call_count == 2
     assert (outcome.status, outcome.landed) == ("ok", None)
+    assert outcome.advisories[-1] == Advisory(
+        "warn",
+        f"Could not confirm that this login saved '{SLOT}': the session store could not be read.",
+    )
     assert sid() == "new"
 
 
@@ -331,7 +335,7 @@ def test_messages_before_the_login_are_scrubbed(capfd: pytest.CaptureFixture[str
 
     with (
         patch.object(login_run, "migrate_legacy_account_slot", migrate),
-        patch.object(login_run, "get_session_metadata", side_effect=StorageError(SENTINEL)),
+        patch.object(login_run, "read_session_metadata", side_effect=StorageError(SENTINEL)),
     ):
         prepared = prepare_login(Acme("new", True), dict(CREDENTIALS))
 

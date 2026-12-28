@@ -85,6 +85,12 @@ def login_account(site: str, account: str, *, headless: bool | None = None) -> s
     run one at a time. From a coroutine, call it in a thread
     (``await asyncio.to_thread(login_account, "mysite", "store2")``).
 
+    A plugin's ``login()`` may sign in to another site with it, directly or, from an
+    async ``login()``, through ``asyncio.to_thread``. It must not wait for a call made
+    in a ``threading.Thread`` or with ``loop.run_in_executor``: those do not carry the
+    context that tells such a call from an unrelated one, so the call waits for the
+    ``login()`` that waits for it.
+
     Two protections depend on how a plugin's own ``login()`` is written:
 
     - The session saved before is kept until the login reports success when the plugin
@@ -123,8 +129,10 @@ def login_account(site: str, account: str, *, headless: bool | None = None) -> s
 
         The first four are each a :class:`LoginError`, with ``site`` and ``account``, and
         are safe to log: they hold no secret of the login and no reference to the
-        original error, whose traceback is in graftpunk's log without the secrets. A
-        secret shorter than three characters is not recognized.
+        original error. When the login raised, graftpunk's log has that error's
+        traceback without the secrets, but not where a ``sys.exit`` was called. An
+        unexpected error while the account was read is logged by its type and where it
+        was raised. A secret shorter than three characters is not recognized.
     """
     # Imported here: importing graftpunk loads no login code.
     from graftpunk.login_api import login_account as run_login

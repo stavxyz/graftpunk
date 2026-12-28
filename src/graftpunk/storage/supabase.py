@@ -36,6 +36,7 @@ from graftpunk.storage.base import (
     is_slot_file,
     is_slot_name,
     metadata_to_dict,
+    stored_metadata,
 )
 
 LOG = get_logger(__name__)
@@ -562,15 +563,26 @@ class SupabaseSessionStorage:
         Raises:
             StorageError: If fetch fails due to Supabase errors (except NotFound)
         """
+        stored = self._fetch_metadata(name)
+        return None if stored is None else dict_to_metadata(json.loads(stored.decode("utf-8")))
+
+    def read_session_metadata(self, name: str) -> SessionMetadata | None:
+        """The session's metadata, or None only when there is no such session.
+
+        Raises:
+            StorageError: The metadata could not be read, or is broken
+        """
+        stored = self._fetch_metadata(name)
+        return None if stored is None else stored_metadata(name, stored)
+
+    def _fetch_metadata(self, name: str) -> bytes | None:
+        """The bytes of the session's metadata, or None when there is none."""
         from httpx import HTTPStatusError
         from storage3.exceptions import StorageApiError
 
         try:
             storage = self.client.storage.from_(self.bucket_name)
-            metadata_path = self._metadata_path(name)
-            metadata_bytes = storage.download(metadata_path)
-            metadata_json = metadata_bytes.decode("utf-8")
-            return dict_to_metadata(json.loads(metadata_json))
+            return storage.download(self._metadata_path(name))
         except (HTTPStatusError, StorageApiError) as e:
             # 404/NotFound means session doesn't exist - return None
             response = getattr(e, "response", None)

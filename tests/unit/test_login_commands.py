@@ -240,7 +240,7 @@ class TestObserveModeReachesThePlugin:
 
         body = login_commands.make_login_body(plugin, login, resolve_login_fields(plugin))
         with (
-            patch.object(login_run, "get_session_metadata", return_value=None),
+            patch.object(login_run, "read_session_metadata", return_value=None),
             # The login call is what this asserts on; whatever the body does
             # afterwards (session caching, metadata) is not under test here.
             contextlib.suppress(Exception),

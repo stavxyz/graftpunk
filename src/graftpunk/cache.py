@@ -338,6 +338,16 @@ def get_session_metadata(
     return metadata_to_dict(metadata)
 
 
+def read_session_metadata(name: str) -> dict[str, Any] | None:
+    """:func:`get_session_metadata`, but None only means that there is no session.
+
+    Raises:
+        StorageError: The store could not be read, or holds broken metadata.
+    """
+    metadata = _get_session_storage_backend().read_session_metadata(name)
+    return None if metadata is None else metadata_to_dict(metadata)
+
+
 def _stamp_session_slot(session: Any, name: str) -> None:
     """Record on *session* the cache slot this copy came from or went to.
 

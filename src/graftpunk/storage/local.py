@@ -20,6 +20,7 @@ from graftpunk.exceptions import (
     SessionExpiredError,
     SessionNotFoundError,
     SessionNotFullyClearedError,
+    StorageError,
 )
 from graftpunk.logging import get_logger
 from graftpunk.storage.base import (
@@ -31,6 +32,7 @@ from graftpunk.storage.base import (
     is_slot_file,
     is_slot_name,
     metadata_to_dict,
+    stored_metadata,
 )
 
 LOG = get_logger(__name__)
@@ -733,6 +735,20 @@ class LocalSessionStorage:
         except (OSError, json.JSONDecodeError) as exc:
             LOG.warning("failed_to_read_session_metadata", name=name, error=str(exc))
             return None
+
+    def read_session_metadata(self, name: str) -> SessionMetadata | None:
+        """The session's metadata, or None only when there is no such session.
+
+        Raises:
+            StorageError: The metadata could not be read, or is broken
+        """
+        try:
+            stored = (self.base_dir / name / "metadata.json").read_bytes()
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise StorageError(f"Failed to get metadata for '{name}': {exc}") from exc
+        return stored_metadata(name, stored)
 
     def update_session_metadata(
         self,

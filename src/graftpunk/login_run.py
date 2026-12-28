@@ -34,7 +34,12 @@ from typing import Any, Literal
 
 from graftpunk import _distribution
 from graftpunk._safe_text import safe_text
-from graftpunk.cache import get_session_metadata, list_sessions, login_saves
+from graftpunk.cache import (
+    get_session_metadata,
+    list_sessions,
+    login_saves,
+    read_session_metadata,
+)
 from graftpunk.logging import get_logger, log_secrets
 from graftpunk.observe import OBSERVE_BASE_DIR
 from graftpunk.observe.run import Redaction, redact_text
@@ -161,11 +166,25 @@ def secrets_put_in(credentials: Mapping[Any, Any]) -> tuple[str, ...]:
     )
 
 
+def text_or_type(value: object) -> str:
+    """The text of *value*, or its type's name when it has none or making it raises.
+
+    Anything raised there is caught, a ``KeyboardInterrupt`` too: it would leave with
+    the error whose text was asked for, and its secret, as its context.
+    """
+    try:
+        return safe_text(value) or type(value).__name__
+    except BaseException:  # noqa: BLE001 (as the docstring says)
+        return type(value).__name__
+
+
 def _scrubbed_exit_code(code: Any, secrets: tuple[str, ...]) -> int | str | None:
     """*code* as a ``SystemExit`` may carry it: Python prints any but a number or None."""
     if code is None or isinstance(code, int):
         return code
-    return redact_text(safe_text(code), secrets)
+    if type(code) is str and not code:
+        return code
+    return redact_text(text_or_type(code), secrets)
 
 
 def _scrubbed(advisories: tuple[Advisory, ...], secrets: tuple[str, ...]) -> tuple[Advisory, ...]:
@@ -260,7 +279,7 @@ def _prepare_login(
     # must not stop a login over an advisory warning.
     stored_before_known = True
     try:
-        stored_before = get_session_metadata(target_name)
+        stored_before = read_session_metadata(target_name)
     except Exception as exc:  # noqa: BLE001 (advisory read; never blocks login)
         LOG.warning(
             "session_metadata_lookup_failed",
@@ -388,9 +407,7 @@ def _sign_in(
                 )
     except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 (the caller decides what a failed login does)
         module = _distribution.missing_browser_module(exc)
-        # Read once, and by a function that cannot raise: an error raised here
-        # would leave with this one, and its secret, as its context.
-        error_text = safe_text(exc) or type(exc).__name__
+        error_text = text_or_type(exc)
         if module is None:
             with log_secrets(secrets_put_in(prepared.credentials)):
                 LOG.exception(
@@ -445,7 +462,7 @@ def _after_success(prepared: PreparedLogin, verdict: LoginVerdict) -> LoginOutco
         # stored_before None; a slot that exists afterwards is then taken as
         # landed, because nothing here can prove otherwise.
         say.info(f"Session name: {target_name}")
-        stored_after = get_session_metadata(target_name)
+        stored_after = read_session_metadata(target_name)
         landed = stored_after is not None and (
             stored_before is None
             or stored_after.get("modified_at") != stored_before.get("modified_at")
@@ -470,6 +487,11 @@ def _after_success(prepared: PreparedLogin, verdict: LoginVerdict) -> LoginOutco
             error=str(exc),
             exc_type=type(exc).__name__,
         )
+        if landed is None:
+            say.warn(
+                f"Could not confirm that this login saved '{target_name}': the session "
+                "store could not be read."
+            )
 
     if migration is not None and migration.action == "superseded":
         migration = _finish_superseded(plugin, migration, say, landed=landed is True)

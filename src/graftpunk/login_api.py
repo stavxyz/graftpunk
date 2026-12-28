@@ -13,12 +13,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import threading
-from collections.abc import Callable
+import traceback
+from collections.abc import Callable, Iterator
+from contextvars import ContextVar
 from typing import Any
 
 from graftpunk import _distribution
-from graftpunk._safe_text import safe_text
 from graftpunk.accounts import account_credentials, read_accounts_file
 from graftpunk.exceptions import (
     AccountError,
@@ -41,6 +43,7 @@ from graftpunk.login_run import (
     resolve_login_callable,
     secrets_put_in,
     sign_in,
+    text_or_type,
 )
 from graftpunk.observe.run import redact_text
 from graftpunk.plugins import get_plugin
@@ -50,9 +53,39 @@ from graftpunk.session_identity import validate_account_label
 
 LOG = get_logger(__name__)
 
-# Two logins at once would share the plugin's one instance. Reentrant, since a plugin's
-# login() may itself sign in to another site.
-_ONE_AT_A_TIME = threading.RLock()
+# Two logins at once would share the plugin's one instance.
+_process_lock = threading.RLock()
+
+# The lock for a login started from within another, which holds the one it was started
+# under until it ends. asyncio.to_thread copies the context, so a call in its thread
+# finds this one.
+_nested_lock: ContextVar[threading.RLock | None] = ContextVar(
+    "graftpunk_nested_login_lock", default=None
+)
+
+
+def _reset_locks_in_child() -> None:
+    """A forked child gets a fresh lock: another thread may have held the parent's at
+    the fork, and nothing in the child would ever release it."""
+    global _process_lock
+    _process_lock = threading.RLock()
+    _nested_lock.set(None)
+
+
+if hasattr(os, "register_at_fork"):  # POSIX only
+    os.register_at_fork(after_in_child=_reset_locks_in_child)
+
+
+@contextlib.contextmanager
+def _one_at_a_time() -> Iterator[None]:
+    """Wait for the logins started where this one was, and give the ones started from
+    within it a lock of their own."""
+    with _nested_lock.get() or _process_lock:
+        token = _nested_lock.set(threading.RLock())
+        try:
+            yield
+        finally:
+            _nested_lock.reset(token)
 
 
 def login_account(site: str, account: str, *, headless: bool | None = None) -> str:
@@ -81,7 +114,7 @@ def _attempt(site: str, account: str, headless: bool | None) -> str | LoginError
     """The name of the session saved, or the error to raise. Only a ``PluginError``,
     from before any credential is read, and a ``KeyboardInterrupt`` are raised here."""
     plugin, site_name, login = _plugin_and_login(site)
-    with _ONE_AT_A_TIME:
+    with _one_at_a_time():
         absent = absent_browser_module(plugin)
         if absent is not None:
             return _missing_browser(absent, "", site_name, account)
@@ -94,6 +127,14 @@ def _attempt(site: str, account: str, headless: bool | None) -> str | LoginError
             raise
         except BaseException as exc:  # noqa: BLE001 (its frames can hold credentials)
             # By type alone: nothing knows yet which secrets its text could show.
+            _log(
+                "error",
+                "login_account_unread",
+                site=site_name,
+                account=account,
+                exc_type=type(exc).__name__,
+                raised_at=_raised_at(exc),
+            )
             return AccountError(
                 f"The details of account {account!r} of {site_name} could not be read "
                 f"({type(exc).__name__}).",
@@ -106,7 +147,13 @@ def _attempt(site: str, account: str, headless: bool | None) -> str | LoginError
             prepared = prepare_login(plugin, credentials, label=account)
             _log_advisories(prepared.advisories, site_name, account)
             if headless is not None and not accepts_headless(login):
-                _warn("login_headless_ignored", site=site_name, account=account, headless=headless)
+                _log(
+                    "warning",
+                    "login_headless_ignored",
+                    site=site_name,
+                    account=account,
+                    headless=headless,
+                )
             outcome = sign_in(prepared, login, headless=headless)
             _log_advisories(outcome.advisories, site_name, account)
             return _result(prepared, outcome, site_name, account)
@@ -132,9 +179,9 @@ def _plugin_and_login(site: str) -> tuple[CLIPluginProtocol, str, Callable[..., 
         login = resolve_login_callable(plugin)
     except PluginError:
         raise
-    except Exception as exc:  # noqa: BLE001 (plugin boundary: a property may raise anything)
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 (plugin boundary: a property may raise anything)
         raise PluginError(
-            f"The plugin for {site!r} cannot be read: {type(exc).__name__}: {safe_text(exc)}"
+            f"The plugin for {site!r} cannot be read: {type(exc).__name__}: {text_or_type(exc)}"
         ) from exc
     if login is None:
         raise PluginError(f"Plugin '{site_name}' has no login.")
@@ -205,11 +252,12 @@ def _interrupted(
     """The error for an exception that came out of the shared login code itself, among
     them the ``SystemExit`` that it lets through."""
     original_type = redact_text(type(exc).__name__, secrets)
-    text = redact_text(safe_text(exc), secrets)
-    if isinstance(exc, SystemExit):
+    text = redact_text(text_or_type(exc), secrets)
+    if isinstance(exc, SystemExit) and text != original_type:
         text = original_type if exc.code is None else f"{original_type}: {text}"
-    with contextlib.suppress(Exception), log_secrets(secrets):
-        LOG.exception(
+    with log_secrets(secrets):
+        _log(
+            "exception",
             "login_account_failed",
             site=site,
             account=account,
@@ -217,7 +265,7 @@ def _interrupted(
             exc_info=exc,
         )
     return LoginInterruptedError(
-        f"The login to {site} as {account} did not finish: {text or original_type}",
+        f"The login to {site} as {account} did not finish: {text}",
         site=site,
         account=account,
         reason="timeout" if is_timeout(exc) else "other",
@@ -229,11 +277,19 @@ def _log_advisories(advisories: tuple[Advisory, ...], site: str, account: str) -
     """Log the warnings. The login engine's own, on the verdict, it has logged itself."""
     for advisory in advisories:
         if advisory.level == "warn":
-            _warn("login_advisory", site=site, account=account, text=advisory.text)
+            _log("warning", "login_advisory", site=site, account=account, text=advisory.text)
 
 
-def _warn(event: str, **fields: Any) -> None:
-    """Log a warning. A program's own log configuration may raise, and that must not
-    turn a login that worked into a failed one."""
+def _raised_at(exc: BaseException) -> str:
+    """The file, line, and function *exc* was raised in."""
+    where = ""
+    for frame, line in traceback.walk_tb(exc.__traceback__):
+        where = f"{frame.f_code.co_filename}:{line} in {frame.f_code.co_name}"
+    return where
+
+
+def _log(level: str, event: str, **fields: Any) -> None:
+    """Log a line. A program's own log configuration may raise, and that must neither
+    turn a login that worked into a failed one nor leave with the login's error."""
     with contextlib.suppress(Exception):
-        LOG.warning(event, **fields)
+        getattr(LOG, level)(event, **fields)

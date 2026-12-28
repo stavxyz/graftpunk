@@ -6,7 +6,9 @@ import asyncio
 import builtins
 import contextlib
 import dataclasses
+import os
 import pickle
+import re
 import subprocess
 import sys
 import threading
@@ -39,6 +41,7 @@ from graftpunk import (
 )
 from graftpunk.cache import get_session_metadata, list_sessions, load_session_for_api
 from graftpunk.cli.plugin_commands import register_plugin_commands
+from graftpunk.config import get_settings
 from graftpunk.exceptions import PluginError, StorageError
 from graftpunk.plugins import CommandContext, LoginConfig, LoginStep, SitePlugin, command
 from graftpunk.plugins.login_settle import note_login_failure, note_login_url
@@ -138,9 +141,16 @@ def sign_in(plugin: Any, account: str = "store2", **options: Any) -> str:
 
 
 def failed(plugin: Any, account: str = "store2") -> LoginError:
-    with pytest.raises(LoginError) as caught:
+    try:
         sign_in(plugin, account)
-    return caught.value
+    except LoginError as exc:
+        error = exc
+    except (KeyboardInterrupt, SystemExit) as exc:
+        # Let through, either would end the test run and not only this test.
+        pytest.fail(f"{type(exc).__name__} came out of login_account")
+    else:
+        pytest.fail("the login did not fail")
+    return error
 
 
 def events(logs: list[Any], name: str) -> list[Any]:
@@ -298,12 +308,24 @@ def test_a_file_without_the_account_is_an_account_error(contents: str) -> None:
 
 
 def test_an_accounts_file_that_fails_oddly_is_an_account_error() -> None:
-    odd = RuntimeError(f"it held {SENTINEL}")
-    with patch.object(login_api, "read_accounts_file", side_effect=odd):
-        error = failed(Site())
+    def odd() -> Any:
+        raise RuntimeError(f"it held {SENTINEL}")
+
+    with (
+        installed(Site()) as logs,
+        patch.object(login_api, "read_accounts_file", odd),
+        pytest.raises(LoginError) as caught,
+    ):
+        login_account("acme", "store2")
+    error = caught.value
     assert type(error) is AccountError
     assert "RuntimeError" in str(error)
     assert_no_secret(error)
+    (line,) = events(logs, "login_account_unread")
+    assert (line["site"], line["account"]) == ("acme", "store2")
+    assert line["exc_type"] == "RuntimeError"
+    assert re.fullmatch(r".*test_login_api\.py:\d+ in odd", line["raised_at"])
+    assert FRAGMENT not in repr(logs)
 
 
 def test_a_refused_login_has_the_reason_and_the_page() -> None:
@@ -371,15 +393,57 @@ def test_success_that_saved_nothing_is_not_saved_error(saved_before: bool) -> No
     assert "could not confirm" not in str(error)
 
 
-@pytest.mark.parametrize("fails_at", [0, 1], ids=["before", "after"])
-def test_an_unreadable_store_says_it_could_not_confirm(fails_at: int) -> None:
-    """A store read only after the login cannot tell its session from an earlier one."""
+def unreadable(path: Path) -> None:
+    path.rename(path.with_name("kept"))
+    path.mkdir()
+
+
+def readable_again(path: Path) -> None:
+    path.rmdir()
+    path.with_name("kept").rename(path)
+
+
+def broken(text: str) -> Callable[[Path], None]:
+    def write_over(path: Path) -> None:
+        path.with_name("kept").write_bytes(path.read_bytes())
+        path.write_text(text)
+
+    return write_over
+
+
+def whole_again(path: Path) -> None:
+    path.write_bytes(path.with_name("kept").read_bytes())
+
+
+@pytest.mark.parametrize("when", ["before", "after", "both"])
+@pytest.mark.parametrize(
+    ("spoil", "restore"),
+    [
+        (unreadable, readable_again),
+        (broken("{"), whole_again),
+        (broken("[]"), whole_again),
+        (broken("{}"), whole_again),
+    ],
+    ids=["unreadable", "cut-off", "no-object", "empty-object"],
+)
+def test_an_unreadable_store_says_it_could_not_confirm(
+    spoil: Callable[[Path], None], restore: Callable[[Path], None], when: str
+) -> None:
+    """The local store answers None to its other callers in most of these cases."""
     sign_in(Site(sid="good"))
-    metadata = get_session_metadata(SLOT)
-    reads: list[Any] = [metadata, metadata]
-    reads[fails_at] = StorageError("the store went away")
-    with patch.object(login_run, "get_session_metadata", side_effect=reads):
-        error = failed(Site(act=saves_nothing))
+    path = get_settings().sessions_dir / SLOT / "metadata.json"
+    assert path.is_file()
+
+    def act(credentials: dict[str, str]) -> bool:
+        if when == "before":
+            restore(path)
+        elif when == "after":
+            spoil(path)
+        return True
+
+    if when != "after":
+        spoil(path)
+    error = failed(Site(act=act))
     assert type(error) is LoginNotSavedError
     assert "could not confirm" in str(error)
 
@@ -397,15 +461,19 @@ def test_a_failure_keeps_the_saved_session(ending: Any) -> None:
 
 @pytest.mark.parametrize(
     ("code", "text"),
-    [(3, "SystemExit: 3"), (None, "SystemExit"), (f"bad {SENTINEL}", "SystemExit: bad")],
-    ids=["number", "none", "text"],
+    [
+        (3, "finish: SystemExit: 3"),
+        (None, "finish: SystemExit"),
+        ("", "finish: SystemExit"),
+        (f"bad {SENTINEL}", "finish: SystemExit: bad ***REDACTED***"),
+    ],
+    ids=["number", "none", "empty", "text"],
 )
 def test_sys_exit_in_a_login_does_not_end_the_program(code: Any, text: str) -> None:
     error = failed(Site(SystemExit(code)))
     assert isinstance(error, LoginInterruptedError)
     assert (error.reason, error.original_type) == ("other", "SystemExit")
-    assert text in str(error)
-    assert "None" not in str(error)
+    assert str(error).endswith(text)
     assert_no_secret(error)
 
 
@@ -447,19 +515,25 @@ def test_a_running_loop_a_bad_name_and_an_unknown_site_are_not_login_errors() ->
 
 
 @pytest.mark.parametrize("attribute", ["site_name", "session_name", "login_config", "login"])
-def test_a_plugin_that_cannot_be_read_is_a_plugin_error(attribute: str, tmp_path: Path) -> None:
+@pytest.mark.parametrize("raised", [KeyError, SystemExit])
+def test_a_plugin_that_cannot_be_read_is_a_plugin_error(
+    raised: type[BaseException], attribute: str, tmp_path: Path
+) -> None:
     ran = tmp_path / "ran"
     write(f'[acme.store2]\nusername = "bob"\npassword = "$(echo x >> \'{ran}\'; echo two)"\n')
     plugin = Site()
 
     def broken(self: Any) -> Any:
-        raise KeyError("not configured")
+        raise raised("not configured")
 
     # On a class of its own, after it was built: only reading it later raises.
     plugin.__class__ = type("Broken", (Site,), {"aliases": ()})
     setattr(type(plugin), attribute, property(broken))
-    with installed(plugin), pytest.raises(PluginError, match="not configured"):
-        login_account("acme", "store2")
+    try:
+        with installed(plugin), pytest.raises(PluginError, match="not configured"):
+            login_account("acme", "store2")
+    except SystemExit:
+        pytest.fail("SystemExit came out of login_account")
     assert not ran.exists()
 
 
@@ -546,6 +620,42 @@ def test_whatever_fails_around_the_login_is_interrupted(
     (line,) = events(logs, "login_account_failed")
     assert "the store shows" in line["exception"]
     assert FRAGMENT not in repr(logs)
+
+
+class Unspeakable(BaseException):
+    """Making its text raises what it is given."""
+
+    def __init__(self, raised: BaseException) -> None:
+        super().__init__(SENTINEL)
+        self.raised = raised
+
+    def __str__(self) -> str:
+        raise self.raised
+
+    __repr__ = __str__
+
+
+class UnspeakableError(Unspeakable, Exception):
+    """The same, as an error the login code itself handles."""
+
+
+@pytest.mark.parametrize("kind", [Unspeakable, UnspeakableError])
+@pytest.mark.parametrize("raised", [BaseException, KeyboardInterrupt, SystemExit, ValueError])
+def test_an_error_whose_text_raises_is_named_by_its_type(
+    kind: type[Unspeakable], raised: type[BaseException]
+) -> None:
+    error = failed(Site(kind(raised(SENTINEL))))
+    assert isinstance(error, LoginInterruptedError)
+    assert (error.reason, error.original_type) == ("other", kind.__name__)
+    assert kind.__name__ in str(error)
+    assert_no_secret(error)
+
+
+def test_an_exit_whose_code_has_no_text_is_interrupted() -> None:
+    error = failed(Site(SystemExit(Unspeakable(KeyboardInterrupt(SENTINEL)))))
+    assert isinstance(error, LoginInterruptedError)
+    assert str(error).endswith("SystemExit: Unspeakable")
+    assert_no_secret(error)
 
 
 def test_a_log_that_raises_neither_leaks_nor_fails_a_login() -> None:
@@ -695,6 +805,37 @@ def test_importing_graftpunk_loads_no_login_code() -> None:
         [sys.executable, "-c", code], capture_output=True, text=True, check=True
     )
     assert out.stdout.strip() == "[]"
+
+
+def run_script(scenario: str) -> str:
+    out = subprocess.run(  # noqa: S603
+        [sys.executable, "-m", "tests.unit.nested_login_script", scenario],
+        cwd=Path(__file__).parents[2],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=90,
+    )
+    assert out.returncode == 0, out.stderr
+    return out.stdout.strip()
+
+
+@pytest.mark.parametrize(
+    ("scenario", "inner"),
+    [
+        ("sync", "mysite@store1"),
+        ("to_thread", "mysite@store1"),
+        ("two_at_once", "mysite@store1 mysite@store2"),
+    ],
+)
+def test_a_login_can_sign_in_to_another_site(scenario: str, inner: str) -> None:
+    """The last number is how many of the nested logins ran at one time."""
+    assert run_script(scenario) == f"acme@store1 acme@store1 {inner} 1"
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_a_forked_child_does_not_wait_for_a_login_of_its_parent() -> None:
+    assert run_script("fork") == "ended 0"
 
 
 def test_it_imports_neither_the_command_layer_nor_the_console() -> None:
