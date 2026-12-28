@@ -193,7 +193,7 @@ async def setup_observe_session(
                     browser = await nodriver.start(
                         headless=headless,
                         sandbox=False,
-                        browser_args=base_browser_args(),
+                        browser_args=await asyncio.to_thread(base_browser_args),
                     )
                 except Exception as exc:
                     # A failed attempt's Chrome is still running ("Failed to

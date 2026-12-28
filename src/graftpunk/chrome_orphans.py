@@ -85,6 +85,9 @@ _USER_DATA_DIR_SWITCH = "--user-data-dir"
 _TEMP_PROFILE_PREFIX = "uc_"
 _PS_ARGV = ["ps", "-ww", "-eo", "pid=,ppid=,args="]
 _PS_TIMEOUT_S = 5.0
+_MOCK_KEYCHAIN_SWITCH = "--use-mock-keychain"
+_DEFAULT_KEYCHAIN_ARGV = ["/usr/bin/security", "default-keychain"]
+_KEYCHAIN_TIMEOUT_S = 5.0
 _GRACE_SECONDS = 3.0
 _POLL_INTERVAL_S = 0.5
 _STALE_PROFILE_SECONDS = 3600.0
@@ -121,18 +124,66 @@ def owner_switch(pid: int | None = None) -> str:
     return f"{OWNER_SWITCH}={os.getpid() if pid is None else pid}"
 
 
-def base_browser_args() -> list[str]:
-    """The Chrome switches every graftpunk launch passes.
+def _default_keychain_missing() -> bool:
+    """Whether macOS says that this HOME has no default keychain.
 
-    ``--test-type``, which graftpunk has passed since before this change, and
-    the owner marker that makes the browser identifiable as ours. All three
-    launch sites start from this list and extend it, so a switch added here
-    reaches the backend, ``gp observe`` and browser token extraction alike.
+    False when it gives no answer: a user who has a keychain must never get
+    the mock one. ``security`` exits 1 for any failure, so its message is what
+    tells a missing keychain from another error.
+    """
+    try:
+        result = subprocess.run(  # noqa: S603 - a fixed command
+            _DEFAULT_KEYCHAIN_ARGV,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=_KEYCHAIN_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        LOG.debug("default_keychain_unknown", error=str(exc))
+        return False
+    if result.returncode == 0:
+        return False
+    if "default keychain could not be found" in result.stderr:
+        return True
+    LOG.debug("default_keychain_unknown", error=result.stderr.strip())
+    return False
+
+
+def mock_keychain_args() -> list[str]:
+    """``--use-mock-keychain`` on macOS when HOME has no default keychain, else nothing.
+
+    Without a default keychain (a scratch HOME, a service account) Chrome puts
+    a "Keychain Not Found" dialog on the screen. With one, the switch would
+    make a profile's cookies unreadable, since the keychain holds their key.
+
+    For the launches that build Chrome's command line themselves: nodriver's
+    and undetected-chromedriver's. A plain Selenium launch does not need it,
+    because ChromeDriver always passes the switch to the Chrome it starts.
+
+    Asked at every launch and not remembered: HOME can change, and a keychain
+    can be created, within one process. It runs a short subprocess, so an
+    event loop should call it on a worker thread.
+    """
+    if sys.platform != "darwin" or not _default_keychain_missing():
+        return []
+    return [_MOCK_KEYCHAIN_SWITCH]
+
+
+def base_browser_args() -> list[str]:
+    """The Chrome switches every nodriver launch passes.
+
+    ``--test-type``, the owner marker that makes the browser identifiable as
+    ours, and :func:`mock_keychain_args`, whose subprocess makes this a call
+    for a worker thread too. All three nodriver launch sites start from this
+    list and extend it, so a switch added here reaches the backend,
+    ``gp observe`` and browser token extraction alike.
 
     Returns:
         A fresh list each call, so one caller's extras cannot reach the other.
     """
-    return ["--test-type", owner_switch()]
+    return ["--test-type", owner_switch(), *mock_keychain_args()]
 
 
 def _read_ps_table() -> str:
@@ -145,6 +196,7 @@ def _read_ps_table() -> str:
             _PS_ARGV,
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=_PS_TIMEOUT_S,
             check=False,
         )
@@ -601,6 +653,11 @@ def remove_stale_temp_profiles(
     ``--user-data-dir`` reports the ``/private/var/folders/...`` it resolves to,
     and a live profile must not look unreferenced because of the symlink.
 
+    A directory whose own name ends any listed ``--user-data-dir`` is in use
+    too. Outside a UTF-8 locale ``ps`` escapes a parent directory that is not
+    ASCII, or its output does not decode, and the whole path then matches
+    nothing. A chance match only keeps a directory.
+
     Args:
         older_than_seconds: How old a directory must be to count as abandoned.
         ops: The operating system calls to use.
@@ -623,9 +680,9 @@ def remove_stale_temp_profiles(
         LOG.debug("stale_profile_sweep_skipped", reason="process table unavailable")
         return []
 
-    in_use = {
-        os.path.realpath(proc.user_data_dir) for proc in _parse_table(table) if proc.user_data_dir
-    }
+    listed = [proc.user_data_dir for proc in _parse_table(table) if proc.user_data_dir]
+    in_use = {os.path.realpath(path) for path in listed}
+    names_in_use = {Path(path).name for path in listed}
     try:
         candidates = sorted(
             path
@@ -638,7 +695,7 @@ def remove_stale_temp_profiles(
 
     removed = []
     for path in candidates:
-        if os.path.realpath(str(path)) in in_use:
+        if path.name in names_in_use or os.path.realpath(str(path)) in in_use:
             continue
         try:
             age = time.time() - path.stat().st_mtime

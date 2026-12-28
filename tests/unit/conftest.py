@@ -194,6 +194,45 @@ def _disarm_chrome_orphan_cleanup(monkeypatch):  # noqa: ANN001, ANN201
     )
 
 
+@pytest.fixture(autouse=True)
+def _no_keychain_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No unit test runs macOS's ``security`` unless it asks to.
+
+    Every launch site asks for the default keychain, and the suite's HOME has
+    none, so on a Mac each test that drives a start would run the tool and get
+    a switch that the same test on Linux does not."""
+    monkeypatch.setattr("graftpunk.chrome_orphans._default_keychain_missing", lambda: False)
+
+
+@pytest.fixture(
+    params=[("darwin", True, 1), ("darwin", False, 0), ("linux", True, 0)],
+    ids=["macos-without-a-keychain", "macos-with-a-keychain", "linux"],
+)
+def mock_keychain_switches(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> int:
+    """How many ``--use-mock-keychain`` a launch must pass on the pretended system."""
+    platform, missing, expected = request.param
+    # The module's own name for sys, so that nothing else sees another platform.
+    monkeypatch.setattr("graftpunk.chrome_orphans.sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr("graftpunk.chrome_orphans._default_keychain_missing", lambda: missing)
+    return expected
+
+
+@pytest.fixture
+def keychain_check_threads(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The thread of each keychain check, which must not be an event loop's."""
+    from graftpunk import chrome_orphans
+
+    threads: list[int] = []
+    check = chrome_orphans.mock_keychain_args
+
+    def recorded() -> list[str]:
+        threads.append(threading.get_ident())
+        return check()
+
+    monkeypatch.setattr(chrome_orphans, "mock_keychain_args", recorded)
+    return threads
+
+
 _BROWSER_EXECUTABLE_MARKERS = ("chrome", "chromium")
 
 
