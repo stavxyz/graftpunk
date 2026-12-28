@@ -1431,9 +1431,7 @@ class SeleniumCaptureBackend:
                 exc_type=type(exc).__name__,
             )
             perf_log = []
-            from graftpunk import console as gp_console
-
-            gp_console.warn(
+            self._warn_incomplete(
                 "Performance log collection failed — HAR capture will be empty. "
                 "Ensure Chrome was started with performance logging enabled."
             )
@@ -1606,9 +1604,22 @@ class SeleniumCaptureBackend:
                 error=str(exc),
                 exc_type=type(exc).__name__,
             )
-            from graftpunk import console as gp_console
+            self._warn_incomplete("Browser log collection failed — console logs may be incomplete.")
 
-            gp_console.warn("Browser log collection failed — console logs may be incomplete.")
+    def _warn_incomplete(self, text: str) -> None:
+        """Say that the recording lacks something, which the caller has logged.
+
+        Nothing is said for a capture that only the header roles are read from, since
+        it writes no recording. A login's verdict takes the text for whoever runs the
+        login: a program that called ``login_account`` gets nothing on its console.
+        """
+        if not self._record_request_bodies:
+            return
+        from graftpunk import console as gp_console
+        from graftpunk.plugins.login_settle import note_login_advisory
+
+        if not note_login_advisory(text):
+            gp_console.warn(text)
 
     def take_screenshot_sync(self) -> bytes | None:
         """Take a screenshot via Selenium WebDriver.

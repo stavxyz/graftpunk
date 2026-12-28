@@ -96,11 +96,14 @@ def note_login_failure(reason: str) -> None:
         verdict.reason = reason
 
 
-def note_login_advisory(text: str) -> None:
-    """Record a warning for whoever ran the login, when a verdict is being collected."""
+def note_login_advisory(text: str) -> bool:
+    """Record a warning for whoever ran the login. False when no verdict is being
+    collected, and so nothing was recorded."""
     verdict = _VERDICT.get()
-    if verdict is not None:
-        verdict.advisories.append(text)
+    if verdict is None:
+        return False
+    verdict.advisories.append(text)
+    return True
 
 
 def note_login_url(read_url: Callable[[], str]) -> None:

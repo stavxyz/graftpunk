@@ -197,6 +197,13 @@ async def _select_with_retry(
     return None
 
 
+def _wait_ran_out(message: str) -> PluginError:
+    """The error for a wait that ended because its time was up."""
+    error = PluginError(message)
+    error._timed_out = True
+    return error
+
+
 async def _wait_for_element(
     tab: Any,
     selector: str,
@@ -221,9 +228,9 @@ async def _wait_for_element(
     try:
         element = await _select_with_retry(tab, selector)
     except ProtocolException as exc:
-        raise PluginError(error_msg) from exc
+        raise _wait_ran_out(error_msg) from exc
     if element is None:
-        raise PluginError(error_msg)
+        raise _wait_ran_out(error_msg)
 
 
 async def wait_for_element(tab: Any, selector: str, *, timeout: float = 30.0) -> Any:
@@ -264,7 +271,7 @@ async def wait_for_element(tab: Any, selector: str, *, timeout: float = 30.0) ->
         message += " The browser had not answered the last look."
     elif failure is not None:
         message += f" The last look failed: {failure}"
-    raise PluginError(message) from failure
+    raise _wait_ran_out(message) from failure
 
 
 class _Target(NamedTuple):

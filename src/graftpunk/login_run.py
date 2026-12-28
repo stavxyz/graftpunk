@@ -41,6 +41,7 @@ from graftpunk.cache import (
     login_saves,
     read_session_metadata,
 )
+from graftpunk.exceptions import PluginError
 from graftpunk.logging import get_logger, log_secrets
 from graftpunk.observe import OBSERVE_BASE_DIR
 from graftpunk.observe.run import Redaction, redact_text
@@ -549,10 +550,13 @@ def is_timeout(exc: BaseException) -> bool:
     """Whether *exc*, or an exception that led to it, is a timeout.
 
     By class name, since the browser and HTTP libraries each have a class of
-    their own and the browser ones may not be installed.
+    their own and the browser ones may not be installed. graftpunk's own waits for an
+    element raise a ``PluginError`` that is marked.
     """
     return any(
-        cls.__name__ in _TIMEOUT_CLASS_NAMES for link in _chain(exc) for cls in type(link).__mro__
+        (isinstance(link, PluginError) and link._timed_out)
+        or any(cls.__name__ in _TIMEOUT_CLASS_NAMES for cls in type(link).__mro__)
+        for link in _chain(exc)
     )
 
 

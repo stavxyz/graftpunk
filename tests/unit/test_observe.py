@@ -415,6 +415,46 @@ class TestSeleniumCaptureBackend:
         msg = mock_warn.call_args[0][0]
         assert "Performance log collection failed" in msg
 
+    @pytest.mark.parametrize("failing", ["performance", "browser"])
+    @pytest.mark.parametrize("headers_only", [False, True])
+    def test_a_log_a_login_cannot_read_is_never_printed(
+        self, headers_only: bool, failing: str, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A recording says so on the login's verdict; a capture for the header roles
+        alone writes no HAR, so there is only the log line."""
+        from structlog.testing import capture_logs
+
+        from graftpunk.plugins.login_settle import LoginVerdict, recording_login_verdict
+
+        def get_log(log_type: str) -> list[Any]:
+            if log_type == failing:
+                raise selenium.common.exceptions.WebDriverException("unavailable")
+            return []
+
+        backend = SeleniumCaptureBackend(
+            MagicMock(get_log=get_log), record_request_bodies=not headers_only
+        )
+        with recording_login_verdict(LoginVerdict()) as verdict, capture_logs() as logs:
+            backend.stop_capture()
+
+        assert capsys.readouterr() == ("", "")
+        assert [e["log_level"] for e in logs if e["event"].endswith("log_collection_failed")] == [
+            "error"
+        ]
+        assert len(verdict.advisories) == (0 if headers_only else 1)
+        assert all("log collection failed" in text for text in verdict.advisories)
+
+    def test_a_header_only_capture_prints_nothing_outside_a_login(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from structlog.testing import capture_logs
+
+        driver = MagicMock()
+        driver.get_log.side_effect = selenium.common.exceptions.WebDriverException("unavailable")
+        with capture_logs():
+            SeleniumCaptureBackend(driver, record_request_bodies=False).stop_capture()
+        assert capsys.readouterr() == ("", "")
+
     def test_get_har_entries_empty_initially(self) -> None:
         driver = MagicMock()
         backend = SeleniumCaptureBackend(driver)

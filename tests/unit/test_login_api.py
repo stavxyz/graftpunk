@@ -23,7 +23,7 @@ from urllib.parse import quote_plus
 
 import pytest
 import typer
-from selenium.common.exceptions import NoSuchElementException
+from selenium.common.exceptions import NoSuchElementException, WebDriverException
 from structlog.testing import capture_logs
 from typer.testing import CliRunner
 
@@ -51,7 +51,14 @@ from graftpunk.cache import (
 from graftpunk.cli.plugin_commands import register_plugin_commands
 from graftpunk.config import get_settings
 from graftpunk.exceptions import PluginError, StorageError
-from graftpunk.plugins import CommandContext, LoginConfig, LoginStep, SitePlugin, command
+from graftpunk.plugins import (
+    CommandContext,
+    LoginConfig,
+    LoginStep,
+    SitePlugin,
+    command,
+    login_engine,
+)
 from graftpunk.plugins.cli_plugin import cache_login_session
 from graftpunk.plugins.login_settle import note_login_failure, note_login_url
 from tests.unit.cli_harness import cacheable_browser_session
@@ -361,6 +368,43 @@ def test_a_login_that_raises_is_interrupted(raised: Exception, reason: str) -> N
     assert (error.site, error.account) == ("acme", "store2")
     assert (error.reason, error.original_type) == (reason, type(raised).__name__)
     assert str(raised) in str(error)
+
+
+def no_node() -> Exception:
+    from nodriver.core.connection import ProtocolException
+
+    return ProtocolException("no node")
+
+
+@pytest.mark.parametrize(
+    ("wait", "look"),
+    [
+        ("wait_for", lambda: None),
+        ("wait_for", no_node),
+        ("wait_for_element", lambda: None),
+        ("wait_for_element", no_node),
+        ("wait_for_element", lambda: ConnectionError("closed")),
+    ],
+    ids=["step-nothing", "step-no-node", "nothing", "no-node", "connection"],
+)
+def test_an_element_that_does_not_appear_in_time_is_a_timeout(
+    wait: str, look: Callable[[], Exception | None]
+) -> None:
+    found = look()
+    looks = {"side_effect": found} if found else {"return_value": None}
+    tab = MagicMock(select=AsyncMock(**looks), query_selector=AsyncMock(**looks))
+
+    async def waits() -> None:
+        if wait == "wait_for":
+            with patch.object(login_engine, "_ELEMENT_WAIT_TIMEOUT", 0.05):
+                await login_engine._wait_for_element(tab, "#x", "Step 1")
+        else:
+            await login_engine.wait_for_element(tab, "#x", timeout=0.05)
+
+    error = failed(Site(act=lambda credentials: waits()))
+    assert isinstance(error, LoginInterruptedError)
+    assert (error.reason, error.original_type) == ("timeout", "PluginError")
+    assert "'#x'" in str(error)
 
 
 def test_a_missing_browser_package_is_found_before_the_file_is_read() -> None:
@@ -863,6 +907,30 @@ def test_nothing_is_printed_and_nothing_is_asked(
         failed(Site(act=act))
     write('[acme.store2]\nusername = "bob"\n')
     failed(Site())
+    captured = capfd.readouterr()
+    assert (captured.out, captured.err) == ("", "")
+
+
+@pytest.mark.usefixtures("_fast_login_timings")
+@pytest.mark.parametrize("generated", [False, True])
+def test_a_browser_log_that_cannot_be_read_prints_nothing(
+    generated: bool, capfd: pytest.CaptureFixture[str]
+) -> None:
+    made = browser("new")
+    made.driver.get = MagicMock()
+    made.driver.get_log = MagicMock(side_effect=WebDriverException("no such log"))
+    made.driver.current_url = "https://acme.example/home"
+    opened = MagicMock(return_value=made)
+    if generated:
+        opened.return_value = MagicMock()
+        opened.return_value.__enter__.return_value = made
+        opened.return_value.__exit__.return_value = False
+    plugin = Generated() if generated else Site(act=lambda credentials: plugin._login_sync())
+
+    with installed(plugin) as logs, patch("graftpunk.BrowserSession", opened):
+        assert login_account("acme", "store2") == SLOT
+
+    assert events(logs, "performance_log_collection_failed")
     captured = capfd.readouterr()
     assert (captured.out, captured.err) == ("", "")
 

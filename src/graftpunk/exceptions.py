@@ -106,6 +106,10 @@ class SessionNotFullyClearedError(StorageError):
 class PluginError(GraftpunkError):
     """Raised when plugin loading or execution fails."""
 
+    # Set on one that says a wait ran out (login_run.is_timeout). A subclass or a
+    # TimeoutError as its cause would change what callers of the wait have caught so far.
+    _timed_out: bool = False
+
 
 class CommandError(PluginError):
     """Expected command failure with a user-facing message.
