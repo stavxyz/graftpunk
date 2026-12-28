@@ -15,11 +15,13 @@ import os
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import quote_plus
 
 import pytest
+import requests
 import typer
 from structlog.testing import capture_logs
 from typer.testing import CliRunner
@@ -28,8 +30,10 @@ from graftpunk import paths
 from graftpunk.cli.command_factory import synthesize_command_fn
 from graftpunk.cli.plugin_runtime import _observe_secrets, run_plugin_command
 from graftpunk.har.digest import DigestSource, digest
+from graftpunk.observe import ObservabilityContext
 from graftpunk.observe.run import (
     REDACTED,
+    Redaction,
     _marked_failed_secrets,
     credential_post_redaction,
     is_email_address,
@@ -2050,3 +2054,18 @@ class TestTheEventsOfACommandRunAreScrubbed:
         _written, (event, mark) = self._note(tmp_path, _STORE1)
         assert event["event"] == f"sent {_STORE1}"
         assert event["text"].strip() == mark["label"].strip() == _STORE1
+
+    @pytest.mark.parametrize("kind", ["response headers", "mapping proxy"])
+    def test_data_that_is_a_mapping_but_no_dict_is_scrubbed(
+        self, site: str, tmp_path: Path, kind: str
+    ) -> None:
+        data: Any = MappingProxyType({"Content-Type": f"text/{_STORE1}"})
+        if kind == "response headers":
+            data = requests.get(f"{site}/home", timeout=5).headers
+            data["Content-Type"] = f"text/{_STORE1}"
+        storage = _storage(tmp_path)
+        context = ObservabilityContext(None, storage, "full", redact=Redaction((_STORE1,)))
+        context.log("reply", data)
+        (event,) = storage.read_events()
+        assert event["event"] == "reply"
+        assert event["Content-Type"] == f"text/{REDACTED}"

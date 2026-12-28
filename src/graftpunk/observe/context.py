@@ -100,8 +100,9 @@ class ObservabilityContext:
         if self._redact:
             from graftpunk.observe.run import redact_har_entries
 
-            # As the file will hold it: the scrub does not look inside a tuple.
-            entry = json.loads(json.dumps({"event": event, "data": data}))
+            # As the file will hold it: the scrub does not look inside a tuple. Data can
+            # be any mapping, such as a response's headers, and JSON takes only a dict.
+            entry = json.loads(json.dumps({"event": event, "data": {**data}}))
             (entry,) = redact_har_entries([entry], self._redact)
             event, data = entry["event"], entry["data"]
         storage.write_event(event, data)
