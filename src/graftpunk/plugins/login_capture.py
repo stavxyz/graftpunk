@@ -11,8 +11,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from graftpunk import console as gp_console
 from graftpunk.logging import get_logger
+from graftpunk.plugins.login_settle import note_login_advisory
 
 if TYPE_CHECKING:
     from graftpunk.plugins.cli_plugin import SitePlugin
@@ -132,7 +132,7 @@ def start_login_capture(
             error=str(exc),
             exc_type=type(exc).__name__,
         )
-        gp_console.warn(f"Observability capture unavailable for this login: {exc}")
+        note_login_advisory(f"Observability capture unavailable for this login: {exc}")
         return (
             header_only_capture(
                 backend_type, driver, get_tab, headless=headless, record_console=record_console

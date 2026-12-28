@@ -6,9 +6,19 @@ what it saved. Neither prints, prompts, or exits. Each returns its messages as
 :class:`Advisory` data, so ``gp`` can print them where its users expect them and a
 program can call the same code.
 
-Neither shows a secret: each runs whole under :func:`graftpunk.logging.log_secrets`,
-and the text it returns goes through the same redaction, so no line in here has to
-remember to.
+Each runs whole under :func:`graftpunk.logging.log_secrets`, and the text it returns
+goes through the same redaction, so no line in here has to remember to: no graftpunk
+log line written while it runs, no message, reason, address, or error text it returns,
+and no ``SystemExit`` it lets through shows one of the login's secrets, in any form
+that :mod:`graftpunk.observe.run` knows. A secret the login itself puts into the
+credentials is known only once the login has ended: it is out of what is returned and
+of the log line for a failure or an odd return value, not of earlier lines.
+
+That does not cover a secret shorter than three characters, a ``KeyboardInterrupt``,
+which passes through as it is, what a plugin's own code prints or logs with the
+standard library, or a thread that outlives the login. The data is not scrubbed: the
+credentials, the session names, and the ``LegacySlotMigration``, which ``repr`` leaves
+out.
 """
 
 from __future__ import annotations
@@ -23,6 +33,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from graftpunk import _distribution
+from graftpunk._safe_text import safe_text
 from graftpunk.cache import get_session_metadata, list_sessions, login_saves
 from graftpunk.logging import get_logger, log_secrets
 from graftpunk.observe import OBSERVE_BASE_DIR
@@ -139,6 +150,21 @@ def login_secrets(credentials: Mapping[str, str]) -> tuple[str, ...]:
     return Redaction.from_credentials(credentials).secrets
 
 
+def _secrets_put_in(credentials: Mapping[Any, Any]) -> tuple[str, ...]:
+    """:func:`login_secrets` of the dict as the login left it: a value it trimmed or
+    a one-time code it added. Only text, since a login may keep anything there."""
+    return login_secrets(
+        {k: v for k, v in dict(credentials).items() if isinstance(k, str) and isinstance(v, str)}
+    )
+
+
+def _scrubbed_exit_code(code: Any, secrets: tuple[str, ...]) -> int | str | None:
+    """*code* as a ``SystemExit`` may carry it: Python prints any but a number or None."""
+    if code is None or isinstance(code, int):
+        return code
+    return redact_text(safe_text(code), secrets)
+
+
 def _scrubbed(advisories: tuple[Advisory, ...], secrets: tuple[str, ...]) -> tuple[Advisory, ...]:
     return tuple(replace(a, text=redact_text(a.text, secrets)) for a in advisories)
 
@@ -156,6 +182,7 @@ def _scrubbed_outcome(outcome: LoginOutcome, secrets: tuple[str, ...]) -> LoginO
         ),
         advisories=_scrubbed(outcome.advisories, secrets),
         error_text=redact_text(outcome.error_text, secrets),
+        error_type=redact_text(outcome.error_type, secrets),
     )
 
 
@@ -260,7 +287,9 @@ def sign_in(
     """Run *login_callable* for *prepared* and return how it ended.
 
     The saves graftpunk holds are written only when the login did not return
-    False or raise. ``KeyboardInterrupt`` and ``SystemExit`` pass through.
+    False or raise. ``KeyboardInterrupt`` passes through. So does ``SystemExit``, as
+    a new one with the same code, its text scrubbed, and with no cause or context. A
+    login that was cancelled (``asyncio.CancelledError``) is one that raised.
 
     Args:
         prepared: What :func:`prepare_login` returned.
@@ -273,8 +302,14 @@ def sign_in(
     # Read before the login runs: it is handed this same dict and may empty it.
     secrets = login_secrets(prepared.credentials)
     with log_secrets(secrets):
-        outcome = _sign_in(prepared, login_callable, headless, observe_mode, while_signing_in)
-        return _scrubbed_outcome(outcome, secrets)
+        try:
+            outcome = _sign_in(prepared, login_callable, headless, observe_mode, while_signing_in)
+        except SystemExit as exc:
+            code = exc.code
+        else:
+            return _scrubbed_outcome(outcome, secrets + _secrets_put_in(prepared.credentials))
+        # Outside the handler, or Python would hang the original on it as its context.
+        raise SystemExit(_scrubbed_exit_code(code, secrets + _secrets_put_in(prepared.credentials)))
 
 
 def _sign_in(
@@ -338,26 +373,31 @@ def _sign_in(
         if result is False:
             return LoginOutcome("refused", verdict, migration=prepared.migration)
         if result is not True:
-            LOG.warning(
-                "login_unexpected_return",
-                plugin=plugin.site_name,
-                result_type=type(result).__name__,
-                result=repr(result),
-            )
-    except Exception as exc:  # noqa: BLE001 (the caller decides what a failed login does)
+            with log_secrets(_secrets_put_in(prepared.credentials)):
+                LOG.warning(
+                    "login_unexpected_return",
+                    plugin=plugin.site_name,
+                    result_type=type(result).__name__,
+                    result=repr(result),
+                )
+    except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 (the caller decides what a failed login does)
         module = _distribution.missing_browser_module(exc)
+        # Read once, and by a function that cannot raise: an error raised here
+        # would leave with this one, and its secret, as its context.
+        error_text = safe_text(exc)
         if module is None:
-            LOG.exception(
-                "plugin_login_failed",
-                plugin=plugin.site_name,
-                error=str(exc),
-                exc_type=type(exc).__name__,
-            )
+            with log_secrets(_secrets_put_in(prepared.credentials)):
+                LOG.exception(
+                    "plugin_login_failed",
+                    plugin=plugin.site_name,
+                    error=error_text,
+                    exc_type=type(exc).__name__,
+                )
         return LoginOutcome(
             "raised",
             verdict,
             migration=prepared.migration,
-            error_text=str(exc),
+            error_text=error_text,
             error_type=type(exc).__name__,
             error_reason=(
                 "missing_browser"

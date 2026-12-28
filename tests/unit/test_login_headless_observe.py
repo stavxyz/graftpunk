@@ -20,6 +20,7 @@ from graftpunk.observe.capture import create_capture_backend as _real_create_cap
 from graftpunk.observe.run import Redaction
 from graftpunk.plugins.cli_plugin import LoginConfig, LoginStep, SitePlugin
 from graftpunk.plugins.login_engine import generate_login_method
+from graftpunk.plugins.login_settle import LoginVerdict, recording_login_verdict
 
 pytestmark = pytest.mark.usefixtures("_fast_login_timings")
 
@@ -411,7 +412,7 @@ class TestEngineObserve:
         with (
             patch("graftpunk.observe.OBSERVE_BASE_DIR", tmp_path),
             patch("graftpunk.observe.storage.ObserveStorage", side_effect=OSError("read-only fs")),
-            patch("graftpunk.plugins.login_engine.gp_console.warn") as warn,
+            recording_login_verdict(LoginVerdict()) as verdict,
             patch("graftpunk.plugins.login_capture.LOG") as mock_log,
         ):
             capture, storage = _start_login_capture(plugin, "nodriver", MagicMock(), "full")
@@ -419,7 +420,8 @@ class TestEngineObserve:
         assert storage is None
         assert capture is not None
         assert mock_log.warning.call_args.args[0] == "login_observe_unavailable"
-        assert "read-only fs" in warn.call_args.args[0]
+        (advisory,) = verdict.advisories
+        assert "read-only fs" in advisory
 
 
 # ---------------------------------------------------------------------------

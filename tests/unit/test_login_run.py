@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import threading
+import traceback
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import SimpleNamespace
@@ -370,7 +372,7 @@ def test_the_scrub_ends_with_the_login(exc: BaseException | None) -> None:
         else:
             with pytest.raises(type(exc)) as caught:
                 sign_in_with(login)
-            assert caught.value is exc
+            assert caught.value.args == exc.args
         get_logger("test").warning("afterwards", value=SENTINEL)
 
     assert logs[-1]["value"] == SENTINEL
@@ -440,3 +442,129 @@ def test_a_missing_browser_package_keeps_its_message() -> None:
         "No module named 'nodriver'",
         "nodriver",
     )
+
+
+@pytest.mark.parametrize("ending", ["ok", "refused", "raised"])
+def test_a_password_that_is_not_utf8_neither_stops_nor_shows(
+    ending: str, capfd: pytest.CaptureFixture[str]
+) -> None:
+    # As Python reads the byte 0xFF from an environment variable.
+    value = "s3nt\udcffx"
+
+    def login(credentials: dict[str, str]) -> bool:
+        if ending == "raised":
+            raise ValueError(f"typed {credentials['password']}")
+        return ending == "ok"
+
+    outcome = sign_in_with(login, {"username": "alice", "password": value})
+
+    assert outcome.status == ending
+    assert outcome.error_text == ("typed ***REDACTED***" if ending == "raised" else "")
+    assert FRAGMENT not in capfd.readouterr().err
+
+
+def test_an_error_whose_text_cannot_be_read_is_a_raised_login(
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    class UnreadableError(Exception):
+        def __str__(self) -> str:
+            raise RuntimeError("no text")
+
+    def login(credentials: dict[str, str]) -> bool:
+        raise UnreadableError(credentials["password"]) from ValueError(credentials["password"])
+
+    outcome = sign_in_with(login)
+
+    assert (outcome.status, outcome.error_type) == ("raised", "UnreadableError")
+    shown = capfd.readouterr().err
+    assert "ValueError: ***REDACTED***" in shown
+    assert FRAGMENT not in shown + repr(outcome)
+
+
+def test_a_cancelled_login_is_a_raised_login(capfd: pytest.CaptureFixture[str]) -> None:
+    run(True, saves="good")
+
+    async def login(credentials: dict[str, str]) -> bool:
+        raise asyncio.CancelledError(f"typed {credentials['password']}")
+
+    outcome = sign_in_with(login)
+
+    assert (outcome.status, outcome.error_type) == ("raised", "CancelledError")
+    assert outcome.error_text == "typed ***REDACTED***"
+    assert FRAGMENT not in capfd.readouterr().err
+    assert sid() == "good"
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        (f"login failed: {SENTINEL}", "login failed: ***REDACTED***"),
+        (ValueError(SENTINEL), "***REDACTED***"),
+        (3, 3),
+        (None, None),
+    ],
+    ids=["text", "exception", "number", "none"],
+)
+def test_an_exit_carries_no_secret(code: Any, expected: Any) -> None:
+    def login(credentials: dict[str, str]) -> bool:
+        try:
+            raise ValueError(credentials["password"])
+        except ValueError as exc:
+            raise SystemExit(code) from exc
+
+    with pytest.raises(SystemExit) as caught:
+        sign_in_with(login)
+
+    assert caught.value.code == expected
+    assert (caught.value.__cause__, caught.value.__context__) == (None, None)
+    assert FRAGMENT not in "".join(traceback.format_exception(caught.value))
+
+
+@pytest.mark.parametrize("field", ["password", "otp"])
+def test_a_secret_the_login_adds_is_scrubbed(field: str, capfd: pytest.CaptureFixture[str]) -> None:
+    def login(credentials: dict[str, Any]) -> bool:
+        credentials[field] = "added-4417"
+        credentials[7] = object()
+        note_login_failure(f"the page refused {credentials[field]}")
+        raise RuntimeError(f"typed {credentials[field]}, was {SENTINEL}")
+
+    outcome = sign_in_with(login)
+
+    assert outcome.error_text == "typed ***REDACTED***, was ***REDACTED***"
+    assert outcome.verdict.reason == "the page refused ***REDACTED***"
+    shown = capfd.readouterr().err
+    assert "RuntimeError" in shown
+    assert "added-4417" not in shown
+    assert FRAGMENT not in shown
+
+
+def test_the_name_of_the_error_is_scrubbed() -> None:
+    def login(credentials: dict[str, str]) -> bool:
+        raise type(f"Bad_{credentials['pin']}", (Exception,), {})
+
+    assert sign_in_with(login).error_type == "Bad_***REDACTED***"
+
+
+def test_a_capture_that_cannot_open_is_returned_and_not_printed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from graftpunk.plugins.login_capture import start_login_capture
+
+    blocker = tmp_path / "pin4417q"
+    blocker.write_text("")
+
+    def login(credentials: dict[str, str]) -> bool:
+        with patch("graftpunk.observe.OBSERVE_BASE_DIR", blocker / "observe"):
+            start_login_capture(
+                Acme("new", True), "selenium", MagicMock(), "full", session_name=SLOT
+            )
+        return False
+
+    with capture_logs():
+        verdict = sign_in_with(login).verdict
+
+    (text,) = verdict.advisories
+    assert text.startswith("Observability capture unavailable for this login: ")
+    assert "pin4417q" not in text
+    captured = capsys.readouterr()
+    assert (captured.out, captured.err) == ("", "")
