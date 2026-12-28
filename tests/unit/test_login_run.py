@@ -155,9 +155,8 @@ def test_success_that_saves_nothing_did_not_land() -> None:
 def test_an_unreadable_store_leaves_landed_unknown() -> None:
     with patch.object(
         login_run, "read_session_metadata", side_effect=[None, StorageError("the store went away")]
-    ) as read:
+    ):
         outcome = run(True)
-    assert read.call_count == 2
     assert (outcome.status, outcome.landed) == ("ok", None)
     assert outcome.advisories[-1] == Advisory(
         "warn",
@@ -544,6 +543,80 @@ def test_a_secret_the_login_adds_is_scrubbed(field: str, capfd: pytest.CaptureFi
     assert "RuntimeError" in shown
     assert "added-4417" not in shown
     assert FRAGMENT not in shown
+
+
+def test_an_exit_shows_no_secret_the_login_added() -> None:
+    def login(credentials: dict[str, str]) -> bool:
+        credentials["otp"] = "added-4417"
+        raise SystemExit(f"typed {credentials['otp']}")
+
+    with pytest.raises(SystemExit) as caught:
+        sign_in_with(login)
+    assert caught.value.code == "typed ***REDACTED***"
+
+
+class OddError(BaseException):
+    """Neither an ``Exception`` nor an interrupt."""
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+def test_any_other_base_exception_is_a_raised_login(
+    grouped: bool, capfd: pytest.CaptureFixture[str]
+) -> None:
+    run(True, saves="good")
+
+    def login(credentials: dict[str, str]) -> bool:
+        error = OddError(f"typed {credentials['password']}")
+        raise BaseExceptionGroup("several", [error]) if grouped else error
+
+    outcome = sign_in_with(login)
+
+    assert outcome.status == "raised"
+    assert outcome.error_type == ("BaseExceptionGroup" if grouped else "OddError")
+    shown = capfd.readouterr().err
+    assert "OddError: typed ***REDACTED***" in shown
+    assert FRAGMENT not in shown + repr(outcome)
+    assert sid() == "good"
+
+
+STORE = {"username": "shop12345", "customer_number": "12345"}
+
+
+def test_a_message_names_the_session_whole_when_a_secret_is_part_of_it() -> None:
+    cache_session(cacheable_browser_session("old12345"), "acme@shop12345")
+
+    outcome = sign_in_with(lambda credentials: True, STORE)
+
+    texts = [a.text for a in outcome.advisories]
+    assert texts[0] == (
+        "Session 'acme@shop12345' was recorded for old***REDACTED***; this login "
+        "replaces it as shop***REDACTED***."
+    )
+    assert texts[1] == "Session name: acme@shop12345"
+    assert texts[2].startswith("Nothing was written to 'acme@shop12345' by this login.")
+
+
+@pytest.mark.parametrize("name", ["acme@pin4417q-main", "acme"])
+def test_a_message_about_an_earlier_session_names_only_the_new_one_whole(name: str) -> None:
+    label = name.partition("@")[2]
+    # The site's name begins the secret, so a scrub around "acme" would leave its end.
+    credentials = {"username": "", "pin": "acme-4417q", "code": "pin4417q"}
+
+    def migrate(*args: Any, target_name: str, **kwargs: Any) -> Any:
+        return login_run.LegacySlotMigration(
+            "pin",
+            target_name,
+            stale_name="acme@acme-4417q",
+            action="kept",
+            problem=f"Kept acme@acme-4417q: this login wrote nothing to '{target_name}'.",
+        )
+
+    with patch.object(login_run, "migrate_legacy_account_slot", migrate):
+        prepared = prepare_login(Acme("new", True), credentials, label=label)
+
+    assert prepared.advisories == (
+        Advisory("warn", f"Kept acme@***REDACTED***: this login wrote nothing to '{name}'."),
+    )
 
 
 def test_the_name_of_the_error_is_scrubbed() -> None:

@@ -6,6 +6,7 @@ import asyncio
 import builtins
 import contextlib
 import dataclasses
+import json
 import os
 import pickle
 import re
@@ -39,13 +40,22 @@ from graftpunk import (
     login_run,
     paths,
 )
-from graftpunk.cache import get_session_metadata, list_sessions, load_session_for_api
+from graftpunk.cache import (
+    cache_session,
+    copy_session,
+    get_session_metadata,
+    list_sessions,
+    load_session_for_api,
+    update_session_cookies,
+)
 from graftpunk.cli.plugin_commands import register_plugin_commands
 from graftpunk.config import get_settings
 from graftpunk.exceptions import PluginError, StorageError
 from graftpunk.plugins import CommandContext, LoginConfig, LoginStep, SitePlugin, command
+from graftpunk.plugins.cli_plugin import cache_login_session
 from graftpunk.plugins.login_settle import note_login_failure, note_login_url
-from tests.unit.login_doubles import Acme, browser
+from tests.unit.cli_harness import cacheable_browser_session
+from tests.unit.login_doubles import Acme, browser, session
 from tests.unit.test_login_fields import _imported_names
 
 SENTINEL = "s3nt!nel/pass word"
@@ -391,6 +401,151 @@ def test_success_that_saved_nothing_is_not_saved_error(saved_before: bool) -> No
     assert (error.site, error.account) == ("acme", "store2")
     assert SLOT in str(error)
     assert "could not confirm" not in str(error)
+
+
+def metadata_path() -> Path:
+    return get_settings().sessions_dir / SLOT / "metadata.json"
+
+
+def forget_login_id() -> None:
+    """Leave the saved session as a release before 1.48.2 stores it."""
+    path = metadata_path()
+    record = json.loads(path.read_text())
+    del record["login_id"]
+    path.write_text(json.dumps(record))
+
+
+@pytest.mark.parametrize("earlier_release", [False, True])
+def test_a_write_back_during_the_login_is_not_its_save(earlier_release: bool) -> None:
+    sign_in(Site(sid="good"))
+    if earlier_release:
+        forget_login_id()
+    other_program = load_session_for_api(SLOT)
+    before = get_session_metadata(SLOT)
+
+    def act(credentials: dict[str, str]) -> bool:
+        other_program.cookies.set("rotated", "1", domain="acme.example")
+        update_session_cookies(other_program, SLOT)
+        cache_session(session("new"), "acme")
+        return True
+
+    error = failed(Site(act=act))
+
+    after = get_session_metadata(SLOT)
+    assert before is not None
+    assert after is not None
+    assert after["modified_at"] != before["modified_at"]
+    assert sid() == "good"
+    assert type(error) is LoginNotSavedError
+    assert "saved nothing" in str(error)
+
+
+def test_an_earlier_releases_write_back_is_not_its_save() -> None:
+    """Such a release drops the ``login_id`` it does not know."""
+    sign_in(Site(sid="good"))
+
+    def act(credentials: dict[str, str]) -> bool:
+        forget_login_id()
+        path = metadata_path()
+        record = json.loads(path.read_text())
+        path.write_text(json.dumps({**record, "modified_at": record["expires_at"]}))
+        return True
+
+    assert type(failed(Site(act=act))) is LoginNotSavedError
+
+
+def by_copy(plugin: Any) -> None:
+    cache_session(session("new"), "acme")
+    copy_session("acme", SLOT, account_identifier="bob")
+
+
+@pytest.mark.parametrize("earlier_release", [False, True])
+@pytest.mark.parametrize(
+    "save",
+    [
+        lambda plugin: cache_login_session(plugin, session("new")),
+        lambda plugin: cache_session(session("new"), SLOT),
+        by_copy,
+        None,
+    ],
+    ids=["cache_login_session", "cache_session", "copy_session", "browser_session_sync"],
+)
+def test_each_way_to_save_over_a_session_is_a_save(save: Any, earlier_release: bool) -> None:
+    sign_in(Site(sid="good"))
+    if earlier_release:
+        forget_login_id()
+
+    def act(credentials: dict[str, str]) -> bool:
+        if save is None:
+            with plugin.browser_session_sync():
+                pass
+        else:
+            save(plugin)
+        return True
+
+    plugin = Site(act=act)
+    assert sign_in(plugin) == SLOT
+    assert sid() == "new"
+
+
+def test_a_nested_login_leaves_the_plugins_recording_as_it_was() -> None:
+    plugin = Site()
+    plugin.observe_mode = "full"
+    seen: list[str] = []
+
+    def act(credentials: dict[str, str]) -> bool:
+        seen.append(plugin.observe_mode)
+        plugin.act = None
+        return True
+
+    plugin.act = act
+    failed(plugin)
+    assert seen == ["off"]
+    assert plugin.observe_mode == "full"
+
+
+def test_a_failed_login_leaves_the_plugins_recording_as_it_was() -> None:
+    plugin = Site(RuntimeError("no"))
+    plugin.observe_mode = "full"
+    failed(plugin)
+    assert plugin.observe_mode == "full"
+
+
+@pytest.mark.parametrize("pipe", [False, True])
+def test_an_accounts_commands_run_once_and_the_file_is_read_once(
+    pipe: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran = tmp_path / "ran"
+    text = f'[acme.store2]\nusername = "bob"\npassword = "$(echo x >> {ran}; echo pass)"\n'
+    write(text)
+    if pipe:
+        read_end, write_end = os.pipe()
+        os.write(write_end, text.encode())
+        os.close(write_end)
+        monkeypatch.setenv("GRAFTPUNK_ACCOUNTS_FILE", f"/dev/fd/{read_end}")
+    plugin = Site()
+    try:
+        assert sign_in(plugin) == SLOT
+    finally:
+        if pipe:
+            os.close(read_end)
+    assert plugin.handed == [{"username": "bob", "password": "pass"}]
+    assert ran.read_text() == "x\n"
+
+
+class Pin(Site):
+    """graftpunk 1.24.0 named its sessions after the PIN."""
+
+    site_name = "acme"
+    session_name = "acme"
+    login_config = LoginConfig(steps=[LoginStep(fields={"userPin": "#pin"}, submit="#go")])
+
+
+def test_a_session_named_after_a_secret_is_gone_after_the_call() -> None:
+    write('[acme.store2]\nuserPin = "pin4417q"\n')
+    cache_session(cacheable_browser_session("pin4417q"), "acme@pin4417q", account_rule=None)
+    assert sign_in(Pin()) == SLOT
+    assert list_sessions() == [SLOT]
 
 
 def unreadable(path: Path) -> None:

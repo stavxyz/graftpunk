@@ -14,8 +14,9 @@ that :mod:`graftpunk.observe.run` knows. A secret the login itself puts into the
 credentials is known only once the login has ended: it is out of what is returned and
 of the log line for a failure or an odd return value, not of earlier lines.
 
-That does not cover a secret shorter than three characters, a ``KeyboardInterrupt``,
-which passes through as it is, what a plugin's own code prints or logs with the
+That does not cover a secret shorter than three characters, the name of the session
+the login writes, which every message gives whole, a ``KeyboardInterrupt``, which
+passes through as it is, what a plugin's own code prints or logs with the
 standard library, or a thread that outlives the login. The data is not scrubbed: the
 credentials, the session names, and the ``LegacySlotMigration``, which ``repr`` leaves
 out.
@@ -72,6 +73,10 @@ from graftpunk.session_scope import operating_session
 
 LOG = get_logger(__name__)
 
+# Stands for the login's own session name in a message until the message is scrubbed: a
+# secret, such as a customer number, can be part of the name an account was given.
+_TARGET = "\ue000"
+
 _TIMEOUT_CLASS_NAMES = frozenset({"TimeoutError", "TimeoutException", "Timeout"})
 
 
@@ -84,7 +89,8 @@ class Advisory:
 
 
 class _Advisories:
-    """Collects the messages of one step, in the order they are given."""
+    """Collects the messages of one step, in the order they are given. A message names
+    the session the login writes as :data:`_TARGET`."""
 
     def __init__(self) -> None:
         self.items: list[Advisory] = []
@@ -118,8 +124,8 @@ class PreparedLogin:
     identifier: str | None
     migration: LegacySlotMigration | None = field(repr=False)
     stored_before: dict[str, Any] | None = field(repr=False)
+    stored_before_known: bool
     advisories: tuple[Advisory, ...] = ()
-    stored_before_known: bool = True
 
 
 @dataclass(frozen=True)
@@ -130,7 +136,7 @@ class LoginOutcome:
         status: ``"ok"``, ``"refused"`` (the login returned False), or ``"raised"``.
         verdict: What the login engine recorded: the reason, the page, and its own
             messages.
-        landed: Whether the login wrote the target session. None when the store could
+        landed: Whether the login saved the target session. None when the store could
             not be read after the login, and for a login that did not succeed.
         migration: The prepared login's migration, finished if the login finished it.
         advisories: Messages to show after the report that the login succeeded.
@@ -187,12 +193,20 @@ def _scrubbed_exit_code(code: Any, secrets: tuple[str, ...]) -> int | str | None
     return redact_text(text_or_type(code), secrets)
 
 
-def _scrubbed(advisories: tuple[Advisory, ...], secrets: tuple[str, ...]) -> tuple[Advisory, ...]:
-    return tuple(replace(a, text=redact_text(a.text, secrets)) for a in advisories)
+def _scrubbed(
+    advisories: tuple[Advisory, ...], secrets: tuple[str, ...], target_name: str
+) -> tuple[Advisory, ...]:
+    """*advisories* with *secrets* replaced, and then *target_name* put in, whole."""
+    return tuple(
+        replace(a, text=redact_text(a.text, secrets).replace(_TARGET, target_name))
+        for a in advisories
+    )
 
 
-def _scrubbed_outcome(outcome: LoginOutcome, secrets: tuple[str, ...]) -> LoginOutcome:
-    """*outcome* with *secrets* replaced in all of its text."""
+def _scrubbed_outcome(
+    outcome: LoginOutcome, secrets: tuple[str, ...], target_name: str
+) -> LoginOutcome:
+    """*outcome* with *secrets* replaced in all of its text but *target_name*."""
     verdict = outcome.verdict
     return replace(
         outcome,
@@ -202,7 +216,7 @@ def _scrubbed_outcome(outcome: LoginOutcome, secrets: tuple[str, ...]) -> LoginO
             url=redact_text(verdict.url, secrets),
             advisories=[redact_text(text, secrets) for text in verdict.advisories],
         ),
-        advisories=_scrubbed(outcome.advisories, secrets),
+        advisories=_scrubbed(outcome.advisories, secrets, target_name),
         error_text=redact_text(outcome.error_text, secrets),
         error_type=redact_text(outcome.error_type, secrets),
     )
@@ -261,7 +275,8 @@ def prepare_login(
     secrets = login_secrets(credentials)
     with log_secrets(secrets):
         prepared = _prepare_login(plugin, credentials, label)
-        return replace(prepared, advisories=_scrubbed(prepared.advisories, secrets))
+        advisories = _scrubbed(prepared.advisories, secrets, prepared.target_name)
+        return replace(prepared, advisories=advisories)
 
 
 def _prepare_login(
@@ -296,8 +311,8 @@ def _prepare_login(
         identifier=identifier,
         migration=migration,
         stored_before=stored_before,
-        advisories=tuple(say.items),
         stored_before_known=stored_before_known,
+        advisories=tuple(say.items),
     )
 
 
@@ -313,8 +328,9 @@ def sign_in(
 
     The saves graftpunk holds are written only when the login did not return
     False or raise. ``KeyboardInterrupt`` passes through. So does ``SystemExit``, as
-    a new one with the same code, its text scrubbed, and with no cause or context. A
-    login that was cancelled (``asyncio.CancelledError``) is one that raised.
+    a new one with the same code, its text scrubbed, and with no cause or context. Any
+    other exception is a login that raised, one that is no ``Exception`` too, such as
+    ``asyncio.CancelledError``.
 
     Args:
         prepared: What :func:`prepare_login` returned.
@@ -332,9 +348,40 @@ def sign_in(
         except SystemExit as exc:
             code = exc.code
         else:
-            return _scrubbed_outcome(outcome, secrets + secrets_put_in(prepared.credentials))
+            secrets += secrets_put_in(prepared.credentials)
+            return _scrubbed_outcome(outcome, secrets, prepared.target_name)
         # Outside the handler, or Python would hang the original on it as its context.
         raise SystemExit(_scrubbed_exit_code(code, secrets + secrets_put_in(prepared.credentials)))
+
+
+@contextlib.contextmanager
+def _observing(plugin: CLIPluginProtocol, observe_mode: str) -> Iterator[None]:
+    """Within the block, *plugin* carries *observe_mode* for its ``browser_session()``.
+
+    What it carried before is put back: a login can run inside another login of the
+    same plugin instance, or in a program that set a mode itself.
+    """
+    # A hand-written ``login(credentials)`` does not declare observe_mode, so
+    # _accepted_login_kwargs rightly drops it -- and then nothing told
+    # ``browser_session()`` the option was set, and ``--observe full`` wrote
+    # no run at all for such a plugin (#411). The plugin instance carries it
+    # instead, which needs no change to any plugin's signature.
+    #
+    # Narrowed to SitePlugin, which is where the attribute lives, rather
+    # than adding it to CLIPluginProtocol: that protocol is @runtime_checkable
+    # and discover_all_plugins() validates instances against it, so a data
+    # member there would make any plugin not derived from SitePlugin fail
+    # discovery. Nothing is lost -- browser_session() is a SitePlugin method,
+    # so only a SitePlugin can ever read this.
+    if not isinstance(plugin, SitePlugin):
+        yield
+        return
+    before = plugin.observe_mode
+    plugin.observe_mode = observe_mode
+    try:
+        yield
+    finally:
+        plugin.observe_mode = before
 
 
 def _sign_in(
@@ -348,20 +395,6 @@ def _sign_in(
     plugin = prepared.plugin
     target_name = prepared.target_name
     identifier = prepared.identifier
-    # A hand-written ``login(credentials)`` does not declare observe_mode, so
-    # _accepted_login_kwargs rightly drops it -- and then nothing told
-    # ``browser_session()`` the option was set, and ``--observe full`` wrote
-    # no run at all for such a plugin (#411). The plugin instance carries it
-    # instead, which needs no change to any plugin's signature.
-    #
-    # Narrowed to SitePlugin, which is where the attribute lives, rather
-    # than adding it to CLIPluginProtocol: that protocol is @runtime_checkable
-    # and discover_all_plugins() validates instances against it, so a data
-    # member there would make any plugin not derived from SitePlugin fail
-    # discovery. Nothing is lost -- browser_session() is a SitePlugin method,
-    # so only a SitePlugin can ever read this.
-    if isinstance(plugin, SitePlugin):
-        plugin.observe_mode = observe_mode
     login_kwargs = _accepted_login_kwargs(
         login_callable,
         headless=headless,
@@ -373,6 +406,7 @@ def _sign_in(
     try:
         with (
             recording_login_verdict(verdict),
+            _observing(plugin, observe_mode),
             while_signing_in or contextlib.nullcontext(),
             operating_session(target_name, identifier),
             login_saves() as write_saves,
@@ -405,7 +439,9 @@ def _sign_in(
                     result_type=type(result).__name__,
                     result=repr(result),
                 )
-    except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 (the caller decides what a failed login does)
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException as exc:  # noqa: BLE001 (the caller decides what a failed login does)
         module = _distribution.missing_browser_module(exc)
         error_text = text_or_type(exc)
         if module is None:
@@ -458,15 +494,22 @@ def _after_success(prepared: PreparedLogin, verdict: LoginVerdict) -> LoginOutco
         # under self.session_name by hand now writes the bare base (#174),
         # and if the target slot happened to exist already from an earlier
         # login, an existence test would stay silent while the user keeps
-        # using a stale session. A pre-attempt fetch that failed leaves
-        # stored_before None; a slot that exists afterwards is then taken as
-        # landed, because nothing here can prove otherwise.
-        say.info(f"Session name: {target_name}")
+        # using a stale session. Nor would modified_at, which another program
+        # changes when it writes its cookies back during the login: login_id is
+        # made anew by each save of a whole session, and by nothing else. A slot
+        # without one was saved by a release before 1.48.2, so not by this login.
+        # A pre-attempt fetch that failed leaves stored_before None; a slot that
+        # exists afterwards is then taken as landed, because nothing here can
+        # prove otherwise.
+        say.info(f"Session name: {_TARGET}")
         stored_after = read_session_metadata(target_name)
-        landed = stored_after is not None and (
-            stored_before is None
-            or stored_after.get("modified_at") != stored_before.get("modified_at")
-        )
+        if stored_after is None:
+            landed = False
+        elif stored_before is None:
+            landed = True
+        else:
+            login_id = stored_after.get("login_id")
+            landed = login_id is not None and login_id != stored_before.get("login_id")
         if not landed:
             LOG.warning(
                 "login_cached_outside_target_slot",
@@ -474,7 +517,7 @@ def _after_success(prepared: PreparedLogin, verdict: LoginVerdict) -> LoginOutco
                 target=target_name,
             )
             say.warn(
-                f"Nothing was written to '{target_name}' by this login. If it "
+                f"Nothing was written to '{_TARGET}' by this login. If it "
                 "caches by hand, call cache_login_session(self, session) or "
                 "accept session_name and account_identifier keyword arguments."
             )
@@ -489,7 +532,7 @@ def _after_success(prepared: PreparedLogin, verdict: LoginVerdict) -> LoginOutco
         )
         if landed is None:
             say.warn(
-                f"Could not confirm that this login saved '{target_name}': the session "
+                f"Could not confirm that this login saved '{_TARGET}': the session "
                 "store could not be read."
             )
 
@@ -567,7 +610,7 @@ def _warn_if_slot_changes_hands_post(
     pre-attempt metadata fetch, and :func:`sign_in` calls this only after success.
     Both identifiers must be present and unequal; a missing identifier on either
     side never warns (legacy slots, refresh writes). Note ``get_session_metadata`` returns
-    ``dict | None`` (cache.py:222) -- read with ``.get``, never ``getattr``.
+    ``dict | None`` -- read with ``.get``, never ``getattr``.
     """
     if not incoming_identifier:
         return
@@ -580,7 +623,7 @@ def _warn_if_slot_changes_hands_post(
             incoming=incoming_identifier,
         )
         say.warn(
-            f"Session '{session_name}' was recorded for {stored_id}; this login "
+            f"Session '{_TARGET}' was recorded for {stored_id}; this login "
             f"replaces it as {incoming_identifier}."
         )
 
@@ -627,7 +670,6 @@ def _migrate_legacy_slot(
 
 def _report_before_login(migration: LegacySlotMigration, say: _Advisories) -> None:
     """What the pre-login step did, naming the field and never the old name."""
-    target_name = migration.new_name
     source = f"the {migration.source_field} field, which is not an account identifier"
     if migration.action == "superseded":
         if migration.problem:
@@ -635,7 +677,7 @@ def _report_before_login(migration: LegacySlotMigration, say: _Advisories) -> No
     else:
         _report_slot_outcome(migration, say)
     if migration.leftovers:
-        base = split_session_name(target_name)[0]
+        base = split_session_name(migration.new_name)[0]
         one = migration.leftovers == 1
         count = "Another session" if one else f"{migration.leftovers} sessions"
         say.warn(
@@ -669,24 +711,23 @@ def _finish_superseded(
 
 def _report_slot_outcome(migration: LegacySlotMigration, say: _Advisories) -> None:
     """What happened to the stale slot, if anything, and the pins that named it."""
-    target_name = migration.new_name
     why = (
         f"its name came from the {migration.source_field} field, which is not an account identifier"
     )
     if migration.action == "renamed":
-        say.info(f"Renamed this account's earlier session to '{target_name}': {why}.")
+        say.info(f"Renamed this account's earlier session to '{_TARGET}': {why}.")
     elif migration.action == "deleted":
         say.info(f"Removed this account's earlier session: {why}.")
     elif migration.action == "kept" and migration.problem:
-        say.warn(migration.problem)
+        say.warn(migration.problem.replace(f"'{migration.new_name}'", f"'{_TARGET}'"))
         return
     else:
         return
     if migration.pin_updated:
-        say.info(f"Updated {SESSION_FILE_NAME} here to {target_name}.")
+        say.info(f"Updated {SESSION_FILE_NAME} here to {_TARGET}.")
     if migration.env_pinned:
-        say.warn(f"GRAFTPUNK_SESSION names the old session; set it to {target_name}.")
-    say.info(f"If another directory pins the old session, run there: gp session use {target_name}")
+        say.warn(f"GRAFTPUNK_SESSION names the old session; set it to {_TARGET}.")
+    say.info(f"If another directory pins the old session, run there: gp session use {_TARGET}")
 
 
 def _holds_legacy_record(
@@ -721,7 +762,7 @@ def _replace_legacy_record(
             exc_type=type(exc).__name__,
         )
         say.warn(
-            f"Could not replace the account recorded on '{target_name}' by an earlier "
+            f"Could not replace the account recorded on '{_TARGET}' by an earlier "
             "graftpunk; the next successful login tries again."
         )
         return
@@ -729,6 +770,6 @@ def _replace_legacy_record(
         # Only a slot named after its own record gets here: it keeps the record.
         return
     say.info(
-        f"Replaced the account recorded on '{target_name}': it came from the "
+        f"Replaced the account recorded on '{_TARGET}': it came from the "
         f"{secret_field} field, which is not an account identifier."
     )
