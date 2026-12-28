@@ -69,7 +69,7 @@ password = "$(your-secret-tool read mysite/store2)"
 
 > **Design note (2026-12-28):** Recognizing `$(...)` and running it become one small public function that both files use, so there is one owner of the shell, the trailing newline, and the report of a failure. Remembering results, the order of environment and file, and the env file's own quote rules stay in `WorkstationEnv`.
 >
-> One function answers which block belongs to a plugin (its `site_name`, then its `session_name`, and the alias check). The login, the listing, the names in an error, and the observe scrub all use it.
+> One function answers which block belongs to a plugin (its `site_name`, then its `session_name`, and the alias check). The login, the listing, and the names in an error all use it. The observe scrub does not: it takes every block named for the plugin (its `site_name`, its `session_name`, or an alias) and every text in it at any depth. That function picks one block and raises on one a login cannot use, and either would leave passwords that can be read from the file in a recording.
 
 ### In a container or a CI job
 

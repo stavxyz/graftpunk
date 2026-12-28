@@ -1815,6 +1815,8 @@ class TestACommandRunIsScrubbedOfTheSitesAccounts:
             f'[mysite."Store 1"]\npassword = "{_STORE1}"\n',
             f'[mysite.store.1]\npassword = "{_STORE1}"\n',
             f'[[mysite.store1]]\npassword = "{_STORE1}"\n',
+            f'[mysite.store1]\npassword = ["{_STORE1}"]\n',
+            f'[mysite.store1]\nbackup_codes = ["other-code", ["{_STORE1}"]]\n',
         ],
         ids=[
             "no account name",
@@ -1825,6 +1827,8 @@ class TestACommandRunIsScrubbedOfTheSitesAccounts:
             "unusable account name",
             "dotted account name",
             "array of tables",
+            "array",
+            "nested array",
         ],
     )
     def test_details_a_login_would_refuse_or_pass_over_are_scrubbed(
@@ -1849,6 +1853,48 @@ class TestACommandRunIsScrubbedOfTheSitesAccounts:
         assert warning["log_level"] == "warning"
         assert "not valid TOML" in warning["error"]
         assert _STORE1 not in repr(logs)
+
+    def test_a_file_whose_place_is_unknown_still_records_the_run(
+        self, site: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        gone = tmp_path / "gone"
+        gone.mkdir()
+        monkeypatch.setenv("MYSITE_PASSWORD", "variable-pass")
+        monkeypatch.setenv(paths.ACCOUNTS_FILE_ENV, "relative.toml")
+        monkeypatch.chdir(gone)
+        gone.rmdir()
+        with capture_logs() as logs:
+            assert _send(site, tmp_path, "widget", "variable-pass") == f"widget {REDACTED}"
+        (warning,) = self._unavailable(logs)
+        assert warning["log_level"] == "warning"
+        assert warning["exc_type"] == "FileNotFoundError"
+        assert "error" not in warning
+
+    @pytest.mark.parametrize("linked", [False, True])
+    def test_the_null_device_is_no_accounts(
+        self, site: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: bool
+    ) -> None:
+        path = Path(os.devnull)
+        if linked:
+            path = tmp_path / "none.toml"
+            path.symlink_to(os.devnull)
+        monkeypatch.setenv(paths.ACCOUNTS_FILE_ENV, str(path))
+        with capture_logs() as logs:
+            assert _send(site, tmp_path, "widget") == "widget"
+        assert not self._unavailable(logs)
+
+    def test_another_character_device_is_not_read(
+        self, site: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        controller, terminal = os.openpty()
+        try:
+            monkeypatch.setenv(paths.ACCOUNTS_FILE_ENV, os.ttyname(terminal))
+            with capture_logs() as logs:
+                assert _send(site, tmp_path, "widget") == "widget"
+        finally:
+            os.close(terminal)
+            os.close(controller)
+        assert len(self._unavailable(logs)) == 1
 
     @pytest.mark.parametrize("kind", ["pipe", "file"])
     def test_a_descriptor_is_left_for_a_login(
@@ -1909,6 +1955,12 @@ class TestACommandRunIsScrubbedOfTheSitesAccounts:
         assert {_STORE1, _STORE2, "option-pass"} <= set(secrets)
         # Which variables hold the login's details is known only from login_config.
         assert ("variable-pass" in secrets) == (attribute != "login_config")
+
+    def test_a_text_in_an_array_has_the_kind_of_its_key(self, write: Callable[[str], Path]) -> None:
+        write('[mysite.store1]\nusername = ["alice", "bob"]\npins = ["1234", "$(exit 1)"]\n')
+        redaction = _observe_secrets(_MySite(), "full")
+        assert set(redaction.identifiers) == {"alice", "bob"}
+        assert redaction.secrets == ("1234",)
 
     def test_a_username_is_an_identifier(self, write: Callable[[str], Path]) -> None:
         write(_TWO_ACCOUNTS)

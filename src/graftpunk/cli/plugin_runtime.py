@@ -264,10 +264,16 @@ def _observe_secrets(
     except AccountError as exc:
         LOG.warning("observe_accounts_unavailable", plugin=plugin.site_name, error=str(exc))
         accounts = []
-    for account in accounts:
-        details = Redaction.from_credentials(account)
-        secrets += details.secrets
-        identifiers += details.identifiers
+    except Exception as exc:  # noqa: BLE001 - the command runs whatever is wrong with the file
+        # By type alone: the text of an unexpected error can hold a value of the file.
+        LOG.warning(
+            "observe_accounts_unavailable", plugin=plugin.site_name, exc_type=type(exc).__name__
+        )
+        accounts = []
+    for detail in accounts:
+        found = Redaction.from_credentials(detail)
+        secrets += found.secrets
+        identifiers += found.identifiers
     return Redaction(secrets, identifiers)
 
 
