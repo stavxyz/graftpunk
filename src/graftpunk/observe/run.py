@@ -111,6 +111,8 @@ def _secret_forms(secret: str) -> set[str]:
         in_repr.replace("'", "\\'"),
         urllib.parse.quote_plus(secret),
         urllib.parse.quote(secret, safe=""),
+        # With its default arguments, which leave "/" raw.
+        urllib.parse.quote(secret),
         # Twice: a return URL inside a return URL.
         urllib.parse.quote(urllib.parse.quote(secret, safe=""), safe=""),
         json.dumps(secret)[1:-1],

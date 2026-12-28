@@ -18,7 +18,13 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from typer.testing import CliRunner
 
-from graftpunk.observe.run import REDACTED, Redaction, is_identifier_field, redact_har_entries
+from graftpunk.observe.run import (
+    REDACTED,
+    Redaction,
+    is_identifier_field,
+    redact_har_entries,
+    redact_text,
+)
 
 # Every name the reviews of #286 found a heuristic leak: all are secrets.
 SECRET_FIELD_NAMES = [
@@ -130,6 +136,13 @@ def _login_redaction(fields: dict[str, str]) -> Redaction:
 
 
 class TestSecretFieldsAreScrubbedFromUrls:
+    def test_a_secret_that_quote_wrote_with_its_defaults_is_replaced(self) -> None:
+        import urllib.parse
+
+        value = "s3nt!nel/pass word"
+        url = f"https://acme.example/in?password={urllib.parse.quote(value)}"
+        assert redact_text(url, [value]) == f"https://acme.example/in?password={REDACTED}"
+
     @pytest.mark.parametrize("name", SECRET_FIELD_NAMES)
     def test_on_a_login_run(self, name: str) -> None:
         redaction = _login_redaction({"username": USER, name: HIDDEN})
