@@ -3,13 +3,14 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import call, patch
 
 import pytest
 import requests
 
 from graftpunk.exceptions import SessionNotFoundError
-from tests.unit.cli_harness import echo_loaded_session
+from tests.unit.cli_harness import echo_loaded_session, strip_ansi
 from tests.unit.cli_harness import invoke_plugin_app as _invoke
 
 
@@ -202,3 +203,81 @@ class TestOperatingNameOnPluginPath:
         assert mock_load.call_args == call("myshop", resolve=True)
         assert mock_update.call_args[0][1] == "myshop@alice"
         mock_list.assert_not_called()
+
+
+class TestAdviceForARejectedSession:
+    """It names the account when a login with ``--as`` signs in to it again: a plain
+    login takes the variables, which can be another account's."""
+
+    HAS_IT = '[fmtsite.store2]\nusername = "bob"\npassword = "$(touch ran)"\n'
+
+    @staticmethod
+    def _said(how: str, name: str, accounts: str | None, config: Path) -> str:
+        from graftpunk.exceptions import SessionInvalidatedError, SessionRejectedError
+        from graftpunk.plugins.cli_plugin import SitePlugin, command
+        from graftpunk.tokens import Token, TokenConfig
+
+        class ShopPlugin(SitePlugin):
+            site_name = "fmtsite"
+            base_url = "https://fmt.example.com"
+            session_name = "myshop"
+            if how == "token":
+                token_config = TokenConfig(tokens=(Token.from_cookie("xsrf", "X-XSRF"),))
+
+            @command(help="List items", requires_session=True)
+            def items(self, ctx):  # noqa: ANN001, ANN202
+                if how == "rejected":
+                    raise SessionRejectedError("fmtsite", "GET", "/items", 401)
+                response = requests.Response()
+                response.status_code = 401
+                response.url = "https://fmt.example.com/items"
+                response.request = requests.Request("GET", response.url).prepare()
+                response.raise_for_status()
+
+        if accounts is not None:
+            path = config / "accounts.toml"
+            path.write_text(accounts)
+            path.chmod(0o600)
+        plugin = ShopPlugin()
+        with (
+            patch("graftpunk.plugins.discover_all_plugins", return_value=(plugin,)),
+            patch(
+                "graftpunk.cli.plugin_runtime.load_session_for_api_resolved",
+                side_effect=echo_loaded_session(),
+            ),
+            patch(
+                "graftpunk.tokens.prepare_session", side_effect=SessionInvalidatedError("no cookie")
+            ),
+        ):
+            result = _invoke(plugin, ["fmtsite", "items", "--session", name])
+        assert result.exit_code == 1
+        return " ".join(strip_ansi(result.output).split())
+
+    @pytest.mark.parametrize("how", ["rejected", "http-error", "token"])
+    @pytest.mark.parametrize(
+        ("name", "accounts", "login"),
+        [
+            ("myshop@store2", HAS_IT, "gp fmtsite login --as store2"),
+            ("myshop@store3", HAS_IT, "gp fmtsite login"),
+            ("myshop", HAS_IT, "gp fmtsite login"),
+            ("myshop@store2", None, "gp fmtsite login"),
+            ("myshop@store2", "[broken", "gp fmtsite login"),
+            ("other@store2", HAS_IT, "gp fmtsite login"),
+        ],
+        ids=["account", "no-such-account", "bare", "no-file", "broken-file", "another-base"],
+    )
+    def test_it_names_the_login_of_the_account(
+        self, how: str, name: str, accounts: str | None, login: str, isolated_config: Path
+    ) -> None:
+        said = self._said(how, name, accounts, isolated_config)
+        assert said.endswith(f"un: {login}")
+        if how != "token":
+            assert "The site rejected the cached session (401 on GET /items)." in said
+        assert not Path("ran").exists()
+
+    def test_an_error_while_looking_does_not_hide_the_rejection(
+        self, isolated_config: Path
+    ) -> None:
+        with patch("graftpunk.accounts.has_account", side_effect=RuntimeError("odd")):
+            said = self._said("rejected", "myshop@store2", self.HAS_IT, isolated_config)
+        assert said.endswith("(401 on GET /items). Run: gp fmtsite login")
