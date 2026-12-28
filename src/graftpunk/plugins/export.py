@@ -10,6 +10,7 @@ for use by plugin download/export commands.
 from __future__ import annotations
 
 import csv
+import functools
 import json
 import numbers
 import os
@@ -856,10 +857,18 @@ def _fit_cell(
         kept = kept[:-1]
 
 
-try:  # fpdf2's own list of the spaces a line may break at
-    from fpdf.line_break import BREAKING_SPACE_SYMBOLS_STR as _BREAKING_SPACES
-except ImportError:  # pragma: no cover - an fpdf2 without it
-    _BREAKING_SPACES = " "
+@functools.cache
+def _breaking_spaces() -> tuple[str, re.Pattern[str]]:
+    """fpdf2's own list of the spaces a line may break at, and a pattern that
+    splits text at runs of them. Read when a PDF is first laid out: loading
+    fpdf2 costs every program that imports graftpunk about 23 MiB."""
+    try:
+        from fpdf import line_break
+
+        spaces = line_break.BREAKING_SPACE_SYMBOLS_STR
+    except (ImportError, AttributeError):  # pragma: no cover - an fpdf2 without it
+        spaces = " "
+    return spaces, re.compile(f"([{re.escape(spaces)}]+)")
 
 
 def _estimate_lines(text: str, usable: float, widths: dict[str, float], limit: int) -> list[str]:
@@ -869,15 +878,16 @@ def _estimate_lines(text: str, usable: float, widths: dict[str, float], limit: i
     the width (the space dropped), or, for a word wider than a line, before the
     character that passes it. Words are measured whole, so a cell costs a few
     operations per word."""
+    breaking_spaces, runs_of_spaces = _breaking_spaces()
     lines: list[str] = []
     for paragraph in _HARD_BREAKS.split(text):
         line: list[str] = []
         line_width = 0.0
         pending_space = ""
-        for token in _SPACES.split(paragraph):
+        for token in runs_of_spaces.split(paragraph):
             if not token:
                 continue
-            if token[0] in _BREAKING_SPACES:
+            if token[0] in breaking_spaces:
                 pending_space += token
                 continue
             space_width = sum(map(widths.__getitem__, pending_space))
@@ -912,4 +922,3 @@ def _estimate_lines(text: str, usable: float, widths: dict[str, float], limit: i
 
 
 _HARD_BREAKS = re.compile("[\n\x0c]")
-_SPACES = re.compile(f"([{re.escape(_BREAKING_SPACES)}]+)")
