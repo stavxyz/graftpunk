@@ -33,7 +33,7 @@ from graftpunk.logging import get_logger, log_secrets
 from graftpunk.observe.run import Redaction
 from graftpunk.plugins.cli_plugin import CLIPluginProtocol
 from graftpunk.plugins.login_fields import resolve_login_fields
-from graftpunk.plugins.names import plugin_names
+from graftpunk.plugins.names import PluginNames, plugin_names, session_base
 from graftpunk.session_identity import validate_account_label
 
 LOG = get_logger(__name__)
@@ -64,17 +64,18 @@ class AccountsFile:
 
     def sites(self) -> list[str]:
         """The names of the blocks that hold at least one account."""
-        return [name for name, block in self.blocks.items() if _accounts_in(block)]
+        return [name for name, block in self.blocks.items() if accounts_in(block)]
 
 
-def _accounts_in(block: Any) -> dict[str, dict[str, Any]]:
+def accounts_in(block: Any) -> dict[str, dict[str, Any]]:
     """The tables in *block*, whether or not their names are usable ones."""
     if not isinstance(block, dict):
         return {}
     return {name: table for name, table in block.items() if isinstance(table, dict)}
 
 
-def _is_usable(name: str) -> bool:
+def is_usable(name: str) -> bool:
+    """Whether *name* can be the name of an account."""
     try:
         validate_account_label(name)
     except ValueError:
@@ -178,6 +179,46 @@ def _parse(data: bytes) -> tuple[dict[str, Any], str]:
         return {}, f"not valid TOML: the problem is at {where}"
 
 
+def ensure_accounts_file(path: Path) -> None:
+    """Create *path*, empty and private to its owner, and its parents.
+
+    A file that exists is left as it is. When *path* is a link to a file that does
+    not exist, that file is created.
+    """
+    if path.exists():
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    os.close(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600))
+
+
+def _own_blocks(plugin: CLIPluginProtocol) -> list[str]:
+    """The names a block of *plugin* can have, in the order a login tries them."""
+    return [name for name in dict.fromkeys((plugin.site_name, session_base(plugin))) if name]
+
+
+def _alias_owner(name: str, names: PluginNames[CLIPluginProtocol]) -> CLIPluginProtocol | None:
+    """The plugin that *name* is an alias of, unless it can name that plugin's block."""
+    owner = names.resolve(name)
+    return owner if owner is not None and name not in _own_blocks(owner) else None
+
+
+def proper_block_names(accounts: AccountsFile) -> dict[str, str | None]:
+    """Each block of *accounts* with the name it should have.
+
+    That is its own name when an installed plugin can use it, the plugin's
+    ``site_name`` when it is named for an alias, and None when no installed plugin
+    has the name.
+    """
+    installed = plugins.discover_all_plugins()
+    names = plugin_names(installed)
+    own = {name for plugin in installed for name in _own_blocks(plugin)}
+    proper: dict[str, str | None] = {}
+    for name in accounts.blocks:
+        owner = _alias_owner(name, names)
+        proper[name] = name if name in own else owner.site_name if owner else None
+    return proper
+
+
 def block_for(plugin: CLIPluginProtocol, accounts: AccountsFile) -> str | None:
     """The name of the block that holds *plugin*'s accounts, or None.
 
@@ -190,18 +231,17 @@ def block_for(plugin: CLIPluginProtocol, accounts: AccountsFile) -> str | None:
             sign in with other details than the ones in the file.
     """
     site = plugin.site_name
-    own = dict.fromkeys((site, plugin.session_name))
     names = plugin_names(plugins.discover_all_plugins())
     for name in accounts.blocks:
-        if name not in own and names.resolve(name) is plugin:
+        if _alias_owner(name, names) is plugin:
             raise AccountError(
                 f"In the accounts file {accounts.path}, [{name}] is named for an alias of "
                 f"{site}. Name each account [{site}.<account>].",
                 site=site,
             )
-    for name in own:
+    for name in _own_blocks(plugin):
         block = accounts.blocks.get(name)
-        if _accounts_in(block):
+        if accounts_in(block):
             return name
         if block is not None and block != {}:
             raise AccountError(
@@ -235,7 +275,7 @@ def account_credentials(
             site=site,
             account=label,
         )
-    found = _accounts_in(accounts.blocks[block])
+    found = accounts_in(accounts.blocks[block])
 
     def warn_unknown(key: str, account: str) -> None:
         LOG.warning(
@@ -249,7 +289,7 @@ def account_credentials(
     for key in accounts.blocks[block]:
         if key not in found:
             warn_unknown(key, account="")
-    if label not in found or not _is_usable(label):
+    if label not in found or not is_usable(label):
         raise AccountError(
             f"The accounts file {accounts.path} has no account {label!r} for {site}. "
             + _names_in(found),
@@ -298,7 +338,7 @@ def account_credentials(
 
 def _names_in(found: dict[str, Any]) -> str:
     """Which accounts there are, for a message about one that is not."""
-    usable = [name for name in found if _is_usable(name)]
+    usable = [name for name in found if is_usable(name)]
     texts = [f"It has: {', '.join(usable)}."] if usable else []
     texts += [
         f"{name!r} is not a usable account name: use lowercase letters, digits, '-' and '_'."

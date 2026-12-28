@@ -25,6 +25,7 @@ import graftpunk
 # GRAFTPUNK_LOG_LEVEL/GRAFTPUNK_LOG_FORMAT. get_settings() also calls
 # ensure_bootstrap() — idempotent, order-owned there.
 from graftpunk import _distribution, signals, workstation_env
+from graftpunk.cli.accounts_commands import accounts_app
 from graftpunk.cli.config_commands import config_app
 from graftpunk.cli.http_commands import http_app
 from graftpunk.cli.keepalive_commands import keepalive_app
@@ -280,6 +281,9 @@ app.add_typer(http_app)
 
 # Config subcommand group (defined in config_commands.py)
 app.add_typer(config_app)
+
+# Accounts subcommand group, under config (defined in accounts_commands.py)
+config_app.add_typer(accounts_app)
 
 
 @app.command("plugins")

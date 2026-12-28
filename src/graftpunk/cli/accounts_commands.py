@@ -1,0 +1,121 @@
+"""gp config accounts: list the named accounts in the accounts file, and edit it.
+
+The names come from the user's file, so they are printed with ``typer.echo``, which
+reads no markup and wraps nothing, and through :func:`_shown`. No value is ever
+printed and no command is run.
+"""
+
+from typing import Any
+
+import typer
+
+from graftpunk import console as gp_console
+from graftpunk import paths
+from graftpunk.accounts import (
+    AccountsFile,
+    accounts_in,
+    ensure_accounts_file,
+    is_usable,
+    parse_value,
+    proper_block_names,
+    read_accounts_file,
+)
+from graftpunk.cli.config_commands import open_in_editor
+from graftpunk.exceptions import AccountError
+from graftpunk.logging import get_logger
+
+LOG = get_logger(__name__)
+
+accounts_app = typer.Typer(
+    name="accounts",
+    help="Show and edit the named accounts that --as signs in with.",
+    no_args_is_help=True,
+)
+
+
+@accounts_app.command("list")
+def list_cmd() -> None:
+    """List each site, its accounts, and their fields (never a value)."""
+    try:
+        accounts = read_accounts_file()
+    except AccountError as exc:
+        gp_console.error(_shown(str(exc)))
+        raise typer.Exit(1) from None
+    if not accounts.blocks:
+        typer.echo(f"No accounts in {_shown(str(accounts.path))}")
+        return
+    for line in _lines(accounts):
+        typer.echo(line)
+
+
+@accounts_app.command("path")
+def path_cmd() -> None:
+    """Print the accounts file's path."""
+    typer.echo(str(paths.accounts_path()))
+
+
+@accounts_app.command("edit")
+def edit_cmd() -> None:
+    """Open the accounts file in $VISUAL, else $EDITOR, else vi."""
+    path = paths.accounts_path()
+    try:
+        ensure_accounts_file(path)
+        exit_code = open_in_editor(path)
+    except OSError as exc:
+        gp_console.error(str(exc))
+        raise typer.Exit(1) from exc
+    raise typer.Exit(exit_code)
+
+
+def _lines(accounts: AccountsFile) -> list[str]:
+    try:
+        proper = proper_block_names(accounts)
+    except Exception as exc:  # noqa: BLE001 - plugin boundary: a property may raise anything
+        # Without the plugins no block can be called wrong.
+        LOG.warning("accounts_plugins_unavailable", error=str(exc), exc_type=type(exc).__name__)
+        proper = {name: name for name in accounts.blocks}
+    found = {site: accounts_in(block) for site, block in accounts.blocks.items()}
+    width = max((len(_shown(name)) for tables in found.values() for name in tables), default=0)
+    lines: list[str] = []
+    for site, tables in found.items():
+        lines.append("  ".join([_shown(site), *_marks(site, accounts.blocks[site], proper[site])]))
+        for name, account in tables.items():
+            details = [f"{_shown(key)} {_kind(value)}" for key, value in account.items()]
+            if not is_usable(name):
+                details.insert(0, "(not a usable name)")
+            details = details or ["(no details)"]
+            lines.append("  ".join([f"  {_shown(name):<{width}}", *details]))
+    return lines
+
+
+def _marks(site: str, block: Any, proper: str | None) -> list[str]:
+    """What is wrong with the block named *site*, whose name should be *proper*."""
+    if not isinstance(block, dict):
+        return ["(not a block of accounts)"]
+    marks: list[str] = []
+    if proper is None:
+        marks.append("(no installed plugin has this name)")
+    elif proper != site:
+        marks.append(f"(an alias: use {_shown(proper)})")
+    if not block:
+        marks.append("(no accounts)")
+    elif len(accounts_in(block)) < len(block):
+        marks.append("(details without an account name)")
+    return marks
+
+
+def _kind(value: Any) -> str:
+    """What a login would make of *value*, without the value."""
+    if not isinstance(value, str):
+        return "[not text]"
+    if not value:
+        return "[empty]"
+    return "[set]" if parse_value(value).command is None else "[command]"
+
+
+def _shown(text: str) -> str:
+    """*text* with each character that is not printable as its escape, so that it can
+    neither drive the terminal nor pass for another line."""
+    return (
+        "".join(c if c.isprintable() else c.encode("unicode_escape").decode() for c in text) or '""'
+    )
