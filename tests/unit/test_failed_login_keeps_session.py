@@ -10,7 +10,7 @@ from __future__ import annotations
 import contextvars
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from structlog.testing import capture_logs
@@ -34,67 +34,12 @@ from graftpunk.cache import (
 from graftpunk.cli.login_commands import make_login_body
 from graftpunk.config import get_settings, reset_settings
 from graftpunk.exceptions import SessionExpiredError, SessionNotFoundError
-from graftpunk.graftpunk_session import GraftpunkSession
-from graftpunk.plugins import SitePlugin, cache_login_session
+from graftpunk.plugins import cache_login_session
 from graftpunk.session_identity import ACCOUNT_RULE
-
-SLOT = "acme@alice"
-
-
-def _session(sid: str) -> Any:
-    session = GraftpunkSession()
-    session.cookies.set("sid", sid, domain="acme.example")
-    return session
-
-
-def _browser(sid: str) -> Any:
-    """What ``browser_session()`` and its sync twin use of a BrowserSession, over a
-    session that is really stored."""
-    session = _session(sid)
-    session.driver = MagicMock(current_url="https://acme.example/home")
-    session.driver.get = AsyncMock(return_value=MagicMock(send=AsyncMock()))
-    session.start_async = AsyncMock()
-    session._quit_async = AsyncMock()
-    session.quit = MagicMock()
-    session.transfer_nodriver_cookies_to_session = AsyncMock()
-    session.transfer_driver_cookies_to_session = MagicMock()
-    return session
-
-
-class Acme(SitePlugin):
-    """Signs in as *sid* and ends as *outcome* says, after its browser has closed."""
-
-    site_name = "acme"
-    session_name = "acme"
-    base_url = "https://acme.example"
-
-    def __init__(self, sid: str, outcome: Any, *, sync: bool = False, checks: bool = False) -> None:
-        super().__init__()
-        self.sid, self.outcome, self.sync, self.checks = sid, outcome, sync, checks
-
-    def login(self, credentials: dict[str, str]) -> Any:
-        return self._login_sync() if self.sync else self._login()
-
-    def _login_sync(self) -> Any:
-        with self.browser_session_sync():
-            pass
-        return self._end()
-
-    async def _login(self) -> Any:
-        async with self.browser_session():
-            pass
-        return self._end()
-
-    def _end(self) -> Any:
-        if self.checks:
-            assert _sid() == self.sid
-        if isinstance(self.outcome, BaseException):
-            raise self.outcome
-        return self.outcome
-
-
-def _sid() -> str | None:
-    return load_session_for_api(SLOT).cookies.get("sid")
+from tests.unit.login_doubles import SLOT, Acme
+from tests.unit.login_doubles import browser as _browser
+from tests.unit.login_doubles import session as _session
+from tests.unit.login_doubles import sid as _sid
 
 
 def _login(plugin: Acme, monkeypatch: pytest.MonkeyPatch, login: Any = None) -> int:
