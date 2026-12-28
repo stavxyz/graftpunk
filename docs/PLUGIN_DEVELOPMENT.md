@@ -3178,7 +3178,7 @@ A login that does not end with a saved session raises one of four errors. All ar
 |---|---|---|
 | `AccountError` | The account is missing or incomplete, or the file cannot be read. No sign-in was attempted. `field` names the field, when it is one field's problem | Correct the file. Trying again does not help, unless a command failed for a passing reason |
 | `LoginRefusedError` | The login ran and reported failure. `reason` and `url` say why and on which page, when that is known | Read `reason`. Do not repeat it in a loop: a wrong password can lock the account |
-| `LoginInterruptedError` | The login raised or called `sys.exit`, or its session could not be stored. `reason` is `"timeout"`, `"missing_browser"`, or `"other"`, and `original_type` names the original error | Try again later after a timeout. Install the browser packages for `"missing_browser"`. Otherwise read graftpunk's log (stderr, unless the program has configured structlog), which has the traceback |
+| `LoginInterruptedError` | The login raised or called `sys.exit`, or its session could not be stored. `reason` is `"timeout"`, `"missing_browser"`, or `"other"`, and `original_type` names the original error. A field or a submit button that did not appear in time is a timeout, but not with the Selenium backend, which does not wait for one | Try again later after a timeout, and check the selector in the message if it comes back. Install the browser packages for `"missing_browser"`. Otherwise read graftpunk's log (stderr, unless the program has configured structlog), which has the traceback |
 | `LoginNotSavedError` | The login reported success, but nothing was saved under the account's session, or graftpunk could not confirm that it was | See below |
 
 ```python

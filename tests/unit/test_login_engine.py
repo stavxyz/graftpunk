@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from graftpunk.exceptions import PluginError
+from graftpunk.login_run import is_timeout
 from graftpunk.plugins.cli_plugin import LoginConfig, LoginStep, SitePlugin
 
 pytestmark = pytest.mark.usefixtures("_fast_login_timings")
@@ -4180,6 +4181,45 @@ class TestNodriverMultiStepLogin:
             await login_method({"username": "user", "password": "pass"})  # noqa: S106
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("missing", ["input#email", "button#next"])
+    @pytest.mark.parametrize("page_moves", [False, True])
+    async def test_an_element_that_never_appears_is_a_timeout(
+        self, page_moves: bool, missing: str
+    ) -> None:
+        from nodriver.core.connection import ProtocolException
+
+        from graftpunk.plugins.login_engine import generate_login_method
+
+        moved = ProtocolException("no node")
+
+        async def select(selector: str, **kwargs: object) -> AsyncMock | None:
+            if selector != missing:
+                return AsyncMock()
+            if page_moves:
+                raise moved
+            return None
+
+        tab = MagicMock(select=AsyncMock(side_effect=select))
+        tab.query_selector = tab.select
+        mock_bs, instance = _make_nodriver_mock_bs()
+        instance.driver = MagicMock(get=AsyncMock(return_value=tab))
+        capture = MagicMock(start_capture_async=AsyncMock())
+        capture.get_header_roles = MagicMock(return_value={})
+
+        with (
+            patch("graftpunk.BrowserSession", mock_bs),
+            patch("graftpunk.observe.capture.create_capture_backend", return_value=capture),
+            pytest.raises(PluginError, match="Step 1: .* not found using selector") as excinfo,
+        ):
+            await generate_login_method(DeclarativeMultiStep())(
+                {"username": "user", "password": "pass"}
+            )
+
+        assert repr(missing) in str(excinfo.value)
+        assert is_timeout(excinfo.value)
+        assert excinfo.value.__cause__ is (moved if page_moves else None)
+
+    @pytest.mark.asyncio
     async def test_step_delay_pauses_after_submit(self) -> None:
         """Step delay pauses after clicking submit."""
         from graftpunk.plugins.login_engine import generate_login_method
@@ -4482,9 +4522,13 @@ class TestSeleniumMultiStepLogin:
                 "graftpunk.observe.capture.create_capture_backend",
                 return_value=mock_capture,
             ),
-            pytest.raises(PluginError, match="Step 1.*Failed to fill login field 'username'"),
+            pytest.raises(
+                PluginError, match="Step 1.*Failed to fill login field 'username'"
+            ) as excinfo,
         ):
             login_method({"username": "user", "password": "pass"})  # noqa: S106
+        # Selenium's find_element does not wait, so no wait ran out.
+        assert not is_timeout(excinfo.value)
 
     def test_step_submit_not_found_raises_with_step_index(self) -> None:
         """Submit button not found raises PluginError with step index."""
@@ -4521,9 +4565,11 @@ class TestSeleniumMultiStepLogin:
                 "graftpunk.observe.capture.create_capture_backend",
                 return_value=mock_capture,
             ),
-            pytest.raises(PluginError, match="Step 1.*Failed to click submit button"),
+            pytest.raises(PluginError, match="Step 1.*Failed to click submit button") as excinfo,
         ):
             login_method({"username": "user", "password": "pass"})  # noqa: S106
+        # Selenium's find_element does not wait, so no wait ran out.
+        assert not is_timeout(excinfo.value)
 
     def test_step_delay_pauses_after_submit(self) -> None:
         """Step delay pauses after clicking submit."""

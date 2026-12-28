@@ -342,9 +342,16 @@ async def _select_target(
 
     Raises:
         PluginError: Every match stayed hidden, or the chosen one stayed disabled,
-            for ``_ELEMENT_WAIT_TIMEOUT`` seconds.
+            for ``_ELEMENT_WAIT_TIMEOUT`` seconds, or the page could not be searched
+            in that time. Only the last is marked as a wait that ran out: for the
+            others the plugin's selector or step has to change.
     """
-    element = await _select_with_retry(tab, selector)
+    from nodriver.core.connection import ProtocolException
+
+    try:
+        element = await _select_with_retry(tab, selector)
+    except ProtocolException as exc:
+        raise _wait_ran_out(f"{context}: not found using selector '{selector}': {exc}") from exc
     if element is None:
         return None
     loop = asyncio.get_running_loop()
@@ -525,7 +532,9 @@ async def _fill_field(
             wait_advice=wait_advice,
         )
         if target is None:
-            raise PluginError(f"{label} not found using selector '{selector}'. {not_found_advice}")
+            raise _wait_ran_out(
+                f"{label} not found using selector '{selector}'. {not_found_advice}"
+            )
         element, index, warned = target
         try:
             await element.click()
@@ -1031,7 +1040,7 @@ async def _run_nodriver_steps(
                     tab, step.submit, context=f"Step {step_idx}: submit", site_name=plugin.site_name
                 )
                 if submit is None:
-                    raise PluginError(
+                    raise _wait_ran_out(
                         f"Step {step_idx}: Submit button not found "
                         f"using selector '{step.submit}'. "
                         "Check your plugin's login step configuration."
