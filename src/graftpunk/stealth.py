@@ -23,7 +23,7 @@ from graftpunk.browser_launch import (
     selenium_in_own_session,
 )
 from graftpunk.chrome import chromedriver_version, get_chrome_version, no_chromedriver_error
-from graftpunk.chrome_orphans import owner_switch
+from graftpunk.chrome_orphans import mock_keychain_args, owner_switch
 from graftpunk.config import get_settings
 from graftpunk.exceptions import ChromeDriverError
 from graftpunk.logging import get_logger
@@ -178,6 +178,8 @@ def create_stealth_driver(
     options.add_argument("--no-first-run")
     options.add_argument("--no-service-autorun")
     options.add_argument("--password-store=basic")
+    for switch in mock_keychain_args():
+        options.add_argument(switch)
 
     # Realistic window size (most common desktop resolution)
     options.add_argument("--window-size=1920,1080")

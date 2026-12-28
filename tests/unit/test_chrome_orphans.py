@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,11 +20,13 @@ from graftpunk.chrome_orphans import (
     OWNER_SWITCH,
     ChromeProcess,
     ProcessOps,
+    _default_keychain_missing,
     _pid_alive,
     base_browser_args,
     browser_temp_profile,
     find_orphans,
     list_chrome_processes,
+    mock_keychain_args,
     owner_switch,
     reap_orphans,
     remove_browser_temp_profile,
@@ -194,6 +197,111 @@ class TestBrowserArgs:
         assert base_browser_args() == ["--test-type", owner_switch()]
 
 
+class TestTheMockKeychain:
+    """Without a default keychain, macOS puts a dialog on the screen for Chrome."""
+
+    @pytest.fixture()
+    def security(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], None]:
+        """Put a shell script in place of ``security``."""
+        tool = tmp_path / "security"
+        monkeypatch.setattr(
+            chrome_orphans, "_DEFAULT_KEYCHAIN_ARGV", [str(tool), "default-keychain"]
+        )
+
+        def write(body: str) -> None:
+            tool.write_text(f"#!/bin/sh\n{body}\n")
+            tool.chmod(0o755)
+
+        return write
+
+    def test_the_shared_switches_have_it_only_on_macos_without_a_keychain(
+        self, mock_keychain_switches: int
+    ) -> None:
+        assert mock_keychain_args() == ["--use-mock-keychain"] * mock_keychain_switches
+        assert base_browser_args().count("--use-mock-keychain") == mock_keychain_switches
+
+    def test_another_system_is_never_asked(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(chrome_orphans, "sys", SimpleNamespace(platform="linux"))
+        monkeypatch.setattr(
+            chrome_orphans, "_default_keychain_missing", lambda: pytest.fail("asked")
+        )
+
+        assert mock_keychain_args() == []
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX only: runs a shell script")
+    def test_the_answer_follows_home_within_a_process(
+        self,
+        security: Callable[[str], None],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        security(
+            'test -e "$HOME/login.keychain" && exit 0\n'
+            "echo 'security: SecKeychainCopyDefault: "
+            "A default keychain could not be found.' >&2; exit 1"
+        )
+        with_keychain = tmp_path / "with"
+        without = tmp_path / "without"
+        with_keychain.mkdir()
+        without.mkdir()
+        (with_keychain / "login.keychain").touch()
+
+        answers = []
+        with capture_logs() as logs:
+            for home in (with_keychain, without, with_keychain):
+                monkeypatch.setenv("HOME", str(home))
+                answers.append(_default_keychain_missing())
+
+        assert answers == [False, True, False]
+        assert logs == []
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX only: runs a shell script")
+    @pytest.mark.parametrize(
+        "body",
+        [
+            None,
+            "exec sleep 30",
+            "echo 'security: SecKeychainCopyDefault: Internal error.' >&2; exit 1",
+        ],
+        ids=["no-such-tool", "times-out", "another-failure"],
+    )
+    def test_no_answer_counts_as_a_keychain_and_is_logged_once(
+        self,
+        body: str | None,
+        security: Callable[[str], None],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        if body is not None:
+            security(body)
+        if body == "exec sleep 30":
+            monkeypatch.setattr(chrome_orphans, "_KEYCHAIN_TIMEOUT_S", 0.2)
+
+        with capture_logs() as logs:
+            assert _default_keychain_missing() is False
+
+        assert [(e["event"], e["log_level"]) for e in logs] == [
+            ("default_keychain_unknown", "debug")
+        ]
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX only: runs a shell script")
+    def test_a_keychain_path_that_does_not_decode_is_a_keychain(
+        self, security: Callable[[str], None]
+    ) -> None:
+        security(r"printf '/Users/\377/login.keychain-db\n'")
+
+        assert _default_keychain_missing() is False
+
+    @pytest.mark.skipif(sys.platform != "darwin", reason="macOS only: runs the real security")
+    def test_macos_finds_no_keychain_in_an_empty_home(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = tmp_path / "empty"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+
+        assert _default_keychain_missing() is True
+
+
 class TestIsArmed:
     """The public read of the switch, for the modules that consult it."""
 
@@ -354,6 +462,21 @@ class TestListChromeProcesses:
             assert list_chrome_processes() == []
 
         assert [e["event"] for e in logs] == ["chrome_process_table_unavailable"]
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX only: runs a shell script")
+    def test_a_command_line_that_does_not_decode_does_not_hide_the_others(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ps = tmp_path / "ps"
+        ps.write_text(
+            "#!/bin/sh\n"
+            r"printf '7 1 /bin/\377\n4242 1 chrome --remote-debugging-port=9222\n'"
+            "\n"
+        )
+        ps.chmod(0o755)
+        monkeypatch.setattr(chrome_orphans, "_PS_ARGV", [str(ps)])
+
+        assert [p.pid for p in list_chrome_processes()] == [4242]
 
 
 class TestFindOrphans:
@@ -631,6 +754,22 @@ class TestRemoveStaleTempProfiles:
 
         assert remove_stale_temp_profiles(ops=_ops(_NO_BROWSERS)) == []
         assert stale.exists()
+
+    @pytest.mark.parametrize("shown", ["M-CM-)", "\ufffd\ufffd"], ids=["escaped", "undecodable"])
+    def test_a_live_profile_is_kept_when_ps_garbles_the_temp_root(
+        self, shown: str, armed: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """In the C locale ``ps`` prints an e acute as ``M-CM-)``."""
+        root = tmp_path / "tmp_\u00e9"
+        root.mkdir()
+        monkeypatch.setattr(tempfile, "gettempdir", lambda: str(root))
+        live = _profile_dir(root, "uc_live", age_seconds=7200)
+        stale = _profile_dir(root, "uc_stale", age_seconds=7200)
+        listed = str(live).replace("\u00e9", shown)
+        table = _row(4242, 1, _chrome_args(owner=os.getpid(), profile=listed))
+
+        assert remove_stale_temp_profiles(ops=_ops(table)) == [stale]
+        assert live.exists()
 
     def test_an_unavailable_process_table_skips_the_sweep(
         self, armed: None, temp_root: Path

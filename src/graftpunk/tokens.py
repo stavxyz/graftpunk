@@ -95,7 +95,7 @@ async def nodriver_start(*, headless: bool = True) -> Any:
             return await nodriver.start(
                 headless=headless,
                 sandbox=False,
-                browser_args=base_browser_args(),
+                browser_args=await asyncio.to_thread(base_browser_args),
             )
         except Exception as exc:
             last_exc = exc

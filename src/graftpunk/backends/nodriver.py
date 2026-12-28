@@ -1995,9 +1995,11 @@ class NoDriverBackend:
                 profiles_removed=len(report.profiles_removed),
             )
 
-        browser_args = base_browser_args()
+        browser_args = await asyncio.to_thread(base_browser_args)
         if "browser_args" in self._options:
-            browser_args.extend(self._options["browser_args"])
+            configured = list(self._options["browser_args"])
+            browser_args = [arg for arg in browser_args if arg not in configured]
+            browser_args.extend(configured)
         launch_arg = f"{_LAUNCH_SWITCH}={uuid.uuid4().hex}"
         browser_args.append(launch_arg)
 
