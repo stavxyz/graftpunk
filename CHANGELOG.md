@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.48.3] - 2026-12-27
+
+This is a patch release of one fix: a program that imports graftpunk uses less memory.
+
+### Fixed
+
+- **`import graftpunk` no longer loads the PDF library.** fpdf2, with Pillow and fontTools behind it, was loaded by every program, and is now loaded when a PDF is first written. The import held 63 MiB instead of 86 MiB at its peak (macOS arm64, Python 3.12).
+
 ## [1.48.2] - 2026-12-27
 
 This is a patch release for programs that share a stored session. Saving a session's changes no longer undoes another program's, or writes over a newer sign-in (Supabase storage has no check for either at the same moment).

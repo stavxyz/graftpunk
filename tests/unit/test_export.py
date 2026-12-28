@@ -8,6 +8,8 @@ import decimal
 import json
 import random
 import re
+import subprocess
+import sys
 import zlib
 from collections.abc import Callable
 from pathlib import Path
@@ -1002,3 +1004,16 @@ class TestPdfDrawsWholeWhat1420DrewWhole:
         path, _ = json_to_pdf(rows, tmp_path / "out.pdf")
         content = _pdf_text_bytes(Path(path).read_bytes())
         assert b" 5.00 Tf" in content or b" 6.00 Tf" in content
+
+
+def test_importing_graftpunk_or_its_cli_does_not_load_the_pdf_library() -> None:
+    """fpdf2, with PIL and fontTools behind it, was loaded by every program that
+    imported graftpunk, `gp` included, at about 23 MiB each; only a PDF export needs it."""
+    code = (
+        "import sys, graftpunk, graftpunk.plugins.export, graftpunk.cli.main\n"
+        "print([m for m in ('fpdf', 'PIL', 'fontTools') if m in sys.modules])"
+    )
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    )
+    assert result.stdout.strip() == "[]"
