@@ -6,6 +6,7 @@ import base64
 import io
 import json
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -94,6 +95,13 @@ def _backend(har: list | None = None) -> MagicMock:
     return b
 
 
+class _Unscrubbable(dict):
+    """Raises when it is looked into, as nesting deeper than Python can follow does."""
+
+    def items(self) -> Any:
+        raise RecursionError("too deep")
+
+
 class TestSaveObserveRun:
     @pytest.mark.asyncio
     async def test_writes_everything_and_redacts_har(self, tmp_path: Path) -> None:
@@ -129,6 +137,32 @@ class TestSaveObserveRun:
             "args": [f"sent {REDACTED}", {"pin": REDACTED}],
             "timestamp": 1.5,
         }
+
+    @pytest.mark.parametrize("unscrubbable", ["network.har", "console.jsonl"])
+    @pytest.mark.asyncio
+    async def test_a_scrub_that_raises_loses_only_its_own_file(
+        self, unscrubbable: str, tmp_path: Path
+    ) -> None:
+        storage = ObserveStorage(tmp_path, "sess", "run1")
+        entry, logged = _entry(), {"level": "log", "args": ["sent hunter2"]}
+        (storage.run_dir / "bodies").mkdir()
+        body = storage.run_dir / "bodies" / "sent.txt"
+        body.write_text("p=hunter2")
+        entry["request"]["_postDataFile"] = "bodies/sent.txt"
+        (entry if unscrubbable == "network.har" else logged)["odd"] = _Unscrubbable()
+        backend = _backend([entry])
+        backend.get_console_logs.return_value = [logged]
+
+        with pytest.raises(ValueError, match="the login's own"):
+            try:
+                raise ValueError("the login's own")
+            finally:
+                await save_observe_run(storage, backend, "login", redact=["hunter2"])
+
+        files = {"network.har", "console.jsonl", "page-source.html"}
+        written = {name for name in files if (storage.run_dir / name).exists()}
+        assert written == files - {unscrubbable}
+        assert body.read_text() == f"p={REDACTED}"
 
     @pytest.mark.asyncio
     async def test_one_failed_write_does_not_stop_the_others_or_raise(self, tmp_path: Path) -> None:

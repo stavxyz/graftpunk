@@ -1058,8 +1058,8 @@ def _scrub_note(found: CredentialScrub) -> str:
         "a password change), one under a name that holds no password, passwd or pwd and "
         "is not the name of a password input on a recorded page, a "
         f"boolean one or one under {_MIN_REDACT_LEN} characters, a username that is not an "
-        "email address, and any copy in response bodies or the "
-        f"screenshots. See {_SCRUB_DOCS}.[/yellow]"
+        "email address, any copy in response bodies or the screenshots, and one that "
+        f"console.jsonl holds as a number or as an object's key. See {_SCRUB_DOCS}.[/yellow]"
     )
 
 
@@ -1140,16 +1140,17 @@ async def save_observe_run(
         screenshot_label: Label baked into the screenshot filename.
         console: Optional rich console for user-facing progress.
         redact: Secret values (e.g. the submitted credentials) to scrub from
-            the HAR before it is written, and from the request bodies written
-            to ``bodies/`` (:func:`redact_request_body_files`). Response bodies
+            the HAR and the console logs before they are written, and from the
+            request bodies written to ``bodies/``
+            (:func:`redact_request_body_files`). Response bodies
             on disk are not scanned. A generator is read once and kept.
         scrub_credential_posts: For a run recorded without known credentials (a
             login typed by hand): also scrub the values of the run's own
             credential posts (:func:`credential_post_redaction`), and of the post
             the user marked failed (the backend's ``take_marked_failed_secrets``),
             from each credential post's own body by its structure
-            (:func:`scrub_credential_post_bodies`), then from the HAR, the request
-            bodies in ``bodies/``, the page source and the DOM snapshots
+            (:func:`scrub_credential_post_bodies`), then from the HAR, the console
+            logs, the request bodies in ``bodies/``, the page source and the DOM snapshots
             (:func:`redact_run_text_files`). How many credential posts the scrub
             could not read, and, when a recorded page held a password input, how
             many values were scrubbed and what the run can still hold, is logged
@@ -1239,15 +1240,25 @@ async def save_observe_run(
                 lambda: redact_run_text_files(storage.run_dir, found.redaction),
             )
             _report_credential_scrub(found, say)
-    har_entries = redact_har_entries(entries, redact)
+    scrubbed = step("HAR redaction", lambda: redact_har_entries(entries, redact))
+    har_entries = scrubbed or []
     step(
         "request body redaction",
-        lambda: redact_request_body_files(har_entries, redact, storage.run_dir),
+        # The body files are on disk already, whether or not the HAR will be.
+        lambda: redact_request_body_files(
+            entries if scrubbed is None else scrubbed, redact, storage.run_dir
+        ),
     )
     if har_entries and step("HAR", lambda: storage.write_har(har_entries)) is not None:
         say(f"[green]HAR data saved:[/green] {len(har_entries)} entries")
 
-    console_logs = redact_har_entries(backend.get_console_logs(), redact)
+    console_logs = (
+        step(
+            "console log redaction",
+            lambda: redact_har_entries(backend.get_console_logs(), redact),
+        )
+        or []
+    )
     if (
         console_logs
         and step("console logs", lambda: storage.write_console_logs(console_logs)) is not None
