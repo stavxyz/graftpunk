@@ -82,7 +82,8 @@ def login_account(site: str, account: str, *, headless: bool | None = None) -> s
     comes from the environment variables of a login without an account.
 
     The call blocks until the login has ended. Calls from several threads of a process
-    run one at a time. From a coroutine, call it in a thread
+    run one at a time, except that a call still running when the login that started it
+    ends can overlap an unrelated one. From a coroutine, call it in a thread
     (``await asyncio.to_thread(login_account, "mysite", "store2")``).
 
     A plugin's ``login()`` may sign in to another site with it, directly or, from an

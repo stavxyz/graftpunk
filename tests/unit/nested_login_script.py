@@ -28,6 +28,24 @@ together: set[str] = set()
 """Each pair of ``mysite`` accounts whose logins ran at one time."""
 seconds: dict[str, float] = {}
 """How long the login of a ``mysite`` account takes, when not 0.05."""
+begun: dict[str, threading.Event] = {}
+"""Set when the login of a ``mysite`` account runs."""
+held: dict[str, threading.Event] = {}
+"""What the login of a ``mysite`` account waits for before it ends."""
+
+
+class Announced:
+    """*lock*, setting *asked* when a call comes to take it."""
+
+    def __init__(self, lock: Any, asked: threading.Event) -> None:
+        self.lock, self.asked = lock, asked
+
+    def __enter__(self) -> None:
+        self.asked.set()
+        self.lock.acquire()
+
+    def __exit__(self, *exc: object) -> None:
+        self.lock.release()
 
 
 class Inner(SitePlugin):
@@ -39,6 +57,10 @@ class Inner(SitePlugin):
         account = credentials["username"]
         together.update("+".join(sorted((account, other))) for other in running)
         running.add(account)
+        if account in begun:
+            begun[account].set()
+        if account in held:
+            await asyncio.to_thread(held[account].wait)
         await asyncio.sleep(seconds.get(account, 0.05))
         running.remove(account)
         cache_login_session(self, session("inner"))
@@ -141,16 +163,25 @@ def outlived_inside() -> None:
 def outlived_waiting() -> None:
     """A call that waits for another nested one when the login around both ends."""
     left: list[threading.Thread] = []
-    seconds.update(store1=0.5, store3=1.5)
+    waiting, moved_on = threading.Event(), threading.Event()
+    held.update(store1=threading.Event(), store3=moved_on)
+    # Set by store2 whether it waits for store3, as it should, or runs beside it.
+    begun["store2"] = moved_on
 
     def act() -> None:
         left.append(start("store1", copied=True))
         until_running("store1")
+        around = login_api._started_from.get()
+        assert around is not None
+        around.lock = Announced(around.lock, waiting)
         left.append(start("store2", copied=True))
-        time.sleep(0.2)
+        waiting.wait()
 
     nested(act)
     left.append(start("store3", copied=False))
+    until_running("store3")
+    login_api._process_lock = Announced(login_api._process_lock, moved_on)
+    held["store1"].set()
     for thread in left:
         thread.join()
     # It began while its login ran, so it may overlap an unrelated one.
@@ -159,15 +190,15 @@ def outlived_waiting() -> None:
 
 def fork() -> None:
     """Sign in within a child forked while another thread was in a login."""
-    held, release = threading.Event(), threading.Event()
+    taken, release = threading.Event(), threading.Event()
 
     def hold() -> None:
         with login_api._one_at_a_time():
-            held.set()
+            taken.set()
             release.wait()
 
     threading.Thread(target=hold, daemon=True).start()
-    held.wait()
+    taken.wait()
     child = os.fork()
     if child == 0:
         login_account("mysite", "store1")
