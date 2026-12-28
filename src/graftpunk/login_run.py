@@ -5,6 +5,10 @@ graftpunk 1.24.0 named after a secret; :func:`sign_in` runs the login and checks
 what it saved. Neither prints, prompts, or exits. Each returns its messages as
 :class:`Advisory` data, so ``gp`` can print them where its users expect them and a
 program can call the same code.
+
+Neither shows a secret: each runs whole under :func:`graftpunk.logging.log_secrets`,
+and the text it returns goes through the same redaction, so no line in here has to
+remember to.
 """
 
 from __future__ import annotations
@@ -13,15 +17,16 @@ import asyncio
 import contextlib
 import inspect
 import os
-from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
 from graftpunk import _distribution
 from graftpunk.cache import get_session_metadata, list_sessions, login_saves
-from graftpunk.logging import get_logger
+from graftpunk.logging import get_logger, log_secrets
 from graftpunk.observe import OBSERVE_BASE_DIR
+from graftpunk.observe.run import Redaction, redact_text
 from graftpunk.plugins.cli_plugin import (
     CLIPluginProtocol,
     SitePlugin,
@@ -128,6 +133,32 @@ class LoginOutcome:
     missing_module: str = ""
 
 
+def login_secrets(credentials: Mapping[str, str]) -> tuple[str, ...]:
+    """The values of *credentials* that no message or log line may show: every
+    field's but an account identifier's, as an observe run is scrubbed."""
+    return Redaction.from_credentials(credentials).secrets
+
+
+def _scrubbed(advisories: tuple[Advisory, ...], secrets: tuple[str, ...]) -> tuple[Advisory, ...]:
+    return tuple(replace(a, text=redact_text(a.text, secrets)) for a in advisories)
+
+
+def _scrubbed_outcome(outcome: LoginOutcome, secrets: tuple[str, ...]) -> LoginOutcome:
+    """*outcome* with *secrets* replaced in all of its text."""
+    verdict = outcome.verdict
+    return replace(
+        outcome,
+        verdict=replace(
+            verdict,
+            reason=redact_text(verdict.reason, secrets),
+            url=redact_text(verdict.url, secrets),
+            advisories=[redact_text(text, secrets) for text in verdict.advisories],
+        ),
+        advisories=_scrubbed(outcome.advisories, secrets),
+        error_text=redact_text(outcome.error_text, secrets),
+    )
+
+
 def resolve_login_callable(plugin: CLIPluginProtocol) -> Callable[..., Any] | None:
     """Return the login callable for a plugin, or None if login is not available.
 
@@ -178,6 +209,16 @@ def prepare_login(
         label: The account label for the session name, already validated. Empty
             derives it from the credentials.
     """
+    secrets = login_secrets(credentials)
+    with log_secrets(secrets):
+        prepared = _prepare_login(plugin, credentials, label)
+        return replace(prepared, advisories=_scrubbed(prepared.advisories, secrets))
+
+
+def _prepare_login(
+    plugin: CLIPluginProtocol, credentials: dict[str, str], label: str
+) -> PreparedLogin:
+    """:func:`prepare_login`, before its messages are scrubbed."""
     say = _Advisories()
     # The operating identity: derived from the RESOLVED credentials.
     identifier, derived_label = derive_account_identity(credentials)
@@ -229,6 +270,21 @@ def sign_in(
         while_signing_in: Entered for the sign-in and its saves, and left before
             anything is logged or checked about them (gp's spinner).
     """
+    # Read before the login runs: it is handed this same dict and may empty it.
+    secrets = login_secrets(prepared.credentials)
+    with log_secrets(secrets):
+        outcome = _sign_in(prepared, login_callable, headless, observe_mode, while_signing_in)
+        return _scrubbed_outcome(outcome, secrets)
+
+
+def _sign_in(
+    prepared: PreparedLogin,
+    login_callable: Callable[..., Any],
+    headless: bool | None,
+    observe_mode: str,
+    while_signing_in: contextlib.AbstractContextManager[Any] | None,
+) -> LoginOutcome:
+    """:func:`sign_in`, before its text is scrubbed."""
     plugin = prepared.plugin
     target_name = prepared.target_name
     identifier = prepared.identifier

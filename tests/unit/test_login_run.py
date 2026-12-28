@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import base64
+import threading
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import quote, quote_plus
 
 import pytest
 import requests
@@ -15,15 +18,24 @@ from structlog.testing import capture_logs
 from graftpunk import login_run
 from graftpunk.cache import cache_session, list_sessions
 from graftpunk.exceptions import StorageError
+from graftpunk.logging import get_logger
 from graftpunk.login_run import (
+    Advisory,
     LoginOutcome,
     absent_browser_module,
     accepts_headless,
+    login_secrets,
     prepare_login,
     sign_in,
 )
 from graftpunk.plugins import LoginConfig, LoginStep, SitePlugin
-from graftpunk.plugins.login_settle import LoginVerdict, recording_login_verdict
+from graftpunk.plugins.login_settle import (
+    LoginVerdict,
+    note_login_advisory,
+    note_login_failure,
+    note_login_url,
+    recording_login_verdict,
+)
 from graftpunk.tokens import Token, TokenConfig
 from tests.unit.cli_harness import cacheable_browser_session
 from tests.unit.login_doubles import SLOT, Acme, browser, sid
@@ -212,3 +224,219 @@ def test_a_login_that_takes_headless_is_told_from_one_that_does_not() -> None:
 def test_it_imports_neither_the_command_layer_nor_the_console() -> None:
     names = _imported_names(Path(login_run.__file__), "graftpunk")
     assert not {n for n in names if n.startswith(("graftpunk.cli", "graftpunk.console"))}
+
+
+SENTINEL = "s3nt!nel/pass word"
+FRAGMENT = "s3nt"
+CREDENTIALS = {"username": "alice", "password": SENTINEL, "pin": "pin4417q"}
+
+
+def sign_in_with(
+    login: Callable[..., Any], credentials: Mapping[str, str] = CREDENTIALS
+) -> LoginOutcome:
+    """Sign in to ``Acme`` with *login*, called as a plugin's own ``login`` is."""
+    return sign_in(prepare_login(Acme("new", True), dict(credentials)), login)
+
+
+def test_the_secrets_are_every_field_that_is_not_an_identifier() -> None:
+    assert login_secrets({**CREDENTIALS, "otp": ""}) == (SENTINEL, "pin4417q")
+
+
+@pytest.mark.parametrize("field", ["password", "pin"])
+def test_a_raised_error_shows_no_secret(field: str, capfd: pytest.CaptureFixture[str]) -> None:
+    def login(credentials: dict[str, str]) -> bool:
+        value = credentials[field]
+        try:
+            raise ValueError(quote_plus(value))
+        except ValueError as exc:
+            raise RuntimeError(f"typed {value}") from exc
+
+    outcome = sign_in_with(login, {"username": "alice", "password": "other", field: SENTINEL})
+
+    shown = capfd.readouterr().err
+    assert "RuntimeError" in shown
+    assert "ValueError" in shown
+    assert FRAGMENT not in shown
+    assert outcome.error_text == "typed ***REDACTED***"
+    assert FRAGMENT not in repr(outcome)
+
+
+def test_every_link_of_the_logged_traceback_is_scrubbed() -> None:
+    async def login(credentials: dict[str, str]) -> bool:
+        value = credentials["password"]
+        try:
+            try:
+                raise KeyError(value)
+            except KeyError:
+                raise ValueError(base64.b64encode(value.encode()).decode())  # noqa: B904
+        except ValueError as exc:
+            error = RuntimeError(f"typed {value}")
+            error.add_note(f"at https://acme.example/?p={quote(value)}")
+            raise error from exc
+
+    with capture_logs() as logs:
+        sign_in_with(login)
+
+    (line,) = [entry for entry in logs if entry["event"] == "plugin_login_failed"]
+    assert line["error"] == "typed ***REDACTED***"
+    for name in ("KeyError: ", "ValueError: ", "RuntimeError: typed "):
+        assert name in line["exception"]
+    assert line["exception"].count("***REDACTED***") == 4
+    assert FRAGMENT not in repr(logs)
+
+
+@pytest.mark.parametrize("encode", [quote_plus, quote, lambda value: quote(value, safe="")])
+def test_a_secret_in_the_page_address_is_removed(encode: Callable[[str], str]) -> None:
+    def login(credentials: dict[str, str]) -> bool:
+        address = f"https://acme.example/in?user=alice&password={encode(credentials['password'])}"
+        note_login_url(lambda: address)
+        return False
+
+    outcome = sign_in_with(login)
+
+    assert outcome.status == "refused"
+    assert outcome.verdict.url == ("https://acme.example/in?user=alice&password=***REDACTED***")
+
+
+def test_the_reason_and_the_engines_warnings_are_scrubbed() -> None:
+    def login(credentials: dict[str, str]) -> bool:
+        note_login_failure(f"the page says {credentials['password']} is wrong")
+        note_login_advisory(f"the code {credentials['pin']} was used")
+        return False
+
+    verdict = sign_in_with(login).verdict
+
+    assert verdict.reason == "the page says ***REDACTED*** is wrong"
+    assert verdict.advisories == ["the code ***REDACTED*** was used"]
+
+
+def test_messages_after_the_login_are_scrubbed() -> None:
+    # The slot records, as its account, what is now this login's PIN.
+    cache_session(cacheable_browser_session("pin4417q"), SLOT)
+
+    outcome = sign_in_with(lambda credentials: True)
+
+    texts = [a.text for a in outcome.advisories]
+    assert any("was recorded for ***REDACTED***;" in text for text in texts)
+    assert "pin4417q" not in repr(outcome)
+
+
+def test_messages_before_the_login_are_scrubbed(capfd: pytest.CaptureFixture[str]) -> None:
+    def migrate(*args: Any, **kwargs: Any) -> Any:
+        return login_run.LegacySlotMigration(
+            "pin", SLOT, action="kept", problem=f"Could not remove {SENTINEL}."
+        )
+
+    with (
+        patch.object(login_run, "migrate_legacy_account_slot", migrate),
+        patch.object(login_run, "get_session_metadata", side_effect=StorageError(SENTINEL)),
+    ):
+        prepared = prepare_login(Acme("new", True), dict(CREDENTIALS))
+
+    assert prepared.advisories == (Advisory("warn", "Could not remove ***REDACTED***."),)
+    shown = capfd.readouterr().err
+    assert "session_metadata_lookup_failed" in shown
+    assert FRAGMENT not in shown
+    assert prepared.credentials == CREDENTIALS
+
+
+def test_an_unexpected_return_value_is_scrubbed() -> None:
+    with capture_logs() as logs:
+        outcome = sign_in_with(lambda credentials: {"password": credentials["password"]})
+
+    assert outcome.status == "ok"
+    (line,) = [entry for entry in logs if entry["event"] == "login_unexpected_return"]
+    assert line["result"] == "{'password': '***REDACTED***'}"
+
+
+def test_the_username_is_still_shown(capfd: pytest.CaptureFixture[str]) -> None:
+    def login(credentials: dict[str, str]) -> bool:
+        raise RuntimeError(f"no account {credentials['username']}")
+
+    assert sign_in_with(login).error_text == "no account alice"
+    assert "no account alice" in capfd.readouterr().err
+
+
+@pytest.mark.parametrize("exc", [None, RuntimeError("boom"), KeyboardInterrupt(), SystemExit(3)])
+def test_the_scrub_ends_with_the_login(exc: BaseException | None) -> None:
+    def login(credentials: dict[str, str]) -> bool:
+        if exc is not None:
+            raise exc
+        return True
+
+    with capture_logs() as logs:
+        if exc is None or isinstance(exc, Exception):
+            sign_in_with(login)
+        else:
+            with pytest.raises(type(exc)) as caught:
+                sign_in_with(login)
+            assert caught.value is exc
+        get_logger("test").warning("afterwards", value=SENTINEL)
+
+    assert logs[-1]["value"] == SENTINEL
+
+
+def test_a_line_from_another_thread_is_scrubbed() -> None:
+    def login(credentials: dict[str, str]) -> bool:
+        log = get_logger("test")
+        thread = threading.Thread(
+            target=lambda: log.warning("typing", value=credentials["password"])
+        )
+        thread.start()
+        thread.join()
+        return False
+
+    with capture_logs() as logs:
+        sign_in_with(login)
+
+    assert [entry["value"] for entry in logs if entry["event"] == "typing"] == ["***REDACTED***"]
+
+
+def test_a_login_that_empties_its_credentials_is_still_scrubbed() -> None:
+    def login(credentials: dict[str, str]) -> bool:
+        raise RuntimeError(f"typed {credentials.pop('password')}")
+
+    with capture_logs() as logs:
+        assert sign_in_with(login).error_text == "typed ***REDACTED***"
+    assert FRAGMENT not in repr(logs)
+
+
+def test_the_longer_of_two_secrets_is_removed_whole() -> None:
+    def login(credentials: dict[str, str]) -> bool:
+        raise RuntimeError(f"typed {credentials['password']}")
+
+    outcome = sign_in_with(login, {"username": "alice", "pin": "4417", "password": "4417-tail"})
+
+    assert outcome.error_text == "typed ***REDACTED***"
+
+
+@pytest.mark.parametrize("value", ["", "a", "ed"])
+def test_an_empty_or_very_short_secret_leaves_the_text_alone(value: str) -> None:
+    def login(credentials: dict[str, str]) -> bool:
+        raise RuntimeError("the page timed out as it loaded")
+
+    outcome = sign_in_with(login, {"username": "alice", "password": value})
+
+    assert outcome.error_text == "the page timed out as it loaded"
+
+
+def test_an_error_without_text_stays_without_text() -> None:
+    def login(credentials: dict[str, str]) -> bool:
+        raise TimeoutError
+
+    outcome = sign_in_with(login)
+
+    assert (outcome.error_text, outcome.error_type) == ("", "TimeoutError")
+
+
+def test_a_missing_browser_package_keeps_its_message() -> None:
+    def login(credentials: dict[str, str]) -> bool:
+        raise ModuleNotFoundError("No module named 'nodriver'", name="nodriver")
+
+    with patch("graftpunk._distribution._importable", return_value=False):
+        outcome = sign_in_with(login)
+
+    assert (outcome.error_text, outcome.missing_module) == (
+        "No module named 'nodriver'",
+        "nodriver",
+    )

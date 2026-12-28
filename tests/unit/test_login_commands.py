@@ -346,6 +346,28 @@ class TestWhatTheCommandPrints:
         err = capsys.readouterr().err
         assert err.index("The login succeeded but did not read token(s) X-XSRF") < err.index(error)
 
+    @pytest.mark.parametrize("raises", [True, False], ids=["raised", "refused"])
+    def test_a_failure_shows_no_secret(
+        self, raises: bool, capfd: pytest.CaptureFixture[str]
+    ) -> None:
+        from graftpunk.plugins.login_settle import note_login_failure, note_login_url
+
+        def login(_plugin: SitePlugin) -> bool:
+            note_login_url(lambda: "https://acme.example/in?userPin=pin4417q")
+            if raises:
+                raise RuntimeError("typed pin4417q for alice")
+            note_login_failure("the page refused pin4417q for alice")
+            return False
+
+        with pytest.raises(SystemExit) as exit_info:
+            self._run(login, "user_id", "userPin")
+
+        assert exit_info.value.code == 1
+        captured = capfd.readouterr()
+        assert "pin4417q" not in captured.out + captured.err
+        assert "***REDACTED*** for alice" in captured.err
+        assert "userPin=***REDACTED***" in captured.err
+
     def test_a_slot_the_login_supersedes_is_reported_after_the_session_name(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
