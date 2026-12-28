@@ -18,6 +18,7 @@ from graftpunk.session_identity import (
     join_session_name,
     resolve_account_session,
     split_session_name,
+    validate_account_label,
     validate_session_name,
 )
 
@@ -47,6 +48,15 @@ class TestValidation:
     def test_invalid(self, name: str) -> None:
         with pytest.raises(ValueError):
             validate_session_name(name)
+
+    @pytest.mark.parametrize("name", ["myshop\n", "myshop\n@alice", "myshop@alice\n"])
+    def test_a_trailing_newline_is_invalid(self, name: str) -> None:
+        with pytest.raises(ValueError):
+            validate_session_name(name)
+
+    def test_a_trailing_newline_in_a_label_is_invalid(self) -> None:
+        with pytest.raises(ValueError):
+            validate_account_label("alice\n")
 
     def test_cache_reexport_still_works(self) -> None:
         from graftpunk.cache import validate_session_name as cache_validate

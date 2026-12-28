@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 import requests
@@ -185,11 +185,11 @@ class TestBoundaryWarning:
     """The pure compare/emit half consumes get_session_metadata's REAL shape: dict | None."""
 
     def test_warns_only_when_both_present_and_unequal(self) -> None:
-        from graftpunk.cli.login_commands import _warn_if_slot_changes_hands_post
+        from graftpunk.login_run import _warn_if_slot_changes_hands_post
 
         stored = {"name": "myshop", "account_identifier": "bob@example.com"}
-        with patch("graftpunk.cli.login_commands.gp_console") as mock_console:
-            _warn_if_slot_changes_hands_post(stored, "alice@example.com", "myshop")
+        mock_console = Mock()
+        _warn_if_slot_changes_hands_post(stored, "alice@example.com", "myshop", mock_console)
         assert mock_console.warn.called
 
     @pytest.mark.parametrize(
@@ -203,10 +203,10 @@ class TestBoundaryWarning:
         ],
     )
     def test_silent_otherwise(self, stored, incoming) -> None:  # noqa: ANN001
-        from graftpunk.cli.login_commands import _warn_if_slot_changes_hands_post
+        from graftpunk.login_run import _warn_if_slot_changes_hands_post
 
-        with patch("graftpunk.cli.login_commands.gp_console") as mock_console:
-            _warn_if_slot_changes_hands_post(stored, incoming, "myshop")
+        mock_console = Mock()
+        _warn_if_slot_changes_hands_post(stored, incoming, "myshop", mock_console)
         assert not mock_console.warn.called
 
     def test_no_metadata_read_on_refresh_writes(self, fresh_backend, monkeypatch) -> None:  # noqa: ANN001
@@ -577,7 +577,7 @@ class TestLoginWrapperOrchestration:
         with (
             capture_logs() as logs,
             patch(
-                "graftpunk.cli.login_commands.get_session_metadata",
+                "graftpunk.login_run.read_session_metadata",
                 side_effect=one_good_fetch_then_failure,
             ),
         ):

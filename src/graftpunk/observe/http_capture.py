@@ -587,9 +587,10 @@ class HttpCaptureBackend:
         if self._redact:
             from graftpunk.observe.run import redact_har_entries, redact_request_body_files
 
-            (entry,) = redact_har_entries([entry], self._redact)
+            # The body file first: it is on disk already, whether or not the entry is kept.
             if self._bodies_dir is not None:
                 redact_request_body_files([entry], self._redact, self._bodies_dir.parent)
+            (entry,) = redact_har_entries([entry], self._redact)
         with self._lock:
             # Checked under the lock stop_capture takes: once the run is being
             # written, a late response must not recreate the spool.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Literal
 
 
 class GraftpunkError(Exception):
@@ -104,6 +105,10 @@ class SessionNotFullyClearedError(StorageError):
 
 class PluginError(GraftpunkError):
     """Raised when plugin loading or execution fails."""
+
+    # Set on one that says a wait ran out (login_run.is_timeout). A subclass or a
+    # TimeoutError as its cause would change what callers of the wait have caught so far.
+    _timed_out: bool = False
 
 
 class CommandError(PluginError):
@@ -211,6 +216,86 @@ class UnexpectedResponseError(CommandError):
         self.path = path
         self.content_type = content_type
         super().__init__(f"{method} {path} returned {content_type or 'no content type'}, not JSON")
+
+
+class LoginError(GraftpunkError):
+    """A login to a named account did not end with a saved session.
+
+    :func:`graftpunk.login_account` raises one of the four subclasses. Each is safe to
+    log: it holds none of the login's secrets and no reference to the original error.
+
+    Attributes:
+        site: The plugin's ``site_name``, or empty when the problem is not one site's.
+        account: The account's name, or empty likewise.
+    """
+
+    def __init__(self, message: str, *, site: str = "", account: str = "") -> None:
+        super().__init__(message)
+        self.site = site
+        self.account = account
+
+
+class AccountError(LoginError):
+    """An account is missing or incomplete, or the accounts file cannot be read.
+
+    No sign-in was attempted.
+
+    Attributes:
+        field: The login field that has no usable value, when that is the problem.
+    """
+
+    def __init__(
+        self, message: str, *, site: str = "", account: str = "", field: str | None = None
+    ) -> None:
+        super().__init__(message, site=site, account=account)
+        self.field = field
+
+
+class LoginRefusedError(LoginError):
+    """The login ran and reported failure: it returned False.
+
+    Attributes:
+        reason: Why, or empty when the login did not say.
+        url: The page the login ended on, or empty when it is not known.
+    """
+
+    def __init__(
+        self, message: str, *, site: str = "", account: str = "", reason: str = "", url: str = ""
+    ) -> None:
+        super().__init__(message, site=site, account=account)
+        self.reason = reason
+        self.url = url
+
+
+class LoginInterruptedError(LoginError):
+    """The login could not run to its end, or its session could not be stored.
+
+    Attributes:
+        reason: ``"timeout"``, ``"missing_browser"`` (the browser packages are not
+            installed), or ``"other"``.
+        original_type: The name of the original error's type. Empty when there was
+            none: a missing browser package can be found before the login starts.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        site: str = "",
+        account: str = "",
+        reason: Literal["timeout", "missing_browser", "other"] = "other",
+        original_type: str = "",
+    ) -> None:
+        super().__init__(message, site=site, account=account)
+        self.reason = reason
+        self.original_type = original_type
+
+
+class LoginNotSavedError(LoginError):
+    """The login reported success, but no session it saved was found for the account.
+
+    The message says when that is because the session store could not be read.
+    """
 
 
 class KeepaliveError(GraftpunkError):

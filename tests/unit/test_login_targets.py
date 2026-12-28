@@ -21,6 +21,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from graftpunk.exceptions import PluginError
+from graftpunk.login_run import is_timeout
 from graftpunk.plugins.cli_plugin import LoginConfig, LoginStep, SitePlugin
 
 pytestmark = pytest.mark.usefixtures("_fast_login_timings")
@@ -366,9 +367,11 @@ class TestAmbiguousSelector:
         page = _FakePage()
         page.add("#go", "go", disabled=True)
 
-        with pytest.raises(PluginError, match=r"disabled"):
+        with pytest.raises(PluginError, match=r"disabled") as excinfo:
             await _login(_plugin(LoginStep(submit="#go")), page)
         assert page.clicks == []
+        # The plugin has to change, and trying again later does not help.
+        assert not is_timeout(excinfo.value)
 
 
 class TestHiddenWindow:

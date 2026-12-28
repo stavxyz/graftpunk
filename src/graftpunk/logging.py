@@ -135,6 +135,18 @@ def _current_secrets() -> tuple[str, ...]:
         return tuple(_active_secrets)
 
 
+def without_log_secrets(text: str) -> str:
+    """*text* without the secrets of the :func:`log_secrets` blocks now running, for
+    code that prints a message and is not told what it may hold. Outside such a
+    block, *text* as it is."""
+    secrets = _current_secrets()
+    if not secrets:
+        return text
+    from graftpunk.observe.run import redact_text
+
+    return redact_text(text, secrets)
+
+
 # The logging methods of a structlog bound logger, and their async forms ("a" + name).
 _LOG_METHODS = frozenset(
     {

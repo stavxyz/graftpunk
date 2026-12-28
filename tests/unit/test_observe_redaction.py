@@ -18,7 +18,13 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from typer.testing import CliRunner
 
-from graftpunk.observe.run import REDACTED, Redaction, is_identifier_field, redact_har_entries
+from graftpunk.observe.run import (
+    REDACTED,
+    Redaction,
+    is_identifier_field,
+    redact_har_entries,
+    redact_text,
+)
 
 # Every name the reviews of #286 found a heuristic leak: all are secrets.
 SECRET_FIELD_NAMES = [
@@ -130,6 +136,49 @@ def _login_redaction(fields: dict[str, str]) -> Redaction:
 
 
 class TestSecretFieldsAreScrubbedFromUrls:
+    def test_a_secret_that_quote_wrote_with_its_defaults_is_replaced(self) -> None:
+        import urllib.parse
+
+        value = "s3nt!nel/pass word"
+        url = f"https://acme.example/in?password={urllib.parse.quote(value)}"
+        assert redact_text(url, [value]) == f"https://acme.example/in?password={REDACTED}"
+
+    @pytest.mark.parametrize(
+        "written",
+        [
+            "s3nt%2fa%26b%3c%22%27",
+            "s3nt%252fa%2526b%253c%2522%2527",
+            "s3nt/a&amp;b&lt;&quot;&#x27;",
+            "s3nt/a&amp;b&lt;&#34;&#39;",
+            "s3nt/a&amp;b&lt;\"'",
+        ],
+    )
+    def test_in_the_forms_a_page_writes(self, written: str) -> None:
+        assert redact_text(f"<{written}>", ["s3nt/a&b<\"'"]) == f"<{REDACTED}>"
+
+    @pytest.mark.parametrize(
+        "value", ["s3nt\udcffx", "s3nt\ud800x", "\ud800\udcffx", "s3nt\ud83d\ude00", "\udcff" * 3]
+    )
+    def test_a_value_that_is_not_utf8_never_raises(self, value: str) -> None:
+        from graftpunk._safe_text import visible_text
+
+        redaction = Redaction((value,), (value,))
+        for text in (value, visible_text(value), repr(value)[1:-1], json.dumps(value)[1:-1]):
+            assert redact_text(f"<{text}>", redaction) == f"<{REDACTED}>"
+        entry = {"request": {"url": "https://acme.example"}}
+        assert redact_har_entries([entry], redaction) == [entry]
+
+    def test_the_byte_an_environment_variable_held_is_found_encoded(self) -> None:
+        assert redact_text("p=s3nt%FFx", ["s3nt\udcffx"]) == f"p={REDACTED}"
+
+    def test_a_value_that_is_not_utf8_is_masked_in_a_binary_body(self, tmp_path: Path) -> None:
+        from graftpunk.observe.run import redact_request_body_files
+
+        (tmp_path / "body.bin").write_bytes(b"\x00p=s3nt\xffx;")
+        entries = [{"request": {"_postDataFile": "body.bin"}}]
+        redact_request_body_files(entries, ["s3nt\udcffx"], tmp_path)
+        assert (tmp_path / "body.bin").read_bytes() == b"\x00p=******;"
+
     @pytest.mark.parametrize("name", SECRET_FIELD_NAMES)
     def test_on_a_login_run(self, name: str) -> None:
         redaction = _login_redaction({"username": USER, name: HIDDEN})
@@ -145,9 +194,9 @@ class TestSecretFieldsAreScrubbedFromUrls:
         import typer
 
         from graftpunk.cli.command_factory import synthesize_command_fn
-        from graftpunk.cli.login_commands import credential_envvar
         from graftpunk.cli.plugin_runtime import run_plugin_command
         from graftpunk.plugins.cli_plugin import LoginConfig, LoginStep, SitePlugin, command
+        from graftpunk.plugins.login_fields import credential_envvar
 
         class Shop(SitePlugin):
             site_name = "myshop"

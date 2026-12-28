@@ -634,7 +634,7 @@ class TestAutoLoginCommand:
 
     def test_has_login_method_true(self) -> None:
         """Test detection of plugins with login method."""
-        from graftpunk.cli.login_commands import has_login_method
+        from graftpunk.plugins.login_fields import has_login_method
 
         class PluginWithLogin(SitePlugin):
             site_name = "testlogin"
@@ -649,7 +649,7 @@ class TestAutoLoginCommand:
 
     def test_has_login_method_false_no_method(self) -> None:
         """Test plugins without login method return False."""
-        from graftpunk.cli.login_commands import has_login_method
+        from graftpunk.plugins.login_fields import has_login_method
 
         class PluginWithoutLogin(SitePlugin):
             site_name = "nologin"
@@ -661,7 +661,7 @@ class TestAutoLoginCommand:
 
     def test_has_login_method_false_decorated_command(self) -> None:
         """Test that login decorated with @command is not auto-added."""
-        from graftpunk.cli.login_commands import has_login_method
+        from graftpunk.plugins.login_fields import has_login_method
 
         class PluginWithCommandLogin(SitePlugin):
             site_name = "cmdlogin"
@@ -973,7 +973,7 @@ class TestDeclarativeLoginRegistration:
 
     def test_explicit_login_overrides_declarative(self, isolated_config: Path) -> None:
         """Test that an explicit login() method takes precedence over declarative."""
-        from graftpunk.cli.login_commands import has_login_method
+        from graftpunk.plugins.login_fields import has_login_method
 
         class PluginWithBoth(SitePlugin):
             site_name = "both"
@@ -2852,7 +2852,7 @@ class TestLoginRegistrationFailure:
             patch(DISCOVER_ALL, return_value=(DeclPluginWithCmd(),)),
             patch("graftpunk.cli.plugin_commands._notify_plugin_errors") as mock_notify,
             patch(
-                "graftpunk.cli.login_commands.generate_login_method",
+                "graftpunk.login_run.generate_login_method",
                 side_effect=RuntimeError("login generation failed"),
             ),
         ):

@@ -21,6 +21,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from graftpunk.exceptions import PluginError
+from graftpunk.login_run import is_timeout
 from graftpunk.plugins import fill_field, login_engine, wait_for_element
 from graftpunk.plugins.login_engine import _fill_field, _read_field_value
 from graftpunk.plugins.login_ready import TargetProbe
@@ -352,8 +353,10 @@ class TestPublicFillField:
         tab = _make_tab([], [])
         tab.select = AsyncMock(return_value=None)
 
-        with pytest.raises(PluginError, match=r"^Field 'user' not found using selector '#gone'"):
+        missing = r"^Field 'user' not found using selector '#gone'"
+        with pytest.raises(PluginError, match=missing) as excinfo:
             await fill_field(tab, "#gone", "x", name="user")
+        assert is_timeout(excinfo.value)
 
     @pytest.mark.asyncio
     async def test_a_browser_error_reaches_the_plugin_as_one_type(self) -> None:
@@ -433,7 +436,8 @@ class TestPublicWaitForElement:
         tab = MagicMock()
         tab.query_selector = AsyncMock(side_effect=[None, found])
 
-        assert await wait_for_element(tab, "#account", timeout=0.05) is found
+        # Under the interval between looks (0.5 s), with room for a slow first look.
+        assert await wait_for_element(tab, "#account", timeout=0.4) is found
 
     @pytest.mark.asyncio
     async def test_an_element_that_never_appears_raises(self) -> None:

@@ -3,13 +3,24 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from rich.console import Console
 
-from graftpunk.observe.run import REDACTED, make_run_id, redact_har_entries, save_observe_run
+from graftpunk.logging import log_secrets
+from graftpunk.observe.run import (
+    REDACTED,
+    Redaction,
+    make_run_id,
+    redact_har_entries,
+    save_observe_run,
+    write_capture_data,
+)
 from graftpunk.observe.storage import _SAFE_NAME_RE, ObserveStorage
 
 
@@ -85,6 +96,13 @@ def _backend(har: list | None = None) -> MagicMock:
     return b
 
 
+class _Unscrubbable(dict):
+    """Raises when it is looked into, as nesting deeper than Python can follow does."""
+
+    def items(self) -> Any:
+        raise RecursionError("too deep")
+
+
 class TestSaveObserveRun:
     @pytest.mark.asyncio
     async def test_writes_everything_and_redacts_har(self, tmp_path: Path) -> None:
@@ -99,6 +117,80 @@ class TestSaveObserveRun:
         har = json.loads((storage.run_dir / "network.har").read_text())
         assert "hunter2" not in json.dumps(har)
         assert REDACTED in json.dumps(har)
+
+    @pytest.mark.parametrize("written_by", ["save_observe_run", "write_capture_data"])
+    @pytest.mark.asyncio
+    async def test_console_logs_are_scrubbed_as_the_har_is(
+        self, written_by: str, tmp_path: Path
+    ) -> None:
+        storage = ObserveStorage(tmp_path, "sess", "run1")
+        backend = _backend()
+        logged = {"level": "log", "args": ["sent hunter2", {"pin": "hunter2"}], "timestamp": 1.5}
+        backend.get_console_logs.return_value = [logged]
+
+        if written_by == "save_observe_run":
+            await save_observe_run(storage, backend, "login", redact=["hunter2"])
+        else:
+            write_capture_data(storage, backend, ["hunter2"])
+
+        assert json.loads((storage.run_dir / "console.jsonl").read_text()) == {
+            "level": "log",
+            "args": [f"sent {REDACTED}", {"pin": REDACTED}],
+            "timestamp": 1.5,
+        }
+
+    @pytest.mark.parametrize("unscrubbable", ["network.har", "console.jsonl"])
+    @pytest.mark.asyncio
+    async def test_a_scrub_that_raises_loses_only_its_own_file(
+        self, unscrubbable: str, tmp_path: Path
+    ) -> None:
+        storage = ObserveStorage(tmp_path, "sess", "run1")
+        entry, logged = _entry(), {"level": "log", "args": ["sent hunter2"]}
+        (storage.run_dir / "bodies").mkdir()
+        body = storage.run_dir / "bodies" / "sent.txt"
+        body.write_text("p=hunter2")
+        entry["request"]["_postDataFile"] = "bodies/sent.txt"
+        (entry if unscrubbable == "network.har" else logged)["odd"] = _Unscrubbable()
+        backend = _backend([entry])
+        backend.get_console_logs.return_value = [logged]
+
+        with pytest.raises(ValueError, match="the login's own"):
+            try:
+                raise ValueError("the login's own")
+            finally:
+                await save_observe_run(storage, backend, "login", redact=["hunter2"])
+
+        files = {"network.har", "console.jsonl", "page-source.html"}
+        written = {name for name in files if (storage.run_dir / name).exists()}
+        assert written == files - {unscrubbable}
+        assert body.read_text() == f"p={REDACTED}"
+
+    def test_a_har_scrub_that_raises_still_scrubs_the_request_bodies(self, tmp_path: Path) -> None:
+        storage = ObserveStorage(tmp_path, "sess", "run1")
+        (storage.run_dir / "bodies").mkdir()
+        body = storage.run_dir / "bodies" / "sent.txt"
+        body.write_text("p=hunter2")
+        entry = _entry()
+        entry["request"]["_postDataFile"] = "bodies/sent.txt"
+        entry["odd"] = _Unscrubbable()
+
+        write_capture_data(storage, _backend([entry]), ["hunter2"])
+
+        assert not (storage.run_dir / "network.har").exists()
+        assert body.read_text() == f"p={REDACTED}"
+
+    @pytest.mark.asyncio
+    async def test_the_page_source_is_scrubbed_as_the_har_is(self, tmp_path: Path) -> None:
+        storage = ObserveStorage(tmp_path, "sess", "run1")
+        backend = _backend()
+        backend.get_page_source.return_value = "<input name=pin value='hunter2'><p>bob, bobsled</p>"
+        redact = Redaction(secrets=("hunter2",), identifiers=("bob",))
+
+        await save_observe_run(storage, backend, "login", redact=redact)
+
+        assert (storage.run_dir / "page-source.html").read_text() == (
+            f"<input name=pin value='{REDACTED}'><p>{REDACTED}, bobsled</p>"
+        )
 
     @pytest.mark.asyncio
     async def test_one_failed_write_does_not_stop_the_others_or_raise(self, tmp_path: Path) -> None:
@@ -122,6 +214,32 @@ class TestSaveObserveRun:
         printed = " ".join(str(c.args[0]) for c in console.print.call_args_list)
         assert "HAR failed" in printed
         assert "Observe run:" in printed
+
+    @pytest.mark.parametrize(
+        ("error", "shown"),
+        [
+            ("could not write red", f"HAR failed: could not write {REDACTED}"),
+            ("no [/tmp/x] and no [bold]", "HAR failed: no [/tmp/x] and no [bold]"),
+        ],
+        ids=["a secret that is also a style", "text that looks like markup"],
+    )
+    @pytest.mark.asyncio
+    async def test_a_failed_write_is_shown_as_text(
+        self, error: str, shown: str, tmp_path: Path
+    ) -> None:
+        storage = ObserveStorage(tmp_path, "sess", "run2b")
+        out = io.StringIO()
+
+        with (
+            log_secrets(["red"]),
+            patch.object(storage, "write_har", side_effect=OSError(error)),
+            patch("graftpunk.observe.run.LOG"),
+        ):
+            await save_observe_run(
+                storage, _backend(), "go", console=Console(file=out, width=200, color_system=None)
+            )
+
+        assert shown in out.getvalue().splitlines()
 
     @pytest.mark.asyncio
     async def test_stop_capture_failure_still_writes_har(self, tmp_path: Path) -> None:

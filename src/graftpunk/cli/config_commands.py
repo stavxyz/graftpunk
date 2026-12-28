@@ -8,6 +8,7 @@ the old root-level command); the verbs manage the workstation env file
 import os
 import shlex
 import subprocess
+from pathlib import Path
 
 import typer
 from rich.console import Console
@@ -15,15 +16,15 @@ from rich.markup import escape
 from rich.panel import Panel
 
 from graftpunk import paths, workstation_env
-from graftpunk.cli.login_commands import SECRET_KEYWORDS
 from graftpunk.config import get_settings
+from graftpunk.plugins.login_fields import SECRET_KEYWORDS
 
 console = Console(emoji=False)
 err_console = Console(stderr=True, emoji=False)
 
 config_app = typer.Typer(
     name="config",
-    help="Show configuration; manage the workstation env file.",
+    help="Show configuration; manage the workstation env file and the accounts file.",
     invoke_without_command=True,
     no_args_is_help=False,
 )
@@ -167,28 +168,46 @@ def unset_cmd(name: str) -> None:
         raise typer.Exit(1) from exc
 
 
-@config_app.command("edit")
-def edit_cmd() -> None:
-    """Open the workstation env file in $VISUAL, else $EDITOR, else vi."""
-    editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
-    env_path = paths.workstation_env_path()
+def open_in_editor(path: Path) -> int:
+    """Open *path* in $VISUAL, else $EDITOR, else vi, and return its exit status.
+
+    The file is private to its owner (0600) afterwards, also when the editor could
+    not be started or the wait for it was interrupted.
+
+    Raises:
+        OSError: The editor cannot be started, or the mode cannot be set.
+        ValueError: The variable cannot be split into a command, as with an open quote.
+    """
+    variable = "VISUAL" if os.environ.get("VISUAL") else "EDITOR"
+    editor = os.environ.get(variable) or "vi"
+    # shlex.split: $EDITOR/$VISUAL commonly carry flags (e.g.
+    # `EDITOR="code --wait"`) -- passing the whole string as argv[0]
+    # would exec a binary literally named "code --wait" and fail.
     try:
-        workstation_env.ensure_file()
-        # shlex.split: $EDITOR/$VISUAL commonly carry flags (e.g.
-        # `EDITOR="code --wait"`) -- passing the whole string as argv[0]
-        # would exec a binary literally named "code --wait" and fail.
-        argv = [*shlex.split(editor), str(env_path)]
-        exit_code = subprocess.call(argv)  # noqa: S603
+        argv = [*shlex.split(editor), str(path)]
+    except ValueError as exc:
+        raise ValueError(f"${variable} cannot be read as a command: {exc}") from exc
+    try:
+        return subprocess.call(argv)  # noqa: S603
+    finally:
         # Some editors write via a temp-file-then-rename (replace-on-write),
         # which leaves the new inode with the process umask's permissions
         # rather than preserving the original 0600 -- re-assert it here so
         # every write path (not just workstation_env's own writers) honors
         # the spec's "every CLI write is 0600" invariant. An editor that
         # deleted the file outright isn't our error to report -- skip the
-        # chmod and propagate the editor's own exit code below.
-        if env_path.is_file():
-            os.chmod(env_path, 0o600)
-    except OSError as exc:
+        # chmod and return the editor's own exit code.
+        if path.is_file():
+            os.chmod(path, 0o600)
+
+
+@config_app.command("edit")
+def edit_cmd() -> None:
+    """Open the workstation env file in $VISUAL, else $EDITOR, else vi."""
+    try:
+        workstation_env.ensure_file()
+        exit_code = open_in_editor(paths.workstation_env_path())
+    except (OSError, ValueError) as exc:
         # Covers ensure_file()/chmod failures and, notably, the editor
         # binary itself being missing (subprocess.call raises
         # FileNotFoundError rather than returning a nonzero exit code).

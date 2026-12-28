@@ -528,12 +528,12 @@ class TestCli:
         assert "Commands for myshop (alias: shop)" in output
 
     def test_session_resolution_and_credentials_use_the_canonical_names(self) -> None:
-        from graftpunk.cli.login_commands import credential_envvar
         from graftpunk.cli.plugin_commands import (
             get_plugin_for_session,
             is_registered_site_name,
             resolve_session_name,
         )
+        from graftpunk.plugins.login_fields import credential_envvar
 
         _register(StorefrontPlugin())
         assert resolve_session_name("shop") == resolve_session_name("myshop-storefront")

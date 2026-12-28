@@ -40,6 +40,7 @@ __all__ = [
     "conflict_log_fields",
     "declared_aliases",
     "plugin_names",
+    "session_base",
     "validate_aliases",
 ]
 
@@ -192,7 +193,7 @@ def plugin_names(
     # an alias may not take from another plugin.
     holders: dict[str, list[str]] = {}
     for plugin in ordered:
-        for name in {plugin.site_name, _session_base(plugin)} - {""}:
+        for name in {plugin.site_name, session_base(plugin)} - {""}:
             holders.setdefault(name, []).append(plugin.site_name)
 
     conflicts: list[AliasConflict] = []
@@ -239,7 +240,7 @@ def plugin_names(
     return PluginNames(by_name=by_name, aliases=aliases, conflicts=tuple(conflicts))
 
 
-def _session_base(plugin: Any) -> str:
+def session_base(plugin: Any) -> str:
     """*plugin*'s ``session_name``, or ``""`` when it has none or reading it raises
     (the CLI reports that plugin when it reaches it; the table does not)."""
     try:

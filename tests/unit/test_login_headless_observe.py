@@ -20,6 +20,7 @@ from graftpunk.observe.capture import create_capture_backend as _real_create_cap
 from graftpunk.observe.run import Redaction
 from graftpunk.plugins.cli_plugin import LoginConfig, LoginStep, SitePlugin
 from graftpunk.plugins.login_engine import generate_login_method
+from graftpunk.plugins.login_settle import LoginVerdict, recording_login_verdict
 
 pytestmark = pytest.mark.usefixtures("_fast_login_timings")
 
@@ -280,19 +281,36 @@ class TestEngineObserve:
         tab.select = AsyncMock(return_value=None)  # field never found -> PluginError
         mock_bs, _ = _nodriver_session_mock(tab)
         login = generate_login_method(_make_plugin("nodriver"))
-        mock_capture = MagicMock()
-        mock_capture.start_capture_async = AsyncMock()
+        page = "<input name='password' value='hunter2-pass'>"
+        capture = SimpleNamespace(
+            start_capture_async=AsyncMock(),
+            stop_capture_async=AsyncMock(),
+            take_screenshot=AsyncMock(return_value=None),
+            get_page_source=AsyncMock(return_value=page),
+            get_har_entries=lambda: [
+                {
+                    "request": {
+                        "url": "https://hl.example/in",
+                        "postData": {"text": "p=hunter2-pass"},
+                    }
+                }
+            ],
+            get_console_logs=lambda: [{"level": "log", "args": ["sent hunter2-pass"]}],
+        )
 
         with (
             patch("graftpunk.BrowserSession", mock_bs),
             patch("graftpunk.observe.OBSERVE_BASE_DIR", tmp_path),
-            patch("graftpunk.observe.capture.create_capture_backend", return_value=mock_capture),
-            patch("graftpunk.observe.run.save_observe_run", new_callable=AsyncMock) as save,
+            patch("graftpunk.observe.capture.create_capture_backend", return_value=capture),
             pytest.raises(PluginError),
         ):
-            await login({"username": "u", "password": "p"}, observe_mode="full")
+            await login({"username": "u", "password": "hunter2-pass"}, observe_mode="full")
 
-        save.assert_awaited_once()
+        (run_dir,) = (tmp_path / "hl-session").iterdir()
+        for name in ("network.har", "console.jsonl", "page-source.html"):
+            written = (run_dir / name).read_text()
+            assert "***REDACTED***" in written, name
+            assert "hunter2-pass" not in written, name
 
     def test_selenium_observe_full_uses_session_capture(self, tmp_path: Path) -> None:
         """Selenium: BrowserSession owns observe (perf-log drain is single-consumer),
@@ -411,7 +429,7 @@ class TestEngineObserve:
         with (
             patch("graftpunk.observe.OBSERVE_BASE_DIR", tmp_path),
             patch("graftpunk.observe.storage.ObserveStorage", side_effect=OSError("read-only fs")),
-            patch("graftpunk.plugins.login_engine.gp_console.warn") as warn,
+            recording_login_verdict(LoginVerdict()) as verdict,
             patch("graftpunk.plugins.login_capture.LOG") as mock_log,
         ):
             capture, storage = _start_login_capture(plugin, "nodriver", MagicMock(), "full")
@@ -419,7 +437,8 @@ class TestEngineObserve:
         assert storage is None
         assert capture is not None
         assert mock_log.warning.call_args.args[0] == "login_observe_unavailable"
-        assert "read-only fs" in warn.call_args.args[0]
+        (advisory,) = verdict.advisories
+        assert "read-only fs" in advisory
 
 
 # ---------------------------------------------------------------------------
@@ -533,7 +552,7 @@ class TestLoginCommandPlumbing:
         assert calls == [{"username": "u"}]
 
     def test_required_positional_of_same_name_is_not_fed_the_flag(self) -> None:
-        from graftpunk.cli.login_commands import _accepted_login_kwargs
+        from graftpunk.login_run import _accepted_login_kwargs
 
         def login(credentials: dict[str, str], headless: bool) -> bool:
             return True
@@ -541,7 +560,7 @@ class TestLoginCommandPlumbing:
         assert _accepted_login_kwargs(login, headless=None, observe_mode="off") == {}
 
     def test_var_keyword_accepts_everything(self) -> None:
-        from graftpunk.cli.login_commands import _accepted_login_kwargs
+        from graftpunk.login_run import _accepted_login_kwargs
 
         def login(credentials: dict[str, str], **kw: Any) -> bool:
             return True

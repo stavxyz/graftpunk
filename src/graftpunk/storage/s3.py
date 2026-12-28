@@ -42,6 +42,7 @@ from graftpunk.storage.base import (
     is_slot_file,
     is_slot_name,
     metadata_to_dict,
+    stored_metadata,
 )
 
 LOG = get_logger(__name__)
@@ -658,16 +659,31 @@ class S3SessionStorage:
         found = self._read_metadata(name)
         return None if found is None else found[0]
 
+    def read_session_metadata(self, name: str) -> SessionMetadata | None:
+        """The session's metadata, or None only when there is no such session.
+
+        Raises:
+            StorageError: The metadata could not be read, or is broken
+        """
+        found = self._fetch_metadata(name)
+        return None if found is None else stored_metadata(name, found[0])
+
     def _read_metadata(self, name: str) -> tuple[SessionMetadata, str | None] | None:
         """The slot's metadata and its ETag, or None when there is none."""
+        found = self._fetch_metadata(name)
+        if found is None:
+            return None
+        return dict_to_metadata(json.loads(found[0].decode("utf-8"))), found[1]
+
+    def _fetch_metadata(self, name: str) -> tuple[bytes, str | None] | None:
+        """The bytes of the slot's metadata and its ETag, or None when there is none."""
         from botocore.exceptions import BotoCoreError, ClientError
 
         metadata_key = self._metadata_key(name)
 
         try:
             response = self._client.get_object(Bucket=self.bucket, Key=metadata_key)
-            metadata_json = response["Body"].read().decode("utf-8")
-            return dict_to_metadata(json.loads(metadata_json)), response.get("ETag")
+            return response["Body"].read(), response.get("ETag")
         except ClientError as e:
             error_code = e.response.get("Error", {}).get("Code", "")
             if error_code in ("NoSuchKey", "404"):

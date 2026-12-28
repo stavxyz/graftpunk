@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import contextlib
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+from structlog.testing import capture_logs
 
-from graftpunk.cli.login_commands import resolve_login_callable, resolve_login_fields
+from graftpunk.login_run import resolve_login_callable
 from graftpunk.plugins.cli_plugin import LoginConfig, LoginStep, SitePlugin
+from graftpunk.plugins.login_fields import resolve_login_fields
 
 
 class PluginWithLoginMethod(SitePlugin):
@@ -108,7 +113,7 @@ class TestResolveLoginCallable:
         # Should be the actual method on the plugin
         assert result == plugin.login
 
-    @patch("graftpunk.cli.login_commands.generate_login_method")
+    @patch("graftpunk.login_run.generate_login_method")
     def test_plugin_with_declarative_login_returns_generated(
         self, mock_generate: MagicMock
     ) -> None:
@@ -219,6 +224,7 @@ class TestObserveModeReachesThePlugin:
         return ctx
 
     def _mode_seen_by_login(self, mode: str, monkeypatch: pytest.MonkeyPatch) -> str:
+        from graftpunk import login_run
         from graftpunk.cli import login_commands
 
         plugin = PluginWithLoginMethod()
@@ -234,7 +240,7 @@ class TestObserveModeReachesThePlugin:
 
         body = login_commands.make_login_body(plugin, login, resolve_login_fields(plugin))
         with (
-            patch.object(login_commands, "get_session_metadata", return_value=None),
+            patch.object(login_run, "read_session_metadata", return_value=None),
             # The login call is what this asserts on; whatever the body does
             # afterwards (session caching, metadata) is not under test here.
             contextlib.suppress(Exception),
@@ -249,3 +255,159 @@ class TestObserveModeReachesThePlugin:
         # Not merely "not full": a stale mode from a previous run on a reused
         # plugin instance would make a later login record when it must not.
         assert self._mode_seen_by_login("off", monkeypatch) == "off"
+
+
+class TestWhatTheCommandPrints:
+    @pytest.fixture(autouse=True)
+    def _acme(self, fresh_backend: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        monkeypatch.delenv("GRAFTPUNK_SESSION", raising=False)
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("ACME_USERPIN", "pin4417q")
+        monkeypatch.setenv("ACME_USER_ID", "alice")
+
+    @staticmethod
+    def _run(login: Any, *field_names: str) -> None:
+        from graftpunk.cli.login_commands import make_login_body
+
+        fields = {name: f"#{name}" for name in field_names}
+
+        class Plugin(SitePlugin):
+            site_name = "acme"
+            session_name = "acme"
+            base_url = "https://acme.example"
+            login_config = LoginConfig(steps=[LoginStep(fields=fields, submit="#go")])
+
+            def login(self, credentials: dict[str, str]) -> Any:
+                return login(self)
+
+        plugin = Plugin()
+        root = SimpleNamespace(obj={"observe_mode": "off"})
+        ctx: Any = SimpleNamespace(find_root=lambda: root, command_path="gp acme login")
+        make_login_body(plugin, plugin.login, fields)(ctx)
+
+    @staticmethod
+    def _cache_slot_named_after_the_pin() -> None:
+        """A slot as graftpunk 1.24.0 left it: named and recorded after the PIN."""
+        from graftpunk.cache import cache_session
+        from tests.unit.cli_harness import cacheable_browser_session
+
+        cache_session(cacheable_browser_session("pin4417q"), "acme@pin4417q", account_rule=None)
+
+    def test_messages_keep_their_order(self, capsys: pytest.CaptureFixture[str]) -> None:
+        from graftpunk.plugins import cache_login_session
+        from graftpunk.plugins.login_engine import _warn_missing_login_tokens
+        from graftpunk.tokens import Token, TokenConfig
+        from tests.unit.login_doubles import session
+
+        self._cache_slot_named_after_the_pin()
+        before = ""
+
+        def login(plugin: SitePlugin) -> bool:
+            nonlocal before
+            before = capsys.readouterr().err
+            tokens = TokenConfig(tokens=(Token.from_cookie("xsrf", "X-XSRF"),))
+            _warn_missing_login_tokens(plugin, tokens, {}, {})
+            cache_login_session(plugin, session("fresh"))
+            return True
+
+        self._run(login, "userPin")
+
+        assert "Renamed this account's earlier session to 'acme'" in before
+        assert "Logged in to" not in before
+        after = capsys.readouterr().err
+        found = [
+            after.index("The login succeeded but did not read token(s) X-XSRF"),
+            after.index("Logged in to acme"),
+            after.index("Session name: acme"),
+        ]
+        assert found == sorted(found)
+
+    @pytest.mark.parametrize(
+        ("ending", "error"),
+        [(False, "Login did not complete for acme"), (RuntimeError("boom"), "Login failed: boom")],
+        ids=["refused", "raised"],
+    )
+    def test_a_token_warning_comes_before_the_error(
+        self, ending: Any, error: str, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from graftpunk.plugins.login_engine import _warn_missing_login_tokens
+        from graftpunk.tokens import Token, TokenConfig
+
+        def login(plugin: SitePlugin) -> bool:
+            tokens = TokenConfig(tokens=(Token.from_cookie("xsrf", "X-XSRF"),))
+            _warn_missing_login_tokens(plugin, tokens, {}, {})
+            if isinstance(ending, Exception):
+                raise ending
+            return ending
+
+        with capture_logs(), pytest.raises(SystemExit):
+            self._run(login, "user_id")
+
+        err = capsys.readouterr().err
+        assert err.index("The login succeeded but did not read token(s) X-XSRF") < err.index(error)
+
+    @pytest.mark.parametrize("raises", [True, False], ids=["raised", "refused"])
+    def test_a_failure_shows_no_secret(
+        self, raises: bool, capfd: pytest.CaptureFixture[str]
+    ) -> None:
+        from graftpunk.plugins.login_settle import note_login_failure, note_login_url
+
+        def login(_plugin: SitePlugin) -> bool:
+            note_login_url(lambda: "https://acme.example/in?userPin=pin4417q")
+            if raises:
+                raise RuntimeError("typed pin4417q for alice")
+            note_login_failure("the page refused pin4417q for alice")
+            return False
+
+        with pytest.raises(SystemExit) as exit_info:
+            self._run(login, "user_id", "userPin")
+
+        assert exit_info.value.code == 1
+        captured = capfd.readouterr()
+        assert "pin4417q" not in captured.out + captured.err
+        assert "***REDACTED*** for alice" in captured.err
+        assert "userPin=***REDACTED***" in captured.err
+
+    def test_a_slot_the_login_supersedes_is_reported_after_the_session_name(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from graftpunk.cache import list_sessions
+        from graftpunk.plugins import cache_login_session
+        from tests.unit.login_doubles import session
+
+        self._cache_slot_named_after_the_pin()
+
+        def login(plugin: SitePlugin) -> bool:
+            assert list_sessions() == ["acme@pin4417q"]
+            cache_login_session(plugin, session("fresh"))
+            return True
+
+        self._run(login, "userPin", "user_id")
+
+        assert list_sessions() == ["acme@alice"]
+        err = capsys.readouterr().err
+        found = [
+            err.index("Logged in to acme"),
+            err.index("Session name: acme@alice"),
+            err.index("Removed this account's earlier session"),
+        ]
+        assert found == sorted(found)
+
+    def test_the_spinner_has_stopped_before_a_failure_is_logged(self) -> None:
+        """gp's log lines go straight to stderr, so one written while the spinner
+        turns lands on the spinner's own line."""
+        while_spinning: list[str] = []
+
+        def login(_plugin: SitePlugin) -> bool:
+            raise RuntimeError("boom")
+
+        with capture_logs() as logs, patch("graftpunk.cli.login_commands.Status") as status:
+            status.return_value.__exit__.side_effect = lambda *_: while_spinning.extend(
+                e["event"] for e in logs
+            )
+            with pytest.raises(SystemExit):
+                self._run(login, "user_id")
+
+        status.return_value.__exit__.assert_called_once()
+        assert "plugin_login_failed" in [e["event"] for e in logs]
+        assert "plugin_login_failed" not in while_spinning

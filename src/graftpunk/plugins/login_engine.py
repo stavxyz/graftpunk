@@ -49,6 +49,7 @@ from graftpunk.plugins.login_ready import (
 )
 from graftpunk.plugins.login_settle import (
     driver_url,
+    note_login_advisory,
     note_login_url,
     note_login_url_nodriver,
     page_url_nodriver,
@@ -63,7 +64,7 @@ if TYPE_CHECKING:
 
 # NOTE: `BrowserSession` is imported lazily inside the two login bodies below,
 # NOT at module scope. This module is on the CLI's eager import path
-# (cli/main.py -> cli/plugin_commands.py -> cli/login_commands.py -> here), so a
+# (cli/main.py -> cli/plugin_commands.py -> login_run.py -> here), so a
 # module-level `from graftpunk import BrowserSession` pulls in the whole browser
 # stack and makes EVERY `gp` invocation, even `gp --version`, fail on
 # graftpunk-lite without its [browser] extra. See test_cli_import_stays_browser_free.
@@ -196,6 +197,13 @@ async def _select_with_retry(
     return None
 
 
+def _wait_ran_out(message: str) -> PluginError:
+    """The error for a wait that ended because its time was up."""
+    error = PluginError(message)
+    error._timed_out = True
+    return error
+
+
 async def _wait_for_element(
     tab: Any,
     selector: str,
@@ -220,9 +228,9 @@ async def _wait_for_element(
     try:
         element = await _select_with_retry(tab, selector)
     except ProtocolException as exc:
-        raise PluginError(error_msg) from exc
+        raise _wait_ran_out(error_msg) from exc
     if element is None:
-        raise PluginError(error_msg)
+        raise _wait_ran_out(error_msg)
 
 
 async def wait_for_element(tab: Any, selector: str, *, timeout: float = 30.0) -> Any:
@@ -263,7 +271,7 @@ async def wait_for_element(tab: Any, selector: str, *, timeout: float = 30.0) ->
         message += " The browser had not answered the last look."
     elif failure is not None:
         message += f" The last look failed: {failure}"
-    raise PluginError(message) from failure
+    raise _wait_ran_out(message) from failure
 
 
 class _Target(NamedTuple):
@@ -334,9 +342,16 @@ async def _select_target(
 
     Raises:
         PluginError: Every match stayed hidden, or the chosen one stayed disabled,
-            for ``_ELEMENT_WAIT_TIMEOUT`` seconds.
+            for ``_ELEMENT_WAIT_TIMEOUT`` seconds, or the page could not be searched
+            in that time. Only the last is marked as a wait that ran out: for the
+            others the plugin's selector or step has to change.
     """
-    element = await _select_with_retry(tab, selector)
+    from nodriver.core.connection import ProtocolException
+
+    try:
+        element = await _select_with_retry(tab, selector)
+    except ProtocolException as exc:
+        raise _wait_ran_out(f"{context}: not found using selector '{selector}': {exc}") from exc
     if element is None:
         return None
     loop = asyncio.get_running_loop()
@@ -517,7 +532,9 @@ async def _fill_field(
             wait_advice=wait_advice,
         )
         if target is None:
-            raise PluginError(f"{label} not found using selector '{selector}'. {not_found_advice}")
+            raise _wait_ran_out(
+                f"{label} not found using selector '{selector}'. {not_found_advice}"
+            )
         element, index, warned = target
         try:
             await element.click()
@@ -766,8 +783,8 @@ def _warn_missing_login_tokens(
     token_results: dict[str, str],
     notes: dict[str, str],
 ) -> None:
-    """Say which tokens the login read none of, on the console and as
-    ``login_tokens_missing``, with why where it is known (*notes*). It runs
+    """Say which tokens the login read none of, as an advisory of the login's
+    verdict and as ``login_tokens_missing``, with why where it is known (*notes*). It runs
     after the read and before the session is saved; the login still succeeds,
     and a command reads a missing token again before it runs. A
     ``response_header`` token is never read at login, so it is not reported."""
@@ -790,7 +807,7 @@ def _warn_missing_login_tokens(
         note = notes.get(t.name)
         return f"{t.name} ({where}: {note})" if note else f"{t.name} ({where})"
 
-    gp_console.warn(
+    note_login_advisory(
         f"The login succeeded but did not read token(s) {', '.join(map(describe, missing))}. "
         "Each command reads a missing token again before it runs (over HTTP, then in a "
         "browser for a page token whose extraction allows it). For a page that "
@@ -1023,7 +1040,7 @@ async def _run_nodriver_steps(
                     tab, step.submit, context=f"Step {step_idx}: submit", site_name=plugin.site_name
                 )
                 if submit is None:
-                    raise PluginError(
+                    raise _wait_ran_out(
                         f"Step {step_idx}: Submit button not found "
                         f"using selector '{step.submit}'. "
                         "Check your plugin's login step configuration."

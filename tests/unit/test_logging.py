@@ -799,3 +799,31 @@ def test_redacted_values_on_a_shared_container_that_holds_the_outermost() -> Non
     small = _rewrite_cost(_shared_tower(12, "back edge"))
     large = _rewrite_cost(_shared_tower(18, "back edge"))
     assert large / max(small, 1e-4) < 16, (small, large)
+
+
+def test_text_loses_the_secrets_of_the_open_scopes_only() -> None:
+    from graftpunk.logging import log_secrets, without_log_secrets
+
+    text = "could not open /tmp/first-key/second-key"
+    assert without_log_secrets(text) == text
+    with log_secrets(["first-key"]):
+        with log_secrets(["second-key"]):
+            assert without_log_secrets(text) == "could not open /tmp/***REDACTED***/***REDACTED***"
+        assert without_log_secrets(text) == "could not open /tmp/***REDACTED***/second-key"
+    assert without_log_secrets(text) == text
+
+
+def test_an_observe_run_that_cannot_open_prints_no_secret_of_an_open_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from graftpunk.logging import log_secrets
+    from graftpunk.observe.context import build_observe_context
+
+    blocker = tmp_path / "first-key"
+    blocker.write_text("")
+    monkeypatch.setattr("graftpunk.observe.context.OBSERVE_BASE_DIR", blocker / "observe")
+    with log_secrets(["first-key"]):
+        build_observe_context("acme", "selenium", None, "full")
+    err = "".join(capsys.readouterr().err.split())
+    assert "Observabilitycaptureunavailable" in err
+    assert "first-key" not in err

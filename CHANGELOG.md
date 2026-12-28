@@ -5,10 +5,34 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.49.0] - 2026-12-28
+
+This is a minor release: a site can have several named accounts, each with its own sign-in details. `gp <site> login --as <name>` and `graftpunk.login_account(site, name)` sign in to one. A failed login no longer shows its secrets.
+
+### Upgrading
+
+1. **Named accounts change nothing until you write an accounts file.** Variables, `gp config` entries, and `--as` work as before. Once the file has accounts for a site, `--as` on that site takes only names that are in it. The items below apply with or without a file.
+2. **Code that imported from `graftpunk.cli.login_commands`** finds `login_method`, `has_login_method`, `resolve_login_fields`, `known_credentials`, `credential_envvar`, `legacy_secret_field_of`, and `SECRET_KEYWORDS` in `graftpunk.plugins.login_fields`, and `resolve_login_callable` in `graftpunk.login_run`.
+3. **A failed login's message and log lines hide its secrets.** What a `login()` raised, with its traceback, the text it gives `sys.exit()`, and an unexpected return value show `***REDACTED***` in place of every login field of three characters or more that is not an identifier. A script that searched them for such a value no longer finds it. An error without text is shown by the name of its type. An exception that is no `Exception`, such as a cancelled login's `asyncio.CancelledError`, prints `Login failed` and exits with status 1 where it used to end in a traceback. `KeyboardInterrupt` and `SystemExit` end the login as before.
+4. **What `gp <site> login` prints after a login has changed.** `Logged in to <site>` comes after the checks that follow a login, so log lines of those checks come before it, and an interrupt right after the session was saved prints nothing more. In a recorded login, the warning about tokens that were not read comes after the lines about the recording. If the session store cannot be read after the login, `gp` prints `Could not confirm that this login saved ...`, and the exit status is still 0. `Nothing was written to ...` is now also printed when the session was changed during the login but not saved by it: another program, or the `login()` itself, only wrote cookies back.
+5. **A recorded run hides more.** Events that a plugin logs with `ctx.observe.log()`, and the browser's `console.jsonl`, are scrubbed as the HAR is, in their text: a number or an object's key stays. The `page-source.html` of a generated login is scrubbed too.
+6. **Some warnings of a login are only logged.** Without `gp`, these are a token that it could not read (`login_tokens_missing`) and a recording that could not be started (`login_observe_unavailable`). A program that calls a generated `login()` itself used to get a line on the console for each. With or without `gp`, a login that is not recorded no longer prints that Chrome's performance log could not be read (`performance_log_collection_failed`).
+7. **A CLI install does not upgrade itself.** Run `uv tool upgrade graftpunk`, `pipx upgrade graftpunk`, or `pip install -U graftpunk`. On graftpunk-lite, use the same commands with `graftpunk-lite`. The `/graftpunk:graft` skill is 0.1.47, for the guide's new section.
+
+### Added
+
+- **Named accounts in `~/.config/graftpunk/accounts.toml`** (#419). A block such as `[mysite.store2]` holds the login fields of one account, as text or as a `$(...)` command that runs when a login needs it. `gp mysite login --as store2` uses that block alone. It takes nothing from the variables, asks for nothing, and stops with exit status 2 before a browser starts when the account is missing or incomplete. `GRAFTPUNK_ACCOUNTS_FILE` names another file.
+- **`graftpunk.login_account(site, account, headless=None)`** does the same from a program and returns the name of the saved session. It raises `AccountError`, `LoginRefusedError`, `LoginInterruptedError`, or `LoginNotSavedError`, all of them `LoginError`s that are safe to log.
+- **`gp config accounts list`, `path`, and `edit`.** The list never shows a value. It marks a login field that is missing and a key that is no login field.
+- **When a site rejects the session of a named account, the advice names that account**: `Run: gp mysite login --as store2`.
+- **A `gp --observe=full` run of a command is scrubbed of the text values of the site's accounts**, as it is of the login variables: an identifier, such as a username or an email address, stays in the URLs, and is replaced elsewhere only where it stands as a whole value. Response bodies written to `bodies/` are not scrubbed.
+- `scripts/accounts_login_check.py` checks named accounts in Chrome, against a page of its own.
 
 ### Fixed
 
+- **Redaction finds a secret in more spellings**: HTML-escaped, percent-encoded in lower case, percent-encoded with `/` left as it is, and one that is not valid UTF-8, which used to raise.
+- **A session or account name can no longer end in a newline.**
+- **`gp config edit` reports an unbalanced quote in `$VISUAL` or `$EDITOR`** and exits with status 1, where it used to end in a traceback. It also sets the env file's mode to 0600 when the editor could not be started or was interrupted.
 - **On macOS, Chrome no longer raises a "Keychain Not Found" dialog under a HOME that has no default keychain** (a scratch HOME in a test, a service account). A nodriver or stealth Selenium launch there now passes `--use-mock-keychain`, as ChromeDriver already did for plain Selenium (`use_stealth=False`). With a default keychain, or when macOS gives no answer, graftpunk does not add the switch. Under the switch, a profile you keep has its cookies encrypted with a fixed key, so they are not protected on disk, and it has to sign in again once the HOME has a default keychain.
 - **`ps` output that does not decode no longer skips the cleanup before a launch.** It also made one kind of launch fail: plain Selenium with chromedriver in a session of its own (in `gp`, or after `install_termination_cleanup()`). The sweep of old temp profiles now also keeps a directory when its name alone matches a listed browser's profile, because `ps` can garble the rest of a path that is not ASCII.
 

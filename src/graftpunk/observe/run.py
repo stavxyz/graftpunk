@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import copy
 import datetime
+import html
 import html.parser
 import json
 import os
@@ -18,9 +20,11 @@ from pathlib import Path
 from typing import Any
 
 from requests.utils import requote_uri
+from rich.markup import escape
 
+from graftpunk._safe_text import visible_text
 from graftpunk.har.documents import names_a_password as names_a_password
-from graftpunk.logging import get_logger
+from graftpunk.logging import get_logger, without_log_secrets
 from graftpunk.observe.storage import ObserveStorage, replacing, write_private_file
 
 # The identifier allowlist lives with the account label, which derives from the
@@ -97,34 +101,71 @@ def make_run_id() -> str:
     return datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}"
 
 
+def _utf8(text: str) -> bytes:
+    """*text* in UTF-8, for any str: a byte that was not UTF-8 when Python read it
+    (an environment variable's, held as a lone surrogate) is that byte again, and
+    text with any other surrogate is encoded as it stands."""
+    try:
+        return text.encode("utf-8", "surrogateescape")
+    except UnicodeEncodeError:
+        return text.encode("utf-8", "surrogatepass")
+
+
+_PERCENT_ESCAPE = re.compile(r"%[0-9A-F]{2}")
+
+
 def _secret_forms(secret: str) -> set[str]:
     """Every encoding of ``secret`` that can appear on the wire in a login flow,
-    or in a log line's text."""
+    or in a log line's text. Never raises."""
+    # Log lines and pages show a lone surrogate as U+FFFD.
+    shown = visible_text(secret)
+    return _written_forms(secret) | (_written_forms(shown) if shown != secret else set())
+
+
+def _written_forms(secret: str) -> set[str]:
     # As Python's repr writes it inside a str's repr (alone, or in a
     # container's or an object's repr): "\\", control and non-printable
     # characters escaped, and "'" escaped when the whole string holds both
     # quote kinds. Python escapes each character on its own.
     in_repr = "".join(repr(character)[1:-1] for character in secret)
-    return {
-        secret,
-        in_repr,
-        in_repr.replace("'", "\\'"),
-        urllib.parse.quote_plus(secret),
-        urllib.parse.quote(secret, safe=""),
-        # Twice: a return URL inside a return URL.
-        urllib.parse.quote(urllib.parse.quote(secret, safe=""), safe=""),
-        json.dumps(secret)[1:-1],
-        base64.b64encode(secret.encode()).decode(),
-        # What requests makes of a value put into the URL string itself (a
-        # path segment, or a query written into the URL): "/", "@", "!" and
-        # the like stay raw, a space or "|" is percent-encoded.
-        requote_uri(secret),
+    in_html = html.escape(secret)
+    raw = _utf8(secret)
+    in_url = {
+        urllib.parse.quote_plus(raw),
+        urllib.parse.quote(raw, safe=""),
+        # With its default arguments, which leave "/" raw.
+        urllib.parse.quote(raw),
         # What a browser's HTML form posts: the WHATWG URL Standard's
         # application/x-www-form-urlencoded serializer (section 5.2) leaves only
         # ASCII letters and digits and "*-._" raw, writes a space as "+", and
         # percent-encodes "~", which quote_plus leaves raw. From the spec, not
         # checked against live Chrome.
-        urllib.parse.quote_plus(secret, safe="*").replace("~", "%7E"),
+        urllib.parse.quote_plus(raw, safe="*").replace("~", "%7E"),
+    }
+    with contextlib.suppress(UnicodeEncodeError):
+        # What requests makes of a value put into the URL string itself (a
+        # path segment, or a query written into the URL): "/", "@", "!" and
+        # the like stay raw, a space or "|" is percent-encoded. It has no form
+        # for a lone surrogate.
+        in_url.add(requote_uri(secret))
+    # Some servers write the escapes in lower case.
+    in_url |= {_PERCENT_ESCAPE.sub(lambda m: m.group().lower(), form) for form in in_url}
+    # Twice: a return URL inside a return URL.
+    once = urllib.parse.quote(raw, safe="")
+    lowered = _PERCENT_ESCAPE.sub(lambda m: m.group().lower(), once)
+    return in_url | {
+        secret,
+        in_repr,
+        in_repr.replace("'", "\\'"),
+        urllib.parse.quote(once, safe=""),
+        urllib.parse.quote(lowered, safe=""),
+        json.dumps(secret)[1:-1],
+        base64.b64encode(raw).decode(),
+        # HTML has two spellings of each quote, and text outside an attribute
+        # may leave quotes raw.
+        in_html,
+        in_html.replace("&quot;", "&#34;").replace("&#x27;", "&#39;"),
+        html.escape(secret, quote=False),
     }
 
 
@@ -297,7 +338,7 @@ class _Scrubber:
         redaction = as_redaction(redact)
         forms = tuple(_redaction_forms(redaction.identifiers))
         # Bytes are matched as latin-1 text, one character per byte.
-        byte_forms = tuple(f.encode("utf-8").decode("latin-1") for f in forms)
+        byte_forms = tuple(_utf8(f).decode("latin-1") for f in forms)
         return cls(
             secret_forms=tuple(_redaction_forms(redaction.secrets)),
             identifier_forms=forms,
@@ -306,7 +347,9 @@ class _Scrubber:
             identifier_bytes_re=(
                 re.compile("|".join(re.escape(f) for f in byte_forms)) if forms else None
             ),
-            basic_values=_kept_secrets(redaction.everything),
+            basic_values=tuple(
+                form for s in _kept_secrets(redaction.everything) for form in (s, visible_text(s))
+            ),
         )
 
     def __bool__(self) -> bool:
@@ -366,7 +409,7 @@ def _scrub_bytes(raw: bytes, ordered: list[str]) -> bytes:
     login with a file part, say) is not left in it. The mask keeps the length,
     so a length-prefixed binary format keeps its offsets.
     """
-    for form in sorted({f.encode("utf-8") for f in ordered}, key=len, reverse=True):
+    for form in sorted({_utf8(f) for f in ordered}, key=len, reverse=True):
         if form in raw:
             raw = raw.replace(form, b"*" * len(form))
     return raw
@@ -928,8 +971,8 @@ def write_capture_data(
 ) -> int:
     """Write a stopped capture's HAR, and its console logs when it has any.
 
-    The HAR and the request bodies in ``bodies/`` are scrubbed of *redact* first
-    (:func:`redact_har_entries`, :func:`redact_request_body_files`). Each write
+    The HAR, the console logs, and the request bodies in ``bodies/`` are scrubbed of
+    *redact* first (:func:`redact_har_entries`, :func:`redact_request_body_files`). Each write
     is guarded on its own and logged at error level when it fails, since the
     user opted into this run: a failure here never reaches the caller.
 
@@ -946,18 +989,18 @@ def write_capture_data(
     written = 0
 
     def scrubbed(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        clean = redact_har_entries(entries, redact)
-        # Scrub the body files first, since that can update an entry's
-        # _postDataSize; a failure there must not cost the HAR.
+        # The body files first: they are on disk already, whether or not the HAR will
+        # be, and scrubbing them can update an entry's _postDataSize. A failure there
+        # must not cost the HAR.
         try:
-            redact_request_body_files(clean, redact, storage.run_dir)
+            redact_request_body_files(entries, redact, storage.run_dir)
         except Exception as exc:  # noqa: BLE001 - each write is best-effort
             LOG.error(
                 "observe_request_body_redaction_failed",
                 error=str(exc),
                 exc_type=type(exc).__name__,
             )
-        return clean
+        return redact_har_entries(entries, redact)
 
     def one_at_a_time(entries: Iterable[dict[str, Any]]) -> Iterator[dict[str, Any]]:
         for entry in entries:
@@ -979,7 +1022,7 @@ def write_capture_data(
     except Exception as exc:  # noqa: BLE001 - each write is best-effort
         LOG.error("observe_har_write_failed", error=str(exc), exc_type=type(exc).__name__)
     try:
-        console_logs = capture.get_console_logs()
+        console_logs = redact_har_entries(capture.get_console_logs(), redact)
         if console_logs:
             storage.write_console_logs(console_logs)
     except Exception as exc:  # noqa: BLE001 - each write is best-effort
@@ -1015,8 +1058,8 @@ def _scrub_note(found: CredentialScrub) -> str:
         "a password change), one under a name that holds no password, passwd or pwd and "
         "is not the name of a password input on a recorded page, a "
         f"boolean one or one under {_MIN_REDACT_LEN} characters, a username that is not an "
-        "email address, and any copy in response bodies, console.jsonl or the "
-        f"screenshots. See {_SCRUB_DOCS}.[/yellow]"
+        "email address, any copy in response bodies or the screenshots, and one that "
+        f"console.jsonl holds as a number or as an object's key. See {_SCRUB_DOCS}.[/yellow]"
     )
 
 
@@ -1097,16 +1140,18 @@ async def save_observe_run(
         screenshot_label: Label baked into the screenshot filename.
         console: Optional rich console for user-facing progress.
         redact: Secret values (e.g. the submitted credentials) to scrub from
-            the HAR before it is written, and from the request bodies written
-            to ``bodies/`` (:func:`redact_request_body_files`). Response bodies
+            the HAR and the console logs before they are written, and from the
+            request bodies written to ``bodies/``
+            (:func:`redact_request_body_files`), the page source and the DOM
+            snapshots (:func:`redact_run_text_files`). Response bodies
             on disk are not scanned. A generator is read once and kept.
         scrub_credential_posts: For a run recorded without known credentials (a
             login typed by hand): also scrub the values of the run's own
             credential posts (:func:`credential_post_redaction`), and of the post
             the user marked failed (the backend's ``take_marked_failed_secrets``),
             from each credential post's own body by its structure
-            (:func:`scrub_credential_post_bodies`), then from the HAR, the request
-            bodies in ``bodies/``, the page source and the DOM snapshots
+            (:func:`scrub_credential_post_bodies`), then from the HAR, the console
+            logs, the request bodies in ``bodies/``, the page source and the DOM snapshots
             (:func:`redact_run_text_files`). How many credential posts the scrub
             could not read, and, when a recorded page held a password input, how
             many values were scrubbed and what the run can still hold, is logged
@@ -1124,7 +1169,8 @@ async def save_observe_run(
             LOG.error(
                 "observe_run_write_failed", step=name, error=str(exc), exc_type=type(exc).__name__
             )
-            say(f"[red]{name} failed:[/red] {exc}")
+            # The error alone: a secret such as "red" would break the markup around it.
+            say(f"[red]{name} failed:[/red] {escape(without_log_secrets(str(exc)))}")
             return None
 
     # The reads the recorder takes after a credential post: none may land after
@@ -1190,20 +1236,30 @@ async def save_observe_run(
                 )
                 or raw_entries
             )
-            step(
-                "page source and snapshot redaction",
-                lambda: redact_run_text_files(storage.run_dir, found.redaction),
-            )
             _report_credential_scrub(found, say)
-    har_entries = redact_har_entries(entries, redact)
+    step(
+        "page source and snapshot redaction",
+        lambda: redact_run_text_files(storage.run_dir, redact),
+    )
+    scrubbed = step("HAR redaction", lambda: redact_har_entries(entries, redact))
+    har_entries = scrubbed or []
     step(
         "request body redaction",
-        lambda: redact_request_body_files(har_entries, redact, storage.run_dir),
+        # The body files are on disk already, whether or not the HAR will be.
+        lambda: redact_request_body_files(
+            entries if scrubbed is None else scrubbed, redact, storage.run_dir
+        ),
     )
     if har_entries and step("HAR", lambda: storage.write_har(har_entries)) is not None:
         say(f"[green]HAR data saved:[/green] {len(har_entries)} entries")
 
-    console_logs = backend.get_console_logs()
+    console_logs = (
+        step(
+            "console log redaction",
+            lambda: redact_har_entries(backend.get_console_logs(), redact),
+        )
+        or []
+    )
     if (
         console_logs
         and step("console logs", lambda: storage.write_console_logs(console_logs)) is not None

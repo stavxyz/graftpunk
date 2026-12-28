@@ -23,12 +23,14 @@ from graftpunk.cli.command_factory import BUILTIN_OPTIONS
 from graftpunk.cli.errors import exit_ambiguous_session, exit_missing_browser_stack
 from graftpunk.cookies import BrowserCookieSession
 from graftpunk.exceptions import (
+    AccountError,
     AmbiguousSessionError,
     BrowserError,
     CommandError,
     PluginError,
     SessionInvalidatedError,
     SessionNotFoundError,
+    SessionRejectedError,
     TokenPatternMismatchError,
 )
 from graftpunk.graftpunk_session import apply_plugin_context
@@ -239,21 +241,41 @@ def _observe_secrets(
     plugin: CLIPluginProtocol, observe_mode: str, option_secrets: tuple[str, ...] = ()
 ) -> Redaction:
     """What a plugin command's run is scrubbed of: every login credential gp can
-    read (:func:`graftpunk.cli.login_commands.known_credentials`), split as a
-    login run's are (:meth:`graftpunk.observe.run.Redaction.from_credentials`),
-    and the values of the command's secret options, as secrets."""
+    read (:func:`graftpunk.plugins.login_fields.known_credentials`) and the text
+    details of the site's accounts (:func:`graftpunk.accounts.static_credentials`),
+    split as a login run's are
+    (:meth:`graftpunk.observe.run.Redaction.from_credentials`), and the values of
+    the command's secret options, as secrets."""
     from graftpunk.observe.run import Redaction
 
     if observe_mode == "off":
         return Redaction()
-    from graftpunk.cli.login_commands import known_credentials
+    from graftpunk.accounts import static_credentials
+    from graftpunk.plugins.login_fields import known_credentials
 
     try:
         credentials = Redaction.from_credentials(known_credentials(plugin))
     except Exception as exc:  # noqa: BLE001 - the run is still written, unscrubbed of these
         LOG.error("observe_secrets_unavailable", error=str(exc), exc_type=type(exc).__name__)
         credentials = Redaction()
-    return Redaction(credentials.secrets + option_secrets, credentials.identifiers)
+    secrets = credentials.secrets + option_secrets
+    identifiers = credentials.identifiers
+    try:
+        accounts = static_credentials(plugin)
+    except AccountError as exc:
+        LOG.warning("observe_accounts_unavailable", plugin=plugin.site_name, error=str(exc))
+        accounts = []
+    except Exception as exc:  # noqa: BLE001 - the command runs whatever is wrong with the file
+        # By type alone: the text of an unexpected error can hold a value of the file.
+        LOG.warning(
+            "observe_accounts_unavailable", plugin=plugin.site_name, exc_type=type(exc).__name__
+        )
+        accounts = []
+    for detail in accounts:
+        found = Redaction.from_credentials(detail)
+        secrets += found.secrets
+        identifiers += found.identifiers
+    return Redaction(secrets, identifiers)
 
 
 def _inject_tokens_and_run(
@@ -280,7 +302,7 @@ def _inject_tokens_and_run(
     # --- Token injection (CLI-specific ValueError handling) ---
     token_config = getattr(plugin, "token_config", None)
     if token_config is not None and needs_session:
-        _prepare_tokens_or_exit(plugin, session, token_config)
+        _prepare_tokens_or_exit(plugin, session, token_config, operating_name)
 
     # --- Build context and execute via shared pipeline ---
     try:
@@ -316,7 +338,7 @@ def _inject_tokens_and_run(
                     url=exc.response.url,
                 )
                 clear_cached_tokens(session)
-                _prepare_tokens_or_exit(plugin, session, token_config)
+                _prepare_tokens_or_exit(plugin, session, token_config, operating_name)
                 cmd_ctx._session_dirty = True
                 result = execute_plugin_command(
                     cmd_spec,
@@ -345,7 +367,8 @@ def _inject_tokens_and_run(
     except (SystemExit, KeyboardInterrupt):
         raise
     except CommandError as exc:
-        gp_console.error(redact_text(exc.user_message, option_secrets))
+        message = _rejection_advice(exc, plugin, operating_name)
+        gp_console.error(redact_text(message, option_secrets))
         raise SystemExit(1) from exc
     except PluginError as exc:
         gp_console.error(redact_text(f"Plugin error: {exc}", option_secrets))
@@ -364,7 +387,8 @@ def _inject_tokens_and_run(
                 status=getattr(status_error, "status", None),
                 error=redact_text(str(exc), option_secrets),
             )
-            gp_console.error(redact_text(status_error.user_message, option_secrets))
+            message = _rejection_advice(status_error, plugin, operating_name)
+            gp_console.error(redact_text(message, option_secrets))
             raise SystemExit(1) from exc
         error = redact_text(str(exc), option_secrets)
         # The traceback is kept: under log_secrets the logger formats it into
@@ -380,7 +404,41 @@ def _inject_tokens_and_run(
         raise SystemExit(1) from exc
 
 
-def _prepare_tokens_or_exit(plugin: Any, session: Any, token_config: Any) -> None:
+def _login_command(plugin: CLIPluginProtocol, operating_name: str) -> str:
+    """The command that signs in to the session *operating_name* again.
+
+    It has ``--as`` only when the accounts file has the session's label as an account
+    of *plugin*. Without it, that login would take the variables, which can be another
+    account's. A label that is no account would stop a login with ``--as``.
+    """
+    command = f"gp {plugin.site_name} login"
+    base, label = split_session_name(operating_name)
+    if not label or base != plugin.session_name:
+        return command
+    from graftpunk.accounts import has_account
+
+    try:
+        return f"{command} --as {label}" if has_account(plugin, label) else command
+    except Exception as exc:  # noqa: BLE001 - advice must not hide the rejection it is for
+        LOG.warning(
+            "login_advice_without_account", plugin=plugin.site_name, exc_type=type(exc).__name__
+        )
+        return command
+
+
+def _rejection_advice(exc: CommandError, plugin: CLIPluginProtocol, operating_name: str) -> str:
+    """The message of *exc*, whose advice to sign in again, when it is a
+    ``SessionRejectedError``, names the account in use (:func:`_login_command`)."""
+    message = exc.user_message
+    plain = f"Run: gp {plugin.site_name} login"
+    if not isinstance(exc, SessionRejectedError) or not message.endswith(plain):
+        return message
+    return f"{message.removesuffix(plain)}Run: {_login_command(plugin, operating_name)}"
+
+
+def _prepare_tokens_or_exit(
+    plugin: Any, session: Any, token_config: Any, operating_name: str = ""
+) -> None:
     """Extract the plugin's tokens into *session*, before the handler and again
     in the 403 retry, or print why not under "Token extraction failed" and exit
     1. A token page that answered with a 4xx or 5xx is described as
@@ -392,7 +450,8 @@ def _prepare_tokens_or_exit(plugin: Any, session: Any, token_config: Any) -> Non
         prepare_session(session, token_config, getattr(plugin, "base_url", ""))
     except SessionInvalidatedError as exc:
         gp_console.error(f"Token extraction failed: {exc}")
-        gp_console.info(f"The session is no longer authenticated; run: gp {plugin.site_name} login")
+        login = _login_command(plugin, operating_name)
+        gp_console.info(f"The session is no longer authenticated; run: {login}")
         raise SystemExit(1) from exc
     except TokenPatternMismatchError as exc:
         gp_console.error(f"Token extraction failed: {exc}")
@@ -402,7 +461,8 @@ def _prepare_tokens_or_exit(plugin: Any, session: Any, token_config: Any) -> Non
         # An http extraction re-raises the request's failure (tokens.extract_token).
         status_error = _status_error(plugin.site_name, exc)
         if status_error is not None:
-            gp_console.error(f"Token extraction failed: {status_error.user_message}")
+            message = _rejection_advice(status_error, plugin, operating_name)
+            gp_console.error(f"Token extraction failed: {message}")
             raise SystemExit(1) from exc
         gp_console.error(f"Token extraction failed: {exc}")
         gp_console.info("The token page could not be fetched; check the network and retry.")

@@ -11,7 +11,6 @@ import contextlib
 import os
 import re
 import stat
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -20,12 +19,12 @@ from typing import Literal
 # module-level-imports config (and the client stack). No cycle results:
 # config's workstation_env import is function-local (inside get_settings).
 from graftpunk import paths
+from graftpunk.command_values import command_in, run_command
 from graftpunk.logging import get_logger
 
 LOG = get_logger(__name__)
 
 _NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-_COMMAND_RE = re.compile(r"^\$\((.*)\)$", re.DOTALL)
 
 STATIC = "static"
 COMMAND = "command"
@@ -63,9 +62,9 @@ def _classify(value: str) -> _Classified:
         return _Classified(STATIC, value[1:-1], None, warn_mixed=False)
     if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
         value = value[1:-1]
-    match = _COMMAND_RE.match(value)
-    if match:
-        return _Classified(COMMAND, value, match.group(1), warn_mixed=False)
+    command = command_in(value)
+    if command is not None:
+        return _Classified(COMMAND, value, command, warn_mixed=False)
     return _Classified(STATIC, value, None, warn_mixed="$(" in value)
 
 
@@ -88,10 +87,10 @@ class WorkstationEnv:
     def resolve_file_value(self, name: str) -> str | None:
         """FILE-tier resolution only — never consults os.environ.
 
-        Statics return their value; commands execute via /bin/sh once per
-        WorkstationEnv instance (results AND failures memoized; a fresh
-        instance — e.g. after _invalidate_cache() — re-runs them). This is
-        the single owner of command-execution mechanics, and the public
+        Statics return their value; commands execute (see
+        command_values.run_command) once per WorkstationEnv instance (results
+        AND failures memoized; a fresh instance, e.g. after
+        _invalidate_cache(), re-runs them). This is the public
         primitive behind `gp config get --resolve` (which deliberately
         bypasses the env tier: it answers "what does the FILE say").
         """
@@ -106,33 +105,22 @@ class WorkstationEnv:
         if command is None:
             # Defensive: _classify() only ever produces kind==COMMAND
             # together with a non-None command string, so this should be
-            # unreachable. Narrows the type for the subprocess.run() call
+            # unreachable. Narrows the type for the run_command() call
             # below and fails loudly (a logged miss) instead of crashing
-            # subprocess.run() on a None argv element if that invariant is
-            # ever violated.
+            # it on a None argv element if that invariant is ever violated.
             LOG.warning("workstation_env_command_entry_missing_command", name=name)
             return None
-        result = subprocess.run(  # noqa: S603
-            ["/bin/sh", "-c", command],
-            capture_output=True,
-            text=True,
-        )
-        if result.returncode != 0:
-            stderr = result.stderr.strip()
+        result = run_command(command)
+        if result.value is None:
             LOG.error(
                 "workstation_env_command_failed",
                 name=name,
                 returncode=result.returncode,
-                stderr=stderr,
+                stderr=result.stderr,
             )
-            self._memo[name] = None
-            self._memo_stderr[name] = stderr
-            return None
-        value = result.stdout
-        if value.endswith("\n"):
-            value = value[:-1]
-        self._memo[name] = value
-        return value
+            self._memo_stderr[name] = result.stderr
+        self._memo[name] = result.value
+        return result.value
 
     def last_resolve_error(self, name: str) -> str | None:
         """Stderr text from NAME's most recent failed command resolution.
@@ -213,10 +201,10 @@ def _parse(text: str, source: str) -> dict[str, Entry]:
                 source=f"{source}:{line_no}",
             )
         if classified.kind == COMMAND and classified.command and ")$(" in classified.command:
-            # _COMMAND_RE's `.*` is greedy and DOTALL, so adjacent
+            # command_in() is greedy and DOTALL, so adjacent
             # substitutions like $(a)$(b) still match as ONE command whose
             # inner text is "a)$(b" -- almost certainly not what the
-            # operator meant. The regex stays normative (still classified
+            # operator meant. command_in() stays normative (still classified
             # as a command, and still executed as such); this warning just
             # makes the resulting mangled-command failure diagnosable
             # instead of a silent surprise.

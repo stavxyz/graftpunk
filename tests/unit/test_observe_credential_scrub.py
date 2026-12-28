@@ -3,20 +3,37 @@
 ``gp observe interactive`` and ``gp observe go`` record a login graftpunk never
 knew the credentials of. ``save_observe_run(..., scrub_credential_posts=True)``
 reads them from the run's own credential posts and scrubs them from every file.
+
+A plugin command's run is scrubbed of the details graftpunk does know: here, the
+ones of the site's accounts in the accounts file.
 """
 
 from __future__ import annotations
 
 import json
+import os
+import sys
+from collections.abc import Callable
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import quote_plus
 
 import pytest
+import requests
+import typer
+from structlog.testing import capture_logs
+from typer.testing import CliRunner
 
+from graftpunk import paths
+from graftpunk.cli.command_factory import synthesize_command_fn
+from graftpunk.cli.plugin_runtime import _observe_secrets, run_plugin_command
 from graftpunk.har.digest import DigestSource, digest
+from graftpunk.observe import ObservabilityContext
 from graftpunk.observe.run import (
     REDACTED,
+    Redaction,
     _marked_failed_secrets,
     credential_post_redaction,
     is_email_address,
@@ -24,6 +41,7 @@ from graftpunk.observe.run import (
     save_observe_run,
 )
 from graftpunk.observe.storage import ObserveStorage
+from graftpunk.plugins.cli_plugin import PluginParamSpec, SitePlugin, command
 from tests.timing import best_cpu_seconds
 
 _HOST = "https://myshop.example"
@@ -1665,3 +1683,390 @@ class TestAContainerPrefixDoesNotHideAPassword:
 
         assert found.posts == 1
         assert _JSON_PASSWORD in found.redaction.secrets
+
+
+_STORE1 = "store1-hunter2-pass"
+_STORE2 = "store2-Tr0ub4dor&3"
+_TWO_ACCOUNTS = f"""
+[mysite.store1]
+username = "alice"
+password = "{_STORE1}"
+
+[mysite.store2]
+username = "bob"
+password = "{_STORE2}"
+"""
+
+
+class _MySite(SitePlugin):
+    """Has a command that posts whatever it is given."""
+
+    site_name = "mysite"
+    session_name = "mysite-web"
+    help_text = "t"
+    requires_session = False
+    aliases = ("shop",)
+
+    @command(help="Post some text")
+    def send(self, ctx: Any, text: str = "") -> dict[str, Any]:
+        ctx.session.post(f"{self.base_url}/api/search", json={"query": text})
+        return {}
+
+
+class _NotingSite(_MySite):
+    """Has a command that notes what it was given in the run's events."""
+
+    @command(
+        help="Note some text",
+        params=[
+            PluginParamSpec.option("text", default=""),
+            PluginParamSpec.option("api_key", default="", secret=True),
+        ],
+    )
+    def note(self, ctx: Any, text: str = "", api_key: str = "") -> dict[str, Any]:
+        said = f"{text} {api_key}"
+        ctx.observe.log(
+            f"sent {text}",
+            {
+                "text": said,
+                "encoded": quote_plus(said),
+                "nested": {"parts": (said, [said])},
+                "status": 200,
+            },
+        )
+        ctx.observe.mark(said)
+        return {}
+
+
+def _send(
+    site: str, tmp_path: Path, *texts: str, plugin: SitePlugin | None = None, mode: str = "full"
+) -> str:
+    """Post *texts* with a command run under *mode*; the text its run recorded."""
+    plugin = plugin or _MySite()
+    plugin.base_url = site
+    spec = next(s for s in plugin.get_commands() if s.name == "send")
+
+    def body(ctx: typer.Context, **kwargs: Any) -> None:
+        run_plugin_command(plugin, spec, ctx, **kwargs)
+
+    app = typer.Typer()
+    app.command(name="send")(
+        synthesize_command_fn(name="send", param_specs=list(spec.params), body=body)
+    )
+    runs = tmp_path / "observe"
+    with (
+        patch("graftpunk.observe.context.OBSERVE_BASE_DIR", runs),
+        patch("graftpunk.cli.plugin_runtime.format_output"),
+    ):
+        result = CliRunner().invoke(app, ["--text", " ".join(texts)], obj={"observe_mode": mode})
+    assert result.exit_code == 0, result.output
+    hars = list(runs.glob("*/*/network.har"))
+    if mode == "off":
+        assert hars == []
+        return ""
+    (har,) = hars
+    (entry,) = json.loads(har.read_text())["log"]["entries"]
+    return json.loads(entry["request"]["postData"]["text"])["query"]
+
+
+class TestACommandRunIsScrubbedOfTheSitesAccounts:
+    """A plugin command recorded with ``--observe``, and the accounts file."""
+
+    @pytest.fixture(autouse=True)
+    def _no_variables(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("MYSITE_USERNAME", raising=False)
+        monkeypatch.delenv("MYSITE_PASSWORD", raising=False)
+
+    @pytest.fixture
+    def write(self, isolated_config: Path) -> Callable[[str], Path]:
+        def _write(text: str) -> Path:
+            path = isolated_config / "accounts.toml"
+            path.write_text(text)
+            path.chmod(0o600)
+            return path
+
+        return _write
+
+    @staticmethod
+    def _unavailable(logs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [e for e in logs if e["event"] == "observe_accounts_unavailable"]
+
+    def test_the_run_holds_no_accounts_password(
+        self, site: str, tmp_path: Path, write: Callable[[str], Path]
+    ) -> None:
+        write(_TWO_ACCOUNTS)
+        sent = _send(site, tmp_path, _STORE1, "widget", _STORE2)
+        assert sent == f"{REDACTED} widget {REDACTED}"
+
+    def test_the_variables_password_is_scrubbed_beside_them(
+        self,
+        site: str,
+        tmp_path: Path,
+        write: Callable[[str], Path],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("MYSITE_PASSWORD", "variable-pass")
+        write(_TWO_ACCOUNTS)
+        assert _send(site, tmp_path, "variable-pass", _STORE1) == f"{REDACTED} {REDACTED}"
+
+    def test_another_sites_password_is_recorded(
+        self, site: str, tmp_path: Path, write: Callable[[str], Path]
+    ) -> None:
+        write('[acme.store1]\npassword = "acme-pass"\n')
+        assert _send(site, tmp_path, "acme-pass") == "acme-pass"
+
+    def test_without_a_file_the_run_is_recorded_as_it_was(self, site: str, tmp_path: Path) -> None:
+        with capture_logs() as logs:
+            assert _send(site, tmp_path, _STORE1) == _STORE1
+        assert not self._unavailable(logs)
+
+    def test_a_command_value_is_not_run(
+        self, site: str, tmp_path: Path, write: Callable[[str], Path]
+    ) -> None:
+        ran = tmp_path / "ran"
+        write(f'[mysite.store1]\npassword = "$(touch {ran})"\npin = "{_STORE1}"\n')
+        assert _send(site, tmp_path, _STORE1) == REDACTED
+        assert not ran.exists()
+
+    def test_a_text_that_looks_like_a_command_is_scrubbed_without_its_quotes(
+        self, site: str, tmp_path: Path, write: Callable[[str], Path]
+    ) -> None:
+        write("""[mysite.store1]\npassword = "'$(odd-pass)'"\n""")
+        assert _send(site, tmp_path, "$(odd-pass)") == REDACTED
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            f'[mysite]\npassword = "{_STORE1}"\n',
+            f'[shop]\npassword = "{_STORE1}"\n',
+            f'[shop.store1]\npassword = "{_STORE1}"\n',
+            f'[mysite-web.store1]\npassword = "{_STORE1}"\n',
+            f'[mysite.store2]\nusername = "bob"\n[mysite-web.store1]\npassword = "{_STORE1}"\n',
+            f'[mysite."Store 1"]\npassword = "{_STORE1}"\n',
+            f'[mysite.store.1]\npassword = "{_STORE1}"\n',
+            f'[[mysite.store1]]\npassword = "{_STORE1}"\n',
+            f'[mysite.store1]\npassword = ["{_STORE1}"]\n',
+            f'[mysite.store1]\nbackup_codes = ["other-code", ["{_STORE1}"]]\n',
+        ],
+        ids=[
+            "no account name",
+            "alias, no account name",
+            "alias",
+            "session name",
+            "session name, not the block a login uses",
+            "unusable account name",
+            "dotted account name",
+            "array of tables",
+            "array",
+            "nested array",
+        ],
+    )
+    def test_details_a_login_would_refuse_or_pass_over_are_scrubbed(
+        self, site: str, tmp_path: Path, write: Callable[[str], Path], text: str
+    ) -> None:
+        # A second block that is right does not hide the first, nor the reverse.
+        write(f'{text}\n[mysite.good]\npassword = "{_STORE2}"\n')
+        assert _send(site, tmp_path, _STORE1, _STORE2) == f"{REDACTED} {REDACTED}"
+
+    def test_a_file_that_is_not_valid_toml_still_records_the_run(
+        self,
+        site: str,
+        tmp_path: Path,
+        write: Callable[[str], Path],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("MYSITE_PASSWORD", "variable-pass")
+        write(f'[mysite.store1]\npassword = "{_STORE1}\n')
+        with capture_logs() as logs:
+            assert _send(site, tmp_path, "widget", "variable-pass") == f"widget {REDACTED}"
+        (warning,) = self._unavailable(logs)
+        assert warning["log_level"] == "warning"
+        assert "not valid TOML" in warning["error"]
+        assert _STORE1 not in repr(logs)
+
+    def test_a_file_whose_place_is_unknown_still_records_the_run(
+        self, site: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        gone = tmp_path / "gone"
+        gone.mkdir()
+        monkeypatch.setenv("MYSITE_PASSWORD", "variable-pass")
+        monkeypatch.setenv(paths.ACCOUNTS_FILE_ENV, "relative.toml")
+        monkeypatch.chdir(gone)
+        gone.rmdir()
+        with capture_logs() as logs:
+            assert _send(site, tmp_path, "widget", "variable-pass") == f"widget {REDACTED}"
+        (warning,) = self._unavailable(logs)
+        assert warning["log_level"] == "warning"
+        assert warning["exc_type"] == "FileNotFoundError"
+        assert "error" not in warning
+
+    @pytest.mark.parametrize("linked", [False, True])
+    def test_the_null_device_is_no_accounts(
+        self, site: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: bool
+    ) -> None:
+        path = Path(os.devnull)
+        if linked:
+            path = tmp_path / "none.toml"
+            path.symlink_to(os.devnull)
+        monkeypatch.setenv(paths.ACCOUNTS_FILE_ENV, str(path))
+        with capture_logs() as logs:
+            assert _send(site, tmp_path, "widget") == "widget"
+        assert not self._unavailable(logs)
+
+    def test_another_character_device_is_not_read(
+        self, site: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        controller, terminal = os.openpty()
+        try:
+            monkeypatch.setenv(paths.ACCOUNTS_FILE_ENV, os.ttyname(terminal))
+            with capture_logs() as logs:
+                assert _send(site, tmp_path, "widget") == "widget"
+        finally:
+            os.close(terminal)
+            os.close(controller)
+        assert len(self._unavailable(logs)) == 1
+
+    @pytest.mark.parametrize("kind", ["pipe", "file"])
+    def test_a_descriptor_is_left_for_a_login(
+        self,
+        site: str,
+        tmp_path: Path,
+        write: Callable[[str], Path],
+        monkeypatch: pytest.MonkeyPatch,
+        kind: str,
+    ) -> None:
+        data = _TWO_ACCOUNTS.encode()
+        if kind == "pipe":
+            descriptor, writer = os.pipe()
+            os.write(writer, data)
+            os.close(writer)
+        else:
+            descriptor = os.open(write(_TWO_ACCOUNTS), os.O_RDONLY)
+        try:
+            monkeypatch.setenv(paths.ACCOUNTS_FILE_ENV, f"/dev/fd/{descriptor}")
+            with capture_logs() as logs:
+                _send(site, tmp_path, "widget")
+            assert os.read(descriptor, len(data) + 1) == data
+        finally:
+            os.close(descriptor)
+        # Opening the path of a file's descriptor on Linux opens the file again.
+        read = kind == "file" and sys.platform == "linux"
+        assert len(self._unavailable(logs)) == (0 if read else 1)
+
+    @pytest.mark.parametrize(("mode", "opened"), [("off", False), ("full", True)])
+    def test_without_observe_the_file_is_not_opened(
+        self, site: str, tmp_path: Path, write: Callable[[str], Path], mode: str, opened: bool
+    ) -> None:
+        # Opening a file with this mode logs a warning.
+        write(_TWO_ACCOUNTS).chmod(0o644)
+        with capture_logs() as logs:
+            _send(site, tmp_path, "widget", mode=mode)
+        assert ("accounts_file_permissive_mode" in [e["event"] for e in logs]) == opened
+
+    def test_tables_nested_deeper_than_calls_can_be_are_read(
+        self, write: Callable[[str], Path]
+    ) -> None:
+        # In two keys: a new tomllib refuses a key of more parts than the recursion limit.
+        part = ".".join(["a"] * (sys.getrecursionlimit() - 100))
+        write(f'[mysite.{part}]\n{part}.password = "{_STORE1}"\n')
+        assert _observe_secrets(_MySite(), "full").secrets == (_STORE1,)
+
+    @pytest.mark.parametrize("attribute", ["session_name", "login_config", "aliases"])
+    def test_a_plugin_attribute_that_raises_loses_no_scrubbing(
+        self, write: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch, attribute: str
+    ) -> None:
+        def broken(_self: Any) -> Any:
+            raise RuntimeError("no such setting")
+
+        plugin = _MySite()
+        monkeypatch.setattr(_MySite, attribute, property(broken))
+        monkeypatch.setenv("MYSITE_PASSWORD", "variable-pass")
+        write(_TWO_ACCOUNTS)
+        secrets = _observe_secrets(plugin, "full", ("option-pass",)).secrets
+        assert {_STORE1, _STORE2, "option-pass"} <= set(secrets)
+        # Which variables hold the login's details is known only from login_config.
+        assert ("variable-pass" in secrets) == (attribute != "login_config")
+
+    def test_a_text_in_an_array_has_the_kind_of_its_key(self, write: Callable[[str], Path]) -> None:
+        write('[mysite.store1]\nusername = ["alice", "bob"]\npins = ["1234", "$(exit 1)"]\n')
+        redaction = _observe_secrets(_MySite(), "full")
+        assert set(redaction.identifiers) == {"alice", "bob"}
+        assert redaction.secrets == ("1234",)
+
+    def test_a_username_is_an_identifier(self, write: Callable[[str], Path]) -> None:
+        write(_TWO_ACCOUNTS)
+        redaction = _observe_secrets(_MySite(), "full")
+        assert set(redaction.identifiers) == {"alice", "bob"}
+        assert set(redaction.secrets) == {_STORE1, _STORE2}
+
+
+class TestTheEventsOfACommandRunAreScrubbed:
+    """What a plugin passes to ``ctx.observe.log`` and ``ctx.observe.mark``."""
+
+    @staticmethod
+    def _note(tmp_path: Path, text: str, api_key: str = "") -> tuple[str, list[dict[str, Any]]]:
+        """Run the noting command; its events as the file holds them, and as read."""
+        plugin = _NotingSite()
+        plugin.base_url = "https://mysite.example"
+        spec = next(s for s in plugin.get_commands() if s.name == "note")
+        context = MagicMock()
+        context.find_root.return_value.obj = {"observe_mode": "full"}
+        with (
+            patch("graftpunk.observe.context.OBSERVE_BASE_DIR", tmp_path / "observe"),
+            patch("graftpunk.cli.plugin_runtime.format_output"),
+        ):
+            run_plugin_command(plugin, spec, context, text=text, api_key=api_key)
+        (path,) = (tmp_path / "observe").glob("*/*/events.jsonl")
+        written = path.read_text()
+        return written, [json.loads(line) for line in written.splitlines()]
+
+    def test_variables_accounts_and_secret_options_are_scrubbed(
+        self, tmp_path: Path, isolated_config: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("MYSITE_PASSWORD", "variable&pass")
+        path = isolated_config / "accounts.toml"
+        path.write_text(_TWO_ACCOUNTS)
+        path.chmod(0o600)
+        written, (event, mark) = self._note(
+            tmp_path, f"variable&pass {_STORE1} {_STORE2} widget", "option&pass"
+        )
+        said = f"{REDACTED} {REDACTED} {REDACTED} widget {REDACTED}"
+        assert event["event"] == f"sent {REDACTED} {REDACTED} {REDACTED} widget"
+        assert event["text"] == said
+        assert event["encoded"] == said.replace(" ", "+")
+        assert event["nested"] == {"parts": [said, [said]]}
+        assert event["status"] == 200
+        assert mark["label"] == said
+        for secret in ("variable", "option", "store1", "store2"):
+            assert secret not in written
+
+    def test_an_identifier_is_scrubbed_as_a_whole_value(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("MYSITE_USERNAME", "alice")
+        _written, (event, _mark) = self._note(tmp_path, "alice malice")
+        assert event["text"].strip() == f"{REDACTED} malice"
+
+    def test_with_nothing_to_scrub_events_are_written_as_given(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("MYSITE_USERNAME", raising=False)
+        monkeypatch.delenv("MYSITE_PASSWORD", raising=False)
+        _written, (event, mark) = self._note(tmp_path, _STORE1)
+        assert event["event"] == f"sent {_STORE1}"
+        assert event["text"].strip() == mark["label"].strip() == _STORE1
+
+    @pytest.mark.parametrize("kind", ["response headers", "mapping proxy"])
+    def test_data_that_is_a_mapping_but_no_dict_is_scrubbed(
+        self, site: str, tmp_path: Path, kind: str
+    ) -> None:
+        data: Any = MappingProxyType({"Content-Type": f"text/{_STORE1}"})
+        if kind == "response headers":
+            data = requests.get(f"{site}/home", timeout=5).headers
+            data["Content-Type"] = f"text/{_STORE1}"
+        storage = _storage(tmp_path)
+        context = ObservabilityContext(None, storage, "full", redact=Redaction((_STORE1,)))
+        context.log("reply", data)
+        (event,) = storage.read_events()
+        assert event["event"] == "reply"
+        assert event["Content-Type"] == f"text/{REDACTED}"

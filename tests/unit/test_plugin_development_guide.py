@@ -57,7 +57,7 @@ _LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 # installed in the test environment, so `gp myshop ...` has nothing to walk to.
 # `my-shop` is the guide's hyphenated-name example and appears only in prose,
 # which is why it has to be here even though no fenced block names it.
-_PLUGIN_COMMAND_PREFIXES = ("myshop", "my-shop", "myshop-storefront", "shop")
+_PLUGIN_COMMAND_PREFIXES = ("myshop", "mysite", "my-shop", "myshop-storefront", "shop")
 
 
 GP_INVOCATIONS = gp_invocations(GUIDE_TEXT)
@@ -264,12 +264,10 @@ def test_the_login_options_the_guide_names_exist() -> None:
     by ``create_login_fn`` for every generated login command, so the command it
     synthesizes for a throwaway plugin is where they can be pinned.
     """
-    from graftpunk.cli.login_commands import (
-        create_login_fn,
-        resolve_login_callable,
-        resolve_login_fields,
-    )
+    from graftpunk.cli.login_commands import create_login_fn
+    from graftpunk.login_run import resolve_login_callable
     from graftpunk.plugins import LoginConfig, LoginStep, SitePlugin
+    from graftpunk.plugins.login_fields import resolve_login_fields
 
     class _GuidePlugin(SitePlugin):
         site_name = "guideprobe"

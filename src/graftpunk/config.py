@@ -319,13 +319,15 @@ def _build_lazy_field_map() -> dict[str, str]:
     lazy: dict[str, str] = {}
     command_names = workstation_env.load().command_entry_names()
     matched_env_names: set[str] = set()
-    if paths.CONFIG_DIR_ENV in command_names:
-        # Not a field (GraftpunkSettings.config_dir is a property), but a
-        # setting all the same: say "unsupported", not "typo".
-        matched_env_names.add(paths.CONFIG_DIR_ENV)
+    # Not fields (graftpunk.paths reads them), but settings all the same: say
+    # "unsupported", not "typo".
+    for env_name in (paths.CONFIG_DIR_ENV, paths.ACCOUNTS_FILE_ENV):
+        if env_name not in command_names:
+            continue
+        matched_env_names.add(env_name)
         log.warning(
             "workstation_env_command_unsupported_for_field",
-            envvar=paths.CONFIG_DIR_ENV,
+            envvar=env_name,
             hint="command values are unsupported for this setting; "
             "treat as static-only or supply via the real environment",
         )

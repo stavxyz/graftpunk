@@ -1,8 +1,11 @@
 """Base protocols and data classes for session storage backends."""
 
+import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol
+
+from graftpunk.exceptions import StorageError
 
 if TYPE_CHECKING:
     from typing import Any
@@ -195,6 +198,25 @@ def dict_to_metadata(data: dict[str, "Any"]) -> SessionMetadata:
     )
 
 
+def stored_metadata(name: str, stored: bytes) -> SessionMetadata:
+    """The metadata in *stored*, what a store holds for the session *name*.
+
+    Without a usable ``modified_at`` it is broken: :func:`dict_to_metadata` puts the
+    present time there, which would make each read look like a new save.
+
+    Raises:
+        StorageError: *stored* is not whole metadata.
+    """
+    try:
+        data = json.loads(stored)
+        if parse_datetime_iso(data["modified_at"]) is not None:
+            return dict_to_metadata(data)
+        problem = "it does not say when the session was saved"
+    except Exception as exc:  # noqa: BLE001 (it may hold anything)
+        problem = type(exc).__name__
+    raise StorageError(f"The metadata stored for '{name}' is broken: {problem}")
+
+
 class SlotChangedError(Exception):
     """A slot no longer holds what ``load_for_update`` read from it."""
 
@@ -333,6 +355,17 @@ class SessionStorageBackend(Protocol):
 
         Returns:
             SessionMetadata if session exists, None otherwise
+        """
+        ...
+
+    def read_session_metadata(self, name: str) -> SessionMetadata | None:
+        """:meth:`get_session_metadata`, but None only means that there is no session.
+
+        For a caller that must not take a store it could not read for an empty one.
+
+        Raises:
+            StorageError: The metadata could not be read, or is broken
+                (:func:`stored_metadata`).
         """
         ...
 

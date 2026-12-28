@@ -553,3 +553,22 @@ class TestCredentialScrubElsewhere:
         assert result.exit_code == 0, result.output
         (run,) = [p for p in tmp_path.glob("[!.]*/*") if p.is_dir()]
         assert PIN not in (run / "network.har").read_text()
+
+
+def test_a_har_scrub_that_raises_still_scrubs_the_request_body_file(tmp_path: Path) -> None:
+    body = tmp_path / "bodies" / "sent.txt"
+    body.parent.mkdir()
+    body.write_text("p=hunter2-correct-horse")
+    capture = HttpCaptureBackend(
+        requests.Session(), bodies_dir=body.parent, redact=("hunter2-correct-horse",)
+    )
+    entry = {"request": {"url": "https://acme.example", "_postDataFile": "bodies/sent.txt"}}
+
+    with (
+        patch("graftpunk.observe.run.redact_har_entries", side_effect=RuntimeError("odd")),
+        pytest.raises(RuntimeError, match="odd"),
+    ):
+        capture._keep(entry)
+
+    assert body.read_text() == "p=***REDACTED***"
+    assert capture.get_har_entries() == []

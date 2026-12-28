@@ -28,7 +28,7 @@ Example YAML plugin (in ~/.config/graftpunk/plugins/mybank.yaml):
 #   1. Extract LoginStep and LoginConfig into src/graftpunk/plugins/login_types.py
 #      These are standalone frozen dataclasses with no dependencies on other
 #      cli_plugin types. Update imports in login_engine.py, yaml_loader.py,
-#      login_commands.py, and __init__.py accordingly.
+#      login_fields.py, and __init__.py accordingly.
 #   2. Alternatively, extract CommandMeta, command decorator, and introspection
 #      utilities into src/graftpunk/plugins/command_meta.py
 # The LoginStep/LoginConfig extraction is preferred as it creates a cleaner
@@ -1738,7 +1738,7 @@ def _records_legacy_secret(
     carries the record forward as before.
     """
     try:
-        from graftpunk.cli.login_commands import legacy_secret_field_of
+        from graftpunk.plugins.login_fields import legacy_secret_field_of
         from graftpunk.session_migration import is_legacy_secret_slot, records_legacy_secret
 
         return (

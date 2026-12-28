@@ -158,7 +158,7 @@ def test_cli_import_stays_browser_free():
 
     Regression guard for a shipped-breakage class the `import graftpunk` test
     above cannot see: `[project.scripts]` declares `gp` unconditionally, and
-    cli/main.py -> cli/plugin_commands.py -> cli/login_commands.py ->
+    cli/main.py -> cli/plugin_commands.py -> login_run.py ->
     plugins/login_engine.py used to do a MODULE-LEVEL
     `from graftpunk import BrowserSession`. The lazy __getattr__ doesn't help
     there (it only moves where the eager chain fires), so on graftpunk-lite

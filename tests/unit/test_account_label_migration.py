@@ -44,7 +44,7 @@ def _isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fresh_backend) ->
     monkeypatch.chdir(work)
     observe = tmp_path / "observe"
     observe.mkdir()
-    monkeypatch.setattr("graftpunk.cli.login_commands.OBSERVE_BASE_DIR", observe)
+    monkeypatch.setattr("graftpunk.login_run.OBSERVE_BASE_DIR", observe)
     return observe
 
 
@@ -1029,12 +1029,12 @@ class TestElsewhere:
     def test_a_login_the_migration_cannot_affect_lists_nothing(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from graftpunk.cli import login_commands
+        from graftpunk import login_run
 
         calls = []
-        real = login_commands.list_sessions
+        real = login_run.list_sessions
         monkeypatch.setattr(
-            login_commands, "list_sessions", lambda *a, **k: calls.append(1) or real(*a, **k)
+            login_run, "list_sessions", lambda *a, **k: calls.append(1) or real(*a, **k)
         )
         result = invoke_plugin_app(
             _plugin({"username": "#u", "password": "#p"}),
@@ -1275,14 +1275,14 @@ class TestRound3:
         assert "Replaced the account" not in output
 
     def test_a_failed_check_withholds_the_warning(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from graftpunk.cli import login_commands
+        from graftpunk import login_run
 
         _cache_legacy("myshop@work", "829341")
 
         def broken(_plugin_obj: object) -> None:
             raise RuntimeError("field lookup failed")
 
-        monkeypatch.setattr(login_commands, "legacy_secret_field_of", broken)
+        monkeypatch.setattr(login_run, "legacy_secret_field_of", broken)
         result = invoke_plugin_app(
             _plugin(CODE_FIELDS, write=False), ["fmtsite", "login", "--as", "work"], **CODE_CREDS
         )

@@ -127,6 +127,11 @@ class HeldSavesBackend:
         held = self._saves.slots[name]
         return None if held is None else held[1]
 
+    def read_session_metadata(self, name: str) -> SessionMetadata | None:
+        if name not in self._saves.slots:
+            return self._backend.read_session_metadata(name)
+        return self.get_session_metadata(name)
+
     def update_session_metadata(
         self,
         name: str,

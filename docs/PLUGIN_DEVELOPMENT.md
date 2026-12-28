@@ -347,16 +347,17 @@ password's (`email`, `username`, `emailOrPhoneNumber`); the email address of an
 earlier step posted at a path or with field names holding a step word such as
 `login` or `signin`; and with `--wrong-password-first` the
 password of the post marked failed. It scrubs them from `network.har`, the
-request bodies in `bodies/`, `page-source.html`, and `snapshots/`, keeping the
-field names so the digest still finds the login. It leaves any password sent
+request bodies in `bodies/`, `page-source.html`, `snapshots/`, and
+`console.jsonl`, keeping the field names so the digest still finds the login. It leaves any password sent
 by a request that is no credential post (a login a script posts elsewhere, a
 sign-up, a password change); a password under a name without `password`,
 `passwd`, or `pwd` that is not the name of a recorded password input; a
 password under three characters, a boolean one, or a flag word; a password
 that is part of a field name (`pass`), which it replaces only in its request's
 own body; a username that is not an email address (`admin`); the email
-address of an earlier step with no step word (`POST /identify`); a credential post whose body it could not read; and response
-bodies in `bodies/`, `console.jsonl`, and the screenshots. It prints a line
+address of an earlier step with no step word (`POST /identify`); a credential post whose body it could not read; a value
+that `console.jsonl` holds as a number or as an object's key; and response
+bodies in `bodies/` and the screenshots. It prints a line
 when a credential post's body could not be read (not valid JSON, a body file
 it cannot read, or a body not captured). When a recorded page had a password
 field, it always prints a note saying how many values it scrubbed and where
@@ -365,8 +366,8 @@ the run can still hold a password it did not recognise; the note never says the
 run is clean. The note names some of what can remain (a password sent by a
 request that is no credential post, one under a name with no hint that is no
 password input's name, a boolean or under-three-character one, a username that
-is not an email address, and copies in response bodies, `console.jsonl`, and
-the screenshots); docs/HOW_IT_WORKS.md lists the rest. A password that is also
+is not an email address, copies in response bodies and the screenshots, and one that
+`console.jsonl` holds as a number or as an object's key); docs/HOW_IT_WORKS.md lists the rest. A password that is also
 an ordinary word is scrubbed everywhere it appears, URLs included, an email
 address everywhere but the HAR's URL fields, and a numeric password inside
 every number that holds its digits, which leaves such a JSON body invalid. A
@@ -2872,8 +2873,10 @@ session of any block that ends without an exception.
 drops the keys; the login goes on with an empty field. `fill_field` reads the
 field back, retypes when the value is not there, and raises `PluginError` when
 the field is still empty after three attempts. A field that holds something else
-is accepted with a warning, since a site may reformat what is typed. It logs
-neither the value nor its length. A field whose page
+is accepted with a warning, since a site may reformat what is typed. It reads the
+field about 0.4 seconds after it has typed, so a page that redraws its form later than
+that still loses the text: first wait for something the page shows once the form is
+ready. It logs neither the value nor its length. A field whose page
 moves on by itself once the field is full, as some one-time-code boxes do, still
 needs `send_keys`: the read-back would find the field gone.
 
@@ -2922,7 +2925,8 @@ count as identifiers for observe redaction, which keeps their values in a
 run's URLs; none of them names a session. A field named
 anything else, such as `memberNumber` or `userPin`, never names a session, and
 a login with no qualifying field caches the bare plugin name. Name the
-identifier field `username` or `email`, or log in with `--as <label>`. Before
+identifier field `username` or `email`, or log in with `--as <label>` (which also
+chooses the account when the site has [named ones](#several-accounts-of-one-site)). Before
 1.25.0, a field whose name merely contains one of those five words (such as
 `userPin`) could name the session after its value; pass `--as` there.
 
@@ -2944,8 +2948,9 @@ def whoami(self, ctx: CommandContext) -> dict:
 
 ## Secrets and configuration
 
-Credentials come from environment variables. Nothing secret goes in the
-repository, ever.
+Credentials come from environment variables. For several accounts of one site, they
+come from [a file of named accounts](#several-accounts-of-one-site). Nothing secret
+goes in the repository, ever.
 
 For each field name in a `LoginStep`, the login command looks for
 `<SITE_NAME>_<FIELD_NAME>`. The site name is uppercased with hyphens and spaces
@@ -3028,6 +3033,255 @@ shadow the file.
 
 The full design is in
 [docs/rfcs/2026-07-28-workstation-env.md](rfcs/2026-07-28-workstation-env.md).
+
+### Several accounts of one site
+
+The variables above hold one set of sign-in details for each site. To sign in to
+several accounts of one site, give each one a name in the accounts file.
+`gp config accounts edit` creates the file, readable only by you, and opens it:
+
+```toml
+[mysite.store1]
+username = "alice@example.com"
+password = "$(your-secret-tool read mysite/store1)"
+
+[mysite.store2]
+username = "bob@example.com"
+password = "$(your-secret-tool read mysite/store2)"
+```
+
+Then sign in by name, and run commands as either account:
+
+```bash
+gp mysite login --as store1
+gp mysite login --as store2
+gp mysite orders --session mysite@store2
+```
+
+The first login saves the session `mysite@store1`, and the second saves
+`mysite@store2` beside it. Three commands help with the file:
+
+```bash
+gp config accounts list   # each site, its accounts, and which fields they have
+gp config accounts path   # the file in use
+gp config accounts edit   # open it in $VISUAL, else $EDITOR, else vi
+```
+
+`list` prints `[set]` or `[command]` for a field and never its value, and runs no
+command. It also marks what a login could not use: a block whose name belongs to no
+installed plugin, an account name that is not a usable one, a login field that is
+`[missing]`, and a key that is not a login field.
+
+The file is `~/.config/graftpunk/accounts.toml` (in `GRAFTPUNK_CONFIG_DIR` when that
+is set). `GRAFTPUNK_ACCOUNTS_FILE` names another path, in the environment or as a plain
+`gp config` value: a `$(...)` command there is not run, and stops the login. A file that
+others can read logs `accounts_file_permissive_mode`. These are its rules:
+
+- The first part of a block's name is the plugin's `site_name`, and not one of its
+  aliases. The second is the account's name: lowercase letters, digits, `-`, and `_`,
+  with a letter or a digit first.
+- The keys are the login's fields: those in the `LoginStep` entries, or `username`
+  and `password` for a hand-written `login()`. Every field has to be there. A key that
+  is no login field logs `account_unknown_field`.
+- Every value is text in quotes, a number too (`pin = "1234"`).
+- A value that starts with `$(` and ends with `)` is a command. It runs through
+  `/bin/sh` when a login needs it, and at no other time. Its output is the value, less
+  one newline at the end.
+- Any other value is used exactly as written, so `"$(whoami) and more"` is text. So is
+  a command with a space or a newline after it, which the site would get as the
+  password: a text that holds `$(` logs `account_partial_substitution_unsupported`.
+  TOML reads a backslash in double quotes as an escape: write a password that holds
+  one in single quotes (`'back\slash'`).
+- A password that itself starts with `$(` and ends with `)` needs single quotes
+  inside the double ones: `password = "'$(not a command)'"` gives `$(not a command)`.
+  The single quotes are taken off in this case only.
+- Two plugins with the same `session_name` can share accounts: a plugin with no block
+  under its `site_name` uses the one named for its `session_name`.
+- The file is read once for each login. A program that runs for days gets a changed
+  password at its next login.
+
+#### What `--as` does
+
+The accounts file matters to a login only when it is given `--as`:
+
+| Command | The file has no accounts for the site | The file has accounts for the site |
+|---|---|---|
+| `gp mysite login` | Uses the variables, then asks | The same |
+| `gp mysite login --as store2` | The same, and the session is named `mysite@store2` | Uses `store2`, or stops when there is no `store2` |
+| `gp mysite login --as ""` | As without `--as` | Stops |
+
+The last row is for scripts: `--as "$STORE"` with `STORE` unset does not sign in to
+whichever account the variables hold. When the file has accounts for other sites only,
+`--as store2` first says so and lists those sites, so that a misspelled site shows.
+
+Once the site has accounts, a login with `--as` takes every detail from the account.
+It takes nothing from the variables and asks for nothing. It stops with exit status 2,
+before a browser starts, and leaves the saved session as it was, when:
+
+- the account is not in the file (the message lists the ones that are);
+- a field is missing, empty, or not text;
+- a field's command fails or prints nothing;
+- the details are under `[mysite]` with no account name, or under an alias of the
+  plugin;
+- the file cannot be read or is not valid TOML, whatever the site. That includes a
+  `GRAFTPUNK_ACCOUNTS_FILE` that does not exist or is a `$(...)` command in `gp config`.
+
+All fields are checked before the first command runs, so a login that cannot start
+raises no approval prompt of a secret manager. A sign-in that the site refuses exits
+with status 1.
+
+When the site later rejects the session of an account in the file, the advice gp prints
+names the account: `Run: gp mysite login --as store2`.
+
+#### In a container or a CI job
+
+The file does not have to hold a secret. A command can print a variable or read a
+mounted secret, so the file can be part of the image. Give it mode 0600 and the user
+that runs the program as its owner, or each login logs `accounts_file_permissive_mode`:
+
+```toml
+[mysite.store2]
+username = "$(printenv STORE2_USERNAME)"
+password = "$(cat /run/secrets/store2_password)"
+```
+
+A program that keeps the details itself can write a file for one login and point
+`GRAFTPUNK_ACCOUNTS_FILE` at it. A `/dev/fd/N` path works too, for one login: a
+descriptor that was read before stops the next one. When it is a pipe, close the write
+end first: the file is read to its end, so the login waits while the pipe is open.
+
+#### Sign in from a program
+
+`login_account` does what `gp mysite login --as store2` does and returns the name of
+the session it saved:
+
+```python
+from graftpunk import GraftpunkClient, login_account
+
+
+def orders(account: str):
+    name = login_account("mysite", account, headless=True)
+    with GraftpunkClient("mysite", session=name) as client:
+        return client.orders().data
+```
+
+It takes the details from the accounts file only, prints nothing itself, and asks for
+nothing. Its warnings, and the traceback of a login that raised, go to graftpunk's log,
+which is stderr unless the program has configured structlog.
+`headless` overrides `LoginConfig.headless`. Leave it out to keep the plugin's choice. A
+hand-written `login()` that does not take the argument logs `login_headless_ignored`.
+
+A login that does not end with a saved session raises one of four errors. All are
+`LoginError`s, with the `site` and the `account`:
+
+| Error | What happened | What to do |
+|---|---|---|
+| `AccountError` | The account is missing or incomplete, or the file cannot be read. No sign-in was attempted. `field` names the field, when it is one field's problem | Correct the file. Trying again does not help, unless a command failed for a passing reason |
+| `LoginRefusedError` | The login ran and reported failure. `reason` and `url` say why and on which page, when that is known | Read `reason`. Do not repeat it in a loop: a wrong password can lock the account |
+| `LoginInterruptedError` | The login raised or called `sys.exit`, or its session could not be stored. `reason` is `"timeout"`, `"missing_browser"`, or `"other"`, and `original_type` names the original error. A field or a submit button that did not appear in time is a timeout, but not with the Selenium backend, which does not wait for one | Try again later after a timeout, and check the selector in the message if it comes back. Install the browser packages for `"missing_browser"`. Otherwise read graftpunk's log (stderr, unless the program has configured structlog), which has the traceback |
+| `LoginNotSavedError` | The login reported success, but nothing was saved under the account's session, or graftpunk could not confirm that it was | See below |
+
+```python
+import logging
+
+from graftpunk import LoginError, LoginInterruptedError, login_account
+
+
+def try_login(account: str) -> str | None:
+    try:
+        return login_account("mysite", account, headless=True)
+    except LoginInterruptedError as exc:
+        if exc.reason == "timeout":
+            return None  # try again later
+        raise
+    except LoginError as exc:
+        logging.error("no session for %s: %s", exc.account, exc)
+        raise
+```
+
+`LoginNotSavedError` has two messages. "Saved nothing to" means that a hand-written
+`login()` saved its session under another name, or only wrote cookies back to the one
+there was: use `browser_session()` or `cache_login_session(self, session)`. "Could not
+confirm" means that the session store could not be read, before the login or after it.
+The session may well be there, so check the store, and then try again. The command `gp mysite login` exits with status 0
+in these cases, with a warning unless the store could be read again by the end.
+
+A mistake in the call raises something else: `PluginError` for a site that is unknown
+or has no login, `ValueError` for a name that no account can have, and `RuntimeError`
+for a call from a running event loop.
+
+The call blocks until the login has ended, and calls from several threads run one at a
+time. From a coroutine, call it in a thread:
+
+```python
+import asyncio
+
+from graftpunk import login_account
+
+
+async def sign_in(account: str) -> str:
+    return await asyncio.to_thread(login_account, "mysite", account)
+```
+
+A plugin's `login()` may itself sign in to another site this way, directly or, from an
+`async def login()`, through `asyncio.to_thread`. It must not wait for a call made in a
+`threading.Thread` or with `loop.run_in_executor`, nor for one made in a thread or a task
+that an earlier login left running. graftpunk cannot tell such a call from an unrelated
+one, so the two would wait for each other for ever. A call that is
+still running when the login that started it ends can overlap an unrelated login.
+
+#### What a hand-written `login()` changes
+
+A plugin with its own `login()` is handed the account's details like any other. Two
+protections depend on how it signs in:
+
+- **The session saved before is kept until the login reports success** when it signs in
+  through `browser_session()` or `browser_session_sync()`. A `login()` that calls
+  `cache_session` or `cache_login_session` itself replaces it at once, even when it then
+  fails.
+- **A recording of the login (`gp --observe=full mysite login`) is scrubbed by the shape of what was posted**, as
+  that of `gp observe interactive` is, and not by the account's values:
+  `browser_session()` is not given them.
+
+#### What stays out of logs and recordings
+
+graftpunk scrubs a login's secrets from what it prints, logs, and raises, with `--as` or
+without. Every login field is a secret unless its name is an identifier's, such as
+`username` or `email`, and identifiers are shown. A `LoginError` is safe to log with its
+traceback. Four limits hold everywhere:
+
+- A secret shorter than three characters is not scrubbed.
+- The name of the session a login writes is shown whole in its messages, also when a
+  secret is part of it, as when an account is named after its customer number.
+- A secret that the `login()` itself puts into `credentials`, such as a one-time code,
+  is known only once the login has ended. It is not in the error or in the log line about
+  a failure, but it can be in log lines from before.
+- The error output of a failed `$(...)` command goes to the log as it comes, less the
+  account's other secrets, because graftpunk does not know what is secret in it. The
+  error itself gives only the exit status.
+
+What a plugin's own code prints, or logs with the standard library, is not scrubbed
+either. Neither is what a thread writes after the login has ended.
+
+A `gp --observe=full` run of a command is scrubbed of the text values the file holds for
+the site, in all of its accounts. A run you mean to share can still show who the account
+is, and more:
+
+- The session's cookies and tokens stay, and whoever has them is signed in as the
+  account: treat the run like a saved session.
+- An identifier, such as a username or an email address, stays in the URLs. Elsewhere it
+  is replaced only where it stands as a whole value.
+- Response bodies written to `bodies/` are not scrubbed.
+- Only text is scrubbed. A number, or a key of an object, that the plugin logs with
+  `ctx.observe.log()` stays as it is.
+- A `$(...)` value is not scrubbed, since no command is run to learn it.
+- None of the file's values is scrubbed when the file cannot be read, or is not a regular
+  file, such as a `/dev/fd/N` path: reading that would use up what a login needs. The log
+  then has `observe_accounts_unavailable`.
+
+Keep only sign-in details in the file: a URL or a word such as `yes` under a key that is
+no identifier's is replaced wherever it occurs, which spoils the recording. Recordings of `gp http` are not scrubbed of any account's values:
+use `--no-observe` when a request sends one.
 
 ### Resolve a secret by what it is, not by what it is labelled
 
