@@ -322,6 +322,30 @@ class TestWhatTheCommandPrints:
         ]
         assert found == sorted(found)
 
+    @pytest.mark.parametrize(
+        ("ending", "error"),
+        [(False, "Login did not complete for acme"), (RuntimeError("boom"), "Login failed: boom")],
+        ids=["refused", "raised"],
+    )
+    def test_a_token_warning_comes_before_the_error(
+        self, ending: Any, error: str, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from graftpunk.plugins.login_engine import _warn_missing_login_tokens
+        from graftpunk.tokens import Token, TokenConfig
+
+        def login(plugin: SitePlugin) -> bool:
+            tokens = TokenConfig(tokens=(Token.from_cookie("xsrf", "X-XSRF"),))
+            _warn_missing_login_tokens(plugin, tokens, {}, {})
+            if isinstance(ending, Exception):
+                raise ending
+            return ending
+
+        with capture_logs(), pytest.raises(SystemExit):
+            self._run(login, "user_id")
+
+        err = capsys.readouterr().err
+        assert err.index("The login succeeded but did not read token(s) X-XSRF") < err.index(error)
+
     def test_a_slot_the_login_supersedes_is_reported_after_the_session_name(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:

@@ -13,7 +13,7 @@ import requests
 from structlog.testing import capture_logs
 
 from graftpunk import login_run
-from graftpunk.cache import list_sessions
+from graftpunk.cache import cache_session, list_sessions
 from graftpunk.exceptions import StorageError
 from graftpunk.login_run import (
     LoginOutcome,
@@ -25,6 +25,7 @@ from graftpunk.login_run import (
 from graftpunk.plugins import LoginConfig, LoginStep, SitePlugin
 from graftpunk.plugins.login_settle import LoginVerdict, recording_login_verdict
 from graftpunk.tokens import Token, TokenConfig
+from tests.unit.cli_harness import cacheable_browser_session
 from tests.unit.login_doubles import SLOT, Acme, browser, sid
 from tests.unit.test_login_fields import _imported_names
 
@@ -150,6 +151,21 @@ def test_an_unreadable_store_leaves_landed_unknown() -> None:
 def test_the_credentials_are_in_no_repr() -> None:
     prepared = prepare_login(Acme("new", True), {"username": "alice", "password": "hunter2xyz"})
     assert "hunter2xyz" not in repr(prepared)
+
+
+def test_a_pin_an_earlier_release_stored_is_in_no_repr() -> None:
+    # As graftpunk 1.24.0 left them: one slot named after the PIN, and the slot
+    # this login writes recording it as the account.
+    for name in ("acme@pin4417q", "acme"):
+        cache_session(cacheable_browser_session("pin4417q"), name, account_rule=None)
+
+    prepared = prepare_login(Acme("new", True), {"userPin": "pin4417q"})
+
+    assert prepared.migration is not None
+    assert prepared.migration.stale_name == "acme@pin4417q"
+    assert prepared.stored_before is not None
+    assert prepared.stored_before["account_identifier"] == "pin4417q"
+    assert "pin4417q" not in repr(prepared)
 
 
 def test_the_engine_records_missing_tokens_and_prints_nothing(
