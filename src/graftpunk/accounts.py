@@ -121,12 +121,13 @@ def accounts_file_path() -> Path:
     return paths.accounts_path()
 
 
-def read_accounts_file() -> AccountsFile:
+def read_accounts_file(*, warn_mode: bool = True) -> AccountsFile:
     """Read the accounts file (:func:`accounts_file_path`).
 
     The path is opened once and read to its end, so it can name a descriptor. A
-    regular file that others can open logs ``accounts_file_permissive_mode``. The
-    default file not existing is no accounts, and so is an empty file.
+    regular file that others can open logs ``accounts_file_permissive_mode``, unless
+    *warn_mode* is False. The default file not existing is no accounts, and so is an
+    empty file.
 
     Raises:
         AccountError: The file cannot be read, is not UTF-8, or is not valid TOML;
@@ -135,7 +136,7 @@ def read_accounts_file() -> AccountsFile:
             :func:`accounts_file_path` raises it too.
     """
     path = accounts_file_path()
-    data, problem = _read(path)
+    data, problem = _read(path, warn_mode=warn_mode)
     if problem:
         raise AccountError(f"Cannot read the accounts file {path}: {problem}.")
     if data is None:
@@ -146,7 +147,7 @@ def read_accounts_file() -> AccountsFile:
     return AccountsFile(path, blocks)
 
 
-def _read(path: Path) -> tuple[bytes | None, str]:
+def _read(path: Path, *, warn_mode: bool) -> tuple[bytes | None, str]:
     """The bytes of *path*, or None and why not. No reason when it may be absent."""
     try:
         with path.open("rb") as handle:
@@ -165,7 +166,7 @@ def _read(path: Path) -> tuple[bytes | None, str]:
             return None, "it was not read from its start, as with a descriptor used before"
     elif not data and not stat.S_ISCHR(mode):
         return None, "nothing could be read from it, as when it was read before"
-    if stat.S_ISREG(mode) and mode & 0o077:
+    if warn_mode and stat.S_ISREG(mode) and mode & 0o077:
         LOG.warning(
             "accounts_file_permissive_mode",
             path=str(path),
@@ -327,12 +328,13 @@ def has_account(plugin: CLIPluginProtocol, label: str) -> bool:
     """Whether the accounts file has an account *label* for *plugin*.
 
     No command is run. A file that cannot be read has none, and neither has one that
-    reading here would use up for a login.
+    reading here would use up for a login. The file's mode is not reported: whoever
+    asks here may not have used the file.
     """
     if not is_usable(label) or _is_used_up_by_reading(paths.accounts_path()):
         return False
     try:
-        accounts = read_accounts_file()
+        accounts = read_accounts_file(warn_mode=False)
         block = block_for(plugin, accounts)
     except AccountError:
         return False

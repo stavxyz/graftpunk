@@ -382,8 +382,11 @@ def test_has_account(
     monkeypatch.chdir(tmp_path)
     plugin = MySite()
     installed(plugin)
-    write(text)
-    assert has_account(plugin, label) is found
+    write(text).chmod(0o644)
+    with capture_logs() as logs:
+        assert has_account(plugin, label) is found
+    # The mode is for a login to report: the command that asks here did not use the file.
+    assert logs == []
     assert not (tmp_path / "ran").exists()
 
 
