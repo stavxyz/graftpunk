@@ -714,13 +714,15 @@ commands:
         """success_url, timeout, and settle reach the LoginConfig."""
         yaml_file = self._write(
             tmp_path,
-            '  success_url: "*/dashboard*"\n  timeout: 45\n  settle: 2.5\n',
+            '  success_url: "*/dashboard*"\n  timeout: 45\n  settle: 2.5\n'
+            '  bot_check: "One more check"\n',
         )
         config, _commands, _headers = parse_yaml_plugin(yaml_file)
         assert config.login_config is not None
         assert config.login_config.success_url == "*/dashboard*"
         assert config.login_config.timeout == 45.0
         assert config.login_config.settle == 2.5
+        assert config.login_config.bot_check == "One more check"
 
     def test_defaults_when_absent(self, tmp_path: Path) -> None:
         """A login block without the three keys keeps the dataclass defaults."""
@@ -750,6 +752,7 @@ commands:
             ("failure", "[a, b]"),
             ("success", "true"),
             ("wait_for", "3.5"),
+            ("bot_check", "7"),
         ],
     )
     def test_a_non_string_text_key_names_the_file_and_the_key(

@@ -24,21 +24,20 @@ LOG = get_logger(__name__)
 
 _READ_WAIT_S = 5.0
 
-# A frame of another origin throws when its document is read, and is left out.
+# A frame of another origin has no contentDocument to give. A frame that is not laid out
+# is left out: innerText of what is not rendered is its whole text, scripts included.
 # JSON text, because nodriver hands an object back as a handle, by value or not.
 _SHOWN_JS = """(() => {
   const texts = [];
-  const walk = (view) => {
-    try {
-      const body = view.document.body;
-      if (body) texts.push(body.innerText || "");
-    } catch (_) {
-      return;
+  const walk = (page) => {
+    if (!page) return;
+    if (page.body) texts.push(page.body.innerText || "");
+    for (const frame of page.querySelectorAll("iframe, frame")) {
+      if (frame.getClientRects().length) walk(frame.contentDocument);
     }
-    for (let i = 0; i < view.frames.length; i++) walk(view.frames[i]);
   };
-  walk(window);
-  return JSON.stringify({url: window.location.href, text: texts.join("\\n")});
+  walk(document);
+  return JSON.stringify({url: location.href, text: texts.join("\\n")});
 })()"""
 
 
@@ -67,8 +66,8 @@ def _error_for(plugin: SitePlugin, answer: Any) -> PluginError | None:
     LOG.warning("login_blocked_by_bot_check", plugin=plugin.site_name, url=url)
     error = PluginError(
         f"{plugin.site_name} showed a check for bots during the login ('{text}'), at {url}. "
-        "graftpunk does not answer one. Log in again later, in a browser window you can see, "
-        "and answer it there if the site still asks."
+        "graftpunk does not answer one, and trying again at once can make it last. Log in "
+        "again later."
     )
     error._bot_check = True
     return error
@@ -104,13 +103,19 @@ async def bot_check_named_nodriver(plugin: SitePlugin, tab: Any) -> AsyncIterato
 
 @contextlib.contextmanager
 def bot_check_named_selenium(plugin: SitePlugin, driver: Any) -> Iterator[None]:
-    """:func:`bot_check_named_nodriver` for a selenium driver."""
+    """:func:`bot_check_named_nodriver` for a selenium driver.
+
+    The read waits for as long as the page keeps its thread busy: a script timeout does
+    not end a call to a page that does not answer (measured with ChromeDriver 159)."""
     try:
         yield
     except Exception as exc:
         named = None
         if _declared(plugin):
             try:
+                # The login can have left the driver in a frame. What follows closes
+                # the browser, so the frame is not put back.
+                driver.switch_to.default_content()
                 named = _error_for(plugin, driver.execute_script(f"return {_SHOWN_JS}"))
             except Exception as read_exc:  # broad by design: the login's own error stands
                 _read_failed(plugin, read_exc)

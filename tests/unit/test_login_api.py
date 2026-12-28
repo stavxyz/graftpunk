@@ -370,6 +370,15 @@ def test_a_login_that_raises_is_interrupted(raised: Exception, reason: str) -> N
     assert str(raised) in str(error)
 
 
+def test_a_login_stopped_by_a_check_for_bots_says_so() -> None:
+    named = PluginError("a check for bots")
+    named._bot_check = True
+    named.__cause__ = ValueError("no form")
+    error = failed(Site(named))
+    assert isinstance(error, LoginInterruptedError)
+    assert (error.reason, error.original_type) == ("bot_check", "ValueError")
+
+
 def no_node() -> Exception:
     from nodriver.core.connection import ProtocolException
 

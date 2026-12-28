@@ -19,7 +19,7 @@ from structlog.testing import capture_logs
 
 from graftpunk import login_run
 from graftpunk.cache import cache_session, list_sessions
-from graftpunk.exceptions import StorageError
+from graftpunk.exceptions import PluginError, StorageError
 from graftpunk.logging import get_logger
 from graftpunk.login_run import (
     Advisory,
@@ -122,6 +122,14 @@ def test_a_raise_is_reported_as_text() -> None:
 )
 def test_a_timeout_is_named(exc: Exception) -> None:
     assert run(exc).error_reason == "timeout"
+
+
+def test_a_check_for_bots_is_named_with_the_type_the_login_raised() -> None:
+    named = PluginError("a check for bots")
+    named._bot_check = True
+    named.__cause__ = TimeoutError("no form")
+    outcome = run(named)
+    assert (outcome.error_reason, outcome.error_type) == ("bot_check", "TimeoutError")
 
 
 def test_a_missing_browser_package_is_named() -> None:

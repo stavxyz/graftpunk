@@ -121,8 +121,8 @@ def login_account(site: str, account: str, *, headless: bool | None = None) -> s
         LoginRefusedError: The login reported failure. ``reason`` and ``url`` say why and
             on which page, when they are known.
         LoginInterruptedError: The login raised or called ``sys.exit``, or its session
-            could not be stored. ``reason`` tells a timeout and a missing browser package
-            from the rest.
+            could not be stored. ``reason`` tells a timeout, a missing browser package,
+            and a check for bots (``LoginConfig.bot_check``) from the rest.
         LoginNotSavedError: The login reported success, but it saved nothing under the
             account's session, or the store could not be read to confirm that it did.
         PluginError: There is no such site, it has no login, or its plugin cannot be read.

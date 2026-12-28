@@ -458,7 +458,7 @@ def _sign_in(
             verdict,
             migration=prepared.migration,
             error_text=error_text,
-            error_type=type(exc).__name__,
+            error_type=type(_original(exc)).__name__,
             error_reason="missing_browser" if module is not None else interruption_reason(exc),
             missing_module=module or "",
         )
@@ -540,6 +540,14 @@ def _after_success(prepared: PreparedLogin, verdict: LoginVerdict) -> LoginOutco
     return LoginOutcome(
         "ok", verdict, landed=landed, migration=migration, advisories=tuple(say.items)
     )
+
+
+def _original(exc: BaseException) -> BaseException:
+    """What the login raised: *exc*, or what it was raised from when it names a check
+    for bots in place of the login's own error."""
+    if isinstance(exc, PluginError) and exc._bot_check and exc.__cause__ is not None:
+        return exc.__cause__
+    return exc
 
 
 def interruption_reason(exc: BaseException) -> Literal["bot_check", "timeout", "other"]:

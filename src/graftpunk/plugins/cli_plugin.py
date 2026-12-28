@@ -771,8 +771,9 @@ class LoginConfig:
         bot_check: Text the site shows when it checks for bots, such as in place of
             its sign-in form. When the login raises and the page or one of its
             same-origin frames shows the text (case and line breaks do not matter),
-            the login fails with an error that says so and logs
-            ``login_blocked_by_bot_check``. graftpunk does not answer the check. A
+            the login fails with a ``PluginError`` that says so, raised from the
+            login's own error, and logs ``login_blocked_by_bot_check``. graftpunk does
+            not answer the check. A login that returns False is not looked at. A
             hand-written ``login()`` that uses ``browser_session()`` gets this too.
             Empty string (default) looks for nothing.
     """
@@ -1409,7 +1410,9 @@ class SitePlugin:
         Handles browser creation, startup, cookie transfer, caching, and cleanup.
         On success (no exception), transfers cookies and caches session. Under
         ``gp <plugin> login`` it is stored only once ``login()`` succeeds.
-        On exception, quits browser without caching.
+        On exception, quits browser without caching. When the page then shows the
+        text of ``login_config.bot_check``, the exception leaves as the ``__cause__``
+        of a ``PluginError`` that says so.
 
         The session it caches carries the header roles (User-Agent, client
         hints and the other headers the browser sent) captured from the
@@ -1529,7 +1532,9 @@ class SitePlugin:
         Handles browser creation, cookie transfer, caching, and cleanup.
         On success (no exception), transfers cookies and caches session. Under
         ``gp <plugin> login`` it is stored only once ``login()`` succeeds.
-        On exception, quits browser without caching.
+        On exception, quits browser without caching. When the page then shows the
+        text of ``login_config.bot_check``, the exception leaves as the ``__cause__``
+        of a ``PluginError`` that says so.
 
         Note: Unlike browser_session(), this does not navigate to base_url
         before yielding. The caller must navigate manually.
