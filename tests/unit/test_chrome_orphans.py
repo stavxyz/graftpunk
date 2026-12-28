@@ -755,18 +755,20 @@ class TestRemoveStaleTempProfiles:
         assert remove_stale_temp_profiles(ops=_ops(_NO_BROWSERS)) == []
         assert stale.exists()
 
-    def test_a_temp_root_that_is_not_ascii_skips_the_sweep(
-        self, armed: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("shown", ["M-CM-)", "\ufffd\ufffd"], ids=["escaped", "undecodable"])
+    def test_a_live_profile_is_kept_when_ps_garbles_the_temp_root(
+        self, shown: str, armed: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """``ps`` in the C locale prints the live profile's path escaped (M-CM-))."""
+        """In the C locale ``ps`` prints an e acute as ``M-CM-)``."""
         root = tmp_path / "tmp_\u00e9"
         root.mkdir()
         monkeypatch.setattr(tempfile, "gettempdir", lambda: str(root))
         live = _profile_dir(root, "uc_live", age_seconds=7200)
-        escaped = str(live).replace("\u00e9", "M-CM-)")
-        table = _row(4242, 1, _chrome_args(owner=os.getpid(), profile=escaped))
+        stale = _profile_dir(root, "uc_stale", age_seconds=7200)
+        listed = str(live).replace("\u00e9", shown)
+        table = _row(4242, 1, _chrome_args(owner=os.getpid(), profile=listed))
 
-        assert remove_stale_temp_profiles(ops=_ops(table)) == []
+        assert remove_stale_temp_profiles(ops=_ops(table)) == [stale]
         assert live.exists()
 
     def test_an_unavailable_process_table_skips_the_sweep(

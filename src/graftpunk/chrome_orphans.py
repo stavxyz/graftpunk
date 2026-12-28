@@ -643,10 +643,6 @@ def remove_stale_temp_profiles(
     browser's profile out from under it, the sweep skips entirely when the
     temp root itself contains whitespace.
 
-    It skips a temp root that is not ASCII too: outside a UTF-8 locale, ``ps``
-    escapes such a path or its output does not decode, so again no live browser
-    would match.
-
     For the same reason it skips when the process table comes back blank. An
     unreadable table (no ``ps``, a timeout, a non-zero exit) is indistinguishable
     from "nothing is running" by its content alone, and reading it as the latter
@@ -657,14 +653,18 @@ def remove_stale_temp_profiles(
     ``--user-data-dir`` reports the ``/private/var/folders/...`` it resolves to,
     and a live profile must not look unreferenced because of the symlink.
 
+    A directory whose own name ends any listed ``--user-data-dir`` is in use
+    too. Outside a UTF-8 locale ``ps`` escapes a parent directory that is not
+    ASCII, or its output does not decode, and the whole path then matches
+    nothing. A chance match only keeps a directory.
+
     Args:
         older_than_seconds: How old a directory must be to count as abandoned.
         ops: The operating system calls to use.
 
     Returns:
         The directories removed. Empty when the module is disarmed, off POSIX,
-        the temp root contains whitespace or is not ASCII, or the process table
-        is unavailable.
+        the temp root contains whitespace, or the process table is unavailable.
     """
     if not _armed_for("sweep"):
         return []
@@ -673,9 +673,6 @@ def remove_stale_temp_profiles(
     if any(char.isspace() for char in str(temp_root)):
         LOG.debug("stale_profile_sweep_skipped", reason="temp root contains whitespace")
         return []
-    if not str(temp_root).isascii():
-        LOG.debug("stale_profile_sweep_skipped", reason="temp root is not ASCII")
-        return []
 
     ops = ops or DEFAULT_OPS
     table = ops.read_table()
@@ -683,9 +680,9 @@ def remove_stale_temp_profiles(
         LOG.debug("stale_profile_sweep_skipped", reason="process table unavailable")
         return []
 
-    in_use = {
-        os.path.realpath(proc.user_data_dir) for proc in _parse_table(table) if proc.user_data_dir
-    }
+    listed = [proc.user_data_dir for proc in _parse_table(table) if proc.user_data_dir]
+    in_use = {os.path.realpath(path) for path in listed}
+    names_in_use = {Path(path).name for path in listed}
     try:
         candidates = sorted(
             path
@@ -698,7 +695,7 @@ def remove_stale_temp_profiles(
 
     removed = []
     for path in candidates:
-        if os.path.realpath(str(path)) in in_use:
+        if path.name in names_in_use or os.path.realpath(str(path)) in in_use:
             continue
         try:
             age = time.time() - path.stat().st_mtime

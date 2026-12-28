@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **On macOS, Chrome no longer raises a "Keychain Not Found" dialog under a HOME that has no default keychain** (a scratch HOME in a test, a service account). A nodriver or stealth Selenium launch there now passes `--use-mock-keychain`, as ChromeDriver already did for plain Selenium (`use_stealth=False`). With a default keychain, or when macOS gives no answer, graftpunk does not add the switch. Under the switch, a profile you keep has its cookies encrypted with a fixed key, so they are not protected on disk, and it has to sign in again once the HOME has a default keychain.
-- **A command line in `ps` output that does not decode no longer fails a browser launch.** The sweep of old temp profiles is skipped when the temp directory's path is not ASCII, because `ps` may not print such a path as it is, and a live browser's profile would look unused.
+- **`ps` output that does not decode no longer skips the cleanup before a launch.** It also made one kind of launch fail: plain Selenium with chromedriver in a session of its own (in `gp`, or after `install_termination_cleanup()`). The sweep of old temp profiles now also keeps a directory when its name alone matches a listed browser's profile, because `ps` can garble the rest of a path that is not ASCII.
 
 ## [1.48.3] - 2026-12-27
 
