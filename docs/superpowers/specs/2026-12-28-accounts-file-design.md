@@ -62,7 +62,7 @@ password = "$(your-secret-tool read mysite/store2)"
 ```
 
 - The first name is the plugin's `site_name`, not an alias of it. The second is the account name, with the rule `--as` already has (`[a-z0-9][a-z0-9_-]*`).
-- The keys are the plugin's login fields. A value is text. One that is wholly `$(...)` is a command, run through `/bin/sh` when a login needs it and at no other time. Any other value is used exactly as TOML gives it, quotes and spaces included. A password that is itself wholly `$(...)` is written with single quotes inside the string (`"'$(x)'"`), and only then are those quotes removed.
+- The keys are the plugin's login fields. A value is text. One that is wholly `$(...)` is a command, run through `/bin/sh` when a login needs it and at no other time. Any other value is used exactly as TOML gives it, quotes and spaces included. A password that is itself wholly `$(...)` is written with single quotes inside the string (`"'$(x)'"`), and only then are those quotes removed: the same test for "wholly a command" is applied to the text inside them.
 - Two plugins that share one saved session (the same `session_name`) can share accounts: when a plugin has no block of its own under `site_name`, the block named for its `session_name` is used.
 - A block named for an alias stops an `--as` login of that plugin, and the message gives the name to use. `gp config accounts list` marks a block that belongs to no installed plugin.
 - The file is read, and its commands are run, once for each login. A program that runs for days gets a changed password at its next login, and a path or a descriptor used twice never gives the first file's accounts. A regular file whose mode is open to others logs a warning, as for the env file.
@@ -120,7 +120,7 @@ session_name = login_account("mysite", "store2", headless=True)
 ```
 
 - It does what the command does, with the same code: the account's credentials, the target session, the saved session kept until the login reports success (for the saves graftpunk holds, see below), and the legacy slot handling. It returns the name of the saved session, for `GraftpunkClient`.
-- graftpunk itself never prompts and never prints here. The generated login's console warning about tokens it did not read (`login_engine._warn_missing_login_tokens`) prints today, so for this call it must go to the log only, where `login_tokens_missing` already carries it. What a plugin's own `login()` does is the plugin's.
+- graftpunk itself never prompts and never prints here. The generated login's console warning about tokens it did not read (`login_engine._warn_missing_login_tokens`) prints today. The engine will instead log it (`login_tokens_missing`, as now) and record it on the verdict it already reports through (`LoginVerdict`); the command prints it from there, so the engine never needs to know its caller. What a plugin's own `login()` does is the plugin's.
 - A login that does not end with a saved session raises a `LoginError`, always one of these four, so that a program can tell what to do next:
   - `AccountError`: the account is missing or incomplete, or the file cannot be read. No sign-in was attempted.
   - `LoginRefusedError`: the login reported failure (it returned False). It carries the reason and the page, when they are known.
@@ -133,7 +133,9 @@ session_name = login_account("mysite", "store2", headless=True)
 
 The shared part moves out of `cli/login_commands.py` into a module of its own, which the command and the call both use. The command keeps the prompts, the messages, and the exit statuses.
 
-> **Design note (2026-12-28):** Two boundaries of that module are fixed. It never imports from `graftpunk.cli`, so the rules it needs (a plugin's login fields, its login callable, `SECRET_KEYWORDS`, and `known_credentials`) move with it. It returns what happened, advisories included, as data: the command prints it, and the call turns it into a returned name or an error.
+> **Design note (2026-12-28):** Two boundaries of that module are fixed. It never imports from `graftpunk.cli`, so the rules it needs (a plugin's login fields, its login callable, `SECRET_KEYWORDS`, and `known_credentials`) move out of `cli` with it, into a small module of their own with no login or browser code, since the config commands, the error display, and the observe scrub use them without running a login. It returns what happened, advisories included, as data: the command prints it, and the call turns it into a returned name or an error.
+>
+> It works in two steps, so that the command's messages stay where they are today. The first prepares: the target session and the legacy slot handling, with their messages. The second signs in and returns the outcome. The command prints between the two; the call runs both.
 
 ## A plugin with its own `login()`
 
@@ -146,7 +148,7 @@ The documentation of `login_account` says both. Changing them is not part of thi
 
 ## Keeping secrets out of logs
 
-"Secret" here is every login field that `session_identity.is_identifier_field` does not name as an identifier, the rule observe runs are already scrubbed by (`Redaction.from_credentials`), so a `pin` or a one-time code counts; the narrower `SECRET_KEYWORDS` only decides which prompts are masked. An account's identifier, such as a username or an email address, is recorded, printed, and logged as today.
+"Secret" here is every login field that `session_identity.is_identifier_field` does not name as an identifier, the rule observe runs are already scrubbed by (`Redaction.from_credentials`), so a `pin` or a one-time code counts; the narrower `SECRET_KEYWORDS` keeps its present uses (masked prompts, the `gp config set` warning, and the legacy slot rule). An account's identifier, such as a username or an email address, is recorded, printed, and logged as today.
 
 - No listing holds any value, secret or not.
 - No log line or error holds a secret. This is partly new: the login command prints and logs a failed login's exception text, its traceback, and an unexpected return value as they come. They are scrubbed of the login's secrets, for logins with and without `--as`. Two limits stay as they are: values shorter than three characters are not scrubbed, and a failed command's error output is logged as it comes, since graftpunk has no value to look for. The raised `AccountError` gives only the command's exit status.
