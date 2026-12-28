@@ -1006,11 +1006,11 @@ class TestPdfDrawsWholeWhat1420DrewWhole:
         assert b" 5.00 Tf" in content or b" 6.00 Tf" in content
 
 
-def test_importing_graftpunk_does_not_load_the_pdf_library() -> None:
+def test_importing_graftpunk_or_its_cli_does_not_load_the_pdf_library() -> None:
     """fpdf2, with PIL and fontTools behind it, was loaded by every program that
-    imported graftpunk, at about 23 MiB each; only a PDF export needs it."""
+    imported graftpunk, `gp` included, at about 23 MiB each; only a PDF export needs it."""
     code = (
-        "import sys, graftpunk, graftpunk.plugins.export\n"
+        "import sys, graftpunk, graftpunk.plugins.export, graftpunk.cli.main\n"
         "print([m for m in ('fpdf', 'PIL', 'fontTools') if m in sys.modules])"
     )
     result = subprocess.run(  # noqa: S603
