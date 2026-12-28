@@ -494,7 +494,7 @@ gp plugin add-command mybank --from-run mybank --command "statements=GET /api/st
 |:---------|:--------|:------------|
 | `GRAFTPUNK_STORAGE_BACKEND` | `local` | Storage: `local`, `supabase`, or `s3` |
 | `GRAFTPUNK_CONFIG_DIR` | `~/.config/graftpunk` | Config, sessions, plugins, workstation env file, accounts file and encryption key location. Read from the real environment only (not from a `.env`); empty counts as unset |
-| `GRAFTPUNK_ACCOUNTS_FILE` | _(`accounts.toml` in the config directory)_ | Path of the [accounts file](#several-accounts-of-one-site). Read from the environment |
+| `GRAFTPUNK_ACCOUNTS_FILE` | _(`accounts.toml` in the config directory)_ | Path of the [accounts file](#several-accounts-of-one-site). Read from the environment or a plain `gp config` value; a `$(...)` command is not supported and stops an `--as` login |
 | `GRAFTPUNK_SESSION_TTL_HOURS` | `720` | Session lifetime (30 days) |
 | `GRAFTPUNK_SESSION_FORMAT` | `pickle` | Format of a newly saved session: `pickle` or `record` (JSON: reading it constructs no class the stored bytes name, and graftpunk-lite writes a browser session's record back, which it cannot do for its pickle). A session that cannot be a record is saved as a pickle with a warning |
 | `GRAFTPUNK_LOG_LEVEL` | `WARNING` | Logging verbosity |

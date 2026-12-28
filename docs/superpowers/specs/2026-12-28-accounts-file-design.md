@@ -19,7 +19,7 @@ validated:
 
 # Named accounts in a separate file
 
-Issue: #419. Status: awaiting the owner's approval. Target release: 1.49.0.
+Issue: #419. Status: approved by the owner on 2026-12-28, built in #422. Target release: 1.49.0.
 
 ## Intent
 
@@ -151,7 +151,7 @@ The documentation of `login_account` says both. Changing them is not part of thi
 "Secret" here is every login field that `session_identity.is_identifier_field` does not name as an identifier, the rule observe runs are already scrubbed by (`Redaction.from_credentials`), so a `pin` or a one-time code counts; the narrower `SECRET_KEYWORDS` keeps its present uses (masked prompts, the `gp config set` warning, and the legacy slot rule). An account's identifier, such as a username or an email address, is recorded, printed, and logged as today.
 
 - No listing holds any value, secret or not.
-- No log line or error holds a secret. This is partly new: the login command prints and logs a failed login's exception text, its traceback, and an unexpected return value as they come. They are scrubbed of the login's secrets, for logins with and without `--as`. Some limits stay as they are: values shorter than three characters are not scrubbed, and a failed command's error output is logged as it comes, since graftpunk has no value to look for. What a plugin's own code prints, or logs with the standard library, is not scrubbed. Neither is what a thread that outlives the login writes. The raised `AccountError` gives only the command's exit status.
+- No log line or error holds a secret. This is partly new: the login command prints and logs a failed login's exception text, its traceback, and an unexpected return value as they come. They are scrubbed of the login's secrets, for logins with and without `--as`. Some limits stay as they are: values shorter than three characters are not scrubbed, a message gives the name of the login's session whole even when a secret is part of it, and a failed command's error output is logged as it comes, since graftpunk has no value to look for. What a plugin's own code prints, or logs with the standard library, is not scrubbed. Neither is what a thread that outlives the login writes. The raised `AccountError` gives only the command's exit status.
 - A run of a command that is not a login is scrubbed of the text values of every account of that site. A command value is not run for this, so it is not known there, as today.
 
 > **Design note (2026-12-28):** The shared login registers its secrets once, for its whole duration, with the scoped scrub that exists (`graftpunk.logging.log_secrets`), and the text it gives to the console or to an error goes through the same redaction. No log line in the login engine has to remember this.

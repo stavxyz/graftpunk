@@ -3068,12 +3068,14 @@ gp config accounts edit   # open it in $VISUAL, else $EDITOR, else vi
 ```
 
 `list` prints `[set]` or `[command]` for a field and never its value, and runs no
-command. It also marks what a login could not use, such as a block
-whose name belongs to no installed plugin.
+command. It also marks what a login could not use: a block whose name belongs to no
+installed plugin, an account name that is not a usable one, a login field that is
+`[missing]`, and a key that is not a login field.
 
 The file is `~/.config/graftpunk/accounts.toml` (in `GRAFTPUNK_CONFIG_DIR` when that
-is set). `GRAFTPUNK_ACCOUNTS_FILE` names another path. A file that others can read
-logs `accounts_file_permissive_mode`. These are its rules:
+is set). `GRAFTPUNK_ACCOUNTS_FILE` names another path, in the environment or as a plain
+`gp config` value: a `$(...)` command there is not run, and stops the login. A file that
+others can read logs `accounts_file_permissive_mode`. These are its rules:
 
 - The first part of a block's name is the plugin's `site_name`, and not one of its
   aliases. The second is the account's name: lowercase letters, digits, `-`, and `_`,
@@ -3085,7 +3087,9 @@ logs `accounts_file_permissive_mode`. These are its rules:
 - A value that starts with `$(` and ends with `)` is a command. It runs through
   `/bin/sh` when a login needs it, and at no other time. Its output is the value, less
   one newline at the end.
-- Any other value is used exactly as written, so `"$(whoami) and more"` is text.
+- Any other value is used exactly as written, so `"$(whoami) and more"` is text. So is
+  a command with a space or a newline after it, which the site would get as the
+  password: a text that holds `$(` logs `account_partial_substitution_unsupported`.
   TOML reads a backslash in double quotes as an escape: write a password that holds
   one in single quotes (`'back\slash'`).
 - A password that itself starts with `$(` and ends with `)` needs single quotes
@@ -3120,16 +3124,20 @@ before a browser starts, and leaves the saved session as it was, when:
 - the details are under `[mysite]` with no account name, or under an alias of the
   plugin;
 - the file cannot be read or is not valid TOML, whatever the site. That includes a
-  `GRAFTPUNK_ACCOUNTS_FILE` that does not exist.
+  `GRAFTPUNK_ACCOUNTS_FILE` that does not exist or is a `$(...)` command in `gp config`.
 
 All fields are checked before the first command runs, so a login that cannot start
 raises no approval prompt of a secret manager. A sign-in that the site refuses exits
 with status 1.
 
+When the site later rejects the session of an account in the file, the advice gp prints
+names the account: `Run: gp mysite login --as store2`.
+
 #### In a container or a CI job
 
 The file does not have to hold a secret. A command can print a variable or read a
-mounted secret, so the file can be part of the image:
+mounted secret, so the file can be part of the image. Give it mode 0600 and the user
+that runs the program as its owner, or each login logs `accounts_file_permissive_mode`:
 
 ```toml
 [mysite.store2]
@@ -3139,7 +3147,8 @@ password = "$(cat /run/secrets/store2_password)"
 
 A program that keeps the details itself can write a file for one login and point
 `GRAFTPUNK_ACCOUNTS_FILE` at it. A `/dev/fd/N` path works too, for one login: a
-descriptor that was read before stops the next one.
+descriptor that was read before stops the next one. When it is a pipe, close the write
+end first: the file is read to its end, so the login waits while the pipe is open.
 
 #### Sign in from a program
 
@@ -3191,10 +3200,10 @@ def try_login(account: str) -> str | None:
 ```
 
 `LoginNotSavedError` has two messages. "Saved nothing to" means that a hand-written
-`login()` saved its session under another name: use `browser_session()` or
-`cache_login_session(self, session)`. "Could not confirm" means that the session store
-could not be read, before the login or after it. The session may well be there, so
-check the store, and then try again. The command `gp mysite login` exits with status 0
+`login()` saved its session under another name, or only wrote cookies back to the one
+there was: use `browser_session()` or `cache_login_session(self, session)`. "Could not
+confirm" means that the session store could not be read, before the login or after it.
+The session may well be there, so check the store, and then try again. The command `gp mysite login` exits with status 0
 in these cases, with a warning unless the store could be read again by the end.
 
 A mistake in the call raises something else: `PluginError` for a site that is unknown
@@ -3239,9 +3248,14 @@ protections depend on how it signs in:
 graftpunk scrubs a login's secrets from what it prints, logs, and raises, with `--as` or
 without. Every login field is a secret unless its name is an identifier's, such as
 `username` or `email`, and identifiers are shown. A `LoginError` is safe to log with its
-traceback. Two limits hold everywhere:
+traceback. Four limits hold everywhere:
 
 - A secret shorter than three characters is not scrubbed.
+- The name of the session a login writes is shown whole in its messages, also when a
+  secret is part of it, as when an account is named after its customer number.
+- A secret that the `login()` itself puts into `credentials`, such as a one-time code,
+  is known only once the login has ended. It is not in the error or in the log line about
+  a failure, but it can be in log lines from before.
 - The error output of a failed `$(...)` command goes to the log as it comes, less the
   account's other secrets, because graftpunk does not know what is secret in it. The
   error itself gives only the exit status.
@@ -3253,12 +3267,17 @@ A `gp --observe=full` run of a command is scrubbed of the text values the file h
 the site, in all of its accounts. A run you mean to share can still show who the account
 is, and more:
 
+- The session's cookies and tokens stay, and whoever has them is signed in as the
+  account: treat the run like a saved session.
 - An identifier, such as a username or an email address, stays in the URLs. Elsewhere it
   is replaced only where it stands as a whole value.
 - Response bodies written to `bodies/` are not scrubbed.
 - Only text is scrubbed. A number, or a key of an object, that the plugin logs with
   `ctx.observe.log()` stays as it is.
 - A `$(...)` value is not scrubbed, since no command is run to learn it.
+- None of the file's values is scrubbed when the file cannot be read, or is not a regular
+  file, such as a `/dev/fd/N` path: reading that would use up what a login needs. The log
+  then has `observe_accounts_unavailable`.
 
 Keep only sign-in details in the file: a URL or a word such as `yes` under a key that is
 no identifier's is replaced wherever it occurs, which spoils the recording. Recordings of `gp http` are not scrubbed of any account's values:

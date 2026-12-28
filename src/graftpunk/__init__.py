@@ -134,7 +134,8 @@ def login_account(site: str, account: str, *, headless: bool | None = None) -> s
         original error. When the login raised, graftpunk's log has that error's
         traceback without the secrets, but not where a ``sys.exit`` was called. An
         unexpected error while the account was read is logged by its type and where it
-        was raised. A secret shorter than three characters is not recognized.
+        was raised. A secret shorter than three characters is not recognized, and the name
+        of the account's session is given whole, also when a secret is part of it.
     """
     # Imported here: importing graftpunk loads no login code.
     from graftpunk.login_api import login_account as run_login
