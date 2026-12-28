@@ -32,7 +32,7 @@ GP_ACCOUNT_ATTR = "_gp_account_identifier"
 GP_SESSION_NAME_ATTR = "_gp_session_name"
 
 # One side of a session name: today's rule, unchanged.
-_PART_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+_PART_RE = re.compile(r"[a-z0-9][a-z0-9_-]*\Z")
 
 #: A credential field is an account identifier only when its name, lower-cased
 #: with "_", "-", "." and spaces removed, is exactly one of these. Every other
