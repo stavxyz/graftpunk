@@ -217,6 +217,22 @@ def mock_keychain_switches(request: pytest.FixtureRequest, monkeypatch: pytest.M
     return expected
 
 
+@pytest.fixture
+def keychain_check_threads(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The thread of each keychain check, which must not be an event loop's."""
+    from graftpunk import chrome_orphans
+
+    threads: list[int] = []
+    check = chrome_orphans.mock_keychain_args
+
+    def recorded() -> list[str]:
+        threads.append(threading.get_ident())
+        return check()
+
+    monkeypatch.setattr(chrome_orphans, "mock_keychain_args", recorded)
+    return threads
+
+
 _BROWSER_EXECUTABLE_MARKERS = ("chrome", "chromium")
 
 

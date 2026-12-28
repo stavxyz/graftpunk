@@ -283,6 +283,24 @@ class TestTheMockKeychain:
             ("default_keychain_unknown", "debug")
         ]
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX only: runs a shell script")
+    def test_a_keychain_path_that_does_not_decode_is_a_keychain(
+        self, security: Callable[[str], None]
+    ) -> None:
+        security(r"printf '/Users/\377/login.keychain-db\n'")
+
+        assert _default_keychain_missing() is False
+
+    @pytest.mark.skipif(sys.platform != "darwin", reason="macOS only: runs the real security")
+    def test_macos_finds_no_keychain_in_an_empty_home(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = tmp_path / "empty"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+
+        assert _default_keychain_missing() is True
+
 
 class TestIsArmed:
     """The public read of the switch, for the modules that consult it."""
@@ -444,6 +462,21 @@ class TestListChromeProcesses:
             assert list_chrome_processes() == []
 
         assert [e["event"] for e in logs] == ["chrome_process_table_unavailable"]
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX only: runs a shell script")
+    def test_a_command_line_that_does_not_decode_does_not_hide_the_others(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ps = tmp_path / "ps"
+        ps.write_text(
+            "#!/bin/sh\n"
+            r"printf '7 1 /bin/\377\n4242 1 chrome --remote-debugging-port=9222\n'"
+            "\n"
+        )
+        ps.chmod(0o755)
+        monkeypatch.setattr(chrome_orphans, "_PS_ARGV", [str(ps)])
+
+        assert [p.pid for p in list_chrome_processes()] == [4242]
 
 
 class TestFindOrphans:
@@ -721,6 +754,20 @@ class TestRemoveStaleTempProfiles:
 
         assert remove_stale_temp_profiles(ops=_ops(_NO_BROWSERS)) == []
         assert stale.exists()
+
+    def test_a_temp_root_that_is_not_ascii_skips_the_sweep(
+        self, armed: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``ps`` in the C locale prints the live profile's path escaped (M-CM-))."""
+        root = tmp_path / "tmp_\u00e9"
+        root.mkdir()
+        monkeypatch.setattr(tempfile, "gettempdir", lambda: str(root))
+        live = _profile_dir(root, "uc_live", age_seconds=7200)
+        escaped = str(live).replace("\u00e9", "M-CM-)")
+        table = _row(4242, 1, _chrome_args(owner=os.getpid(), profile=escaped))
+
+        assert remove_stale_temp_profiles(ops=_ops(table)) == []
+        assert live.exists()
 
     def test_an_unavailable_process_table_skips_the_sweep(
         self, armed: None, temp_root: Path

@@ -1125,7 +1125,10 @@ class TestNoDriverBackendOrphanCleanup:
 
     @pytest.mark.parametrize("configured", [[], ["--lang=en-US"]])
     async def test_the_mock_keychain_is_used_only_on_macos_without_a_keychain(
-        self, mock_keychain_switches: int, configured: list[str]
+        self,
+        mock_keychain_switches: int,
+        keychain_check_threads: list[int],
+        configured: list[str],
     ) -> None:
         started: list = []
         backend = NoDriverBackend(browser_args=configured)
@@ -1134,6 +1137,8 @@ class TestNoDriverBackendOrphanCleanup:
             await backend._start_async()
 
         assert started[0]["browser_args"].count("--use-mock-keychain") == mock_keychain_switches
+        [checked_on] = keychain_check_threads
+        assert checked_on != threading.get_ident()
 
     async def test_a_configured_mock_keychain_is_passed_once(
         self, mock_keychain_switches: int

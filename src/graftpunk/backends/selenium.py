@@ -31,7 +31,7 @@ from graftpunk.browser_launch import (
     release_selenium_processes,
 )
 from graftpunk.chrome import chromedriver_version, get_chrome_version, no_chromedriver_error
-from graftpunk.chrome_orphans import mock_keychain_args, owner_switch
+from graftpunk.chrome_orphans import owner_switch
 from graftpunk.exceptions import BrowserError
 from graftpunk.logging import get_logger
 
@@ -270,9 +270,6 @@ class SeleniumBackend:
         # Window size from options or default
         window_size = self._options.get("window_size", "800,600")
         chrome_options.add_argument(f"--window-size={window_size}")
-
-        for switch in mock_keychain_args():
-            chrome_options.add_argument(switch)
 
         # The stealth path's rule (#335): with graftpunk's termination handlers
         # installed, chromedriver starts in a session of its own through

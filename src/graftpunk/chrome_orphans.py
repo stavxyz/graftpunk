@@ -136,6 +136,7 @@ def _default_keychain_missing() -> bool:
             _DEFAULT_KEYCHAIN_ARGV,
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=_KEYCHAIN_TIMEOUT_S,
             check=False,
         )
@@ -156,6 +157,10 @@ def mock_keychain_args() -> list[str]:
     Without a default keychain (a scratch HOME, a service account) Chrome puts
     a "Keychain Not Found" dialog on the screen. With one, the switch would
     make a profile's cookies unreadable, since the keychain holds their key.
+
+    For the launches that build Chrome's command line themselves: nodriver's
+    and undetected-chromedriver's. A plain Selenium launch does not need it,
+    because ChromeDriver always passes the switch to the Chrome it starts.
 
     Asked at every launch and not remembered: HOME can change, and a keychain
     can be created, within one process. It runs a short subprocess, so an
@@ -191,6 +196,7 @@ def _read_ps_table() -> str:
             _PS_ARGV,
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=_PS_TIMEOUT_S,
             check=False,
         )
@@ -637,6 +643,10 @@ def remove_stale_temp_profiles(
     browser's profile out from under it, the sweep skips entirely when the
     temp root itself contains whitespace.
 
+    It skips a temp root that is not ASCII too: outside a UTF-8 locale, ``ps``
+    escapes such a path or its output does not decode, so again no live browser
+    would match.
+
     For the same reason it skips when the process table comes back blank. An
     unreadable table (no ``ps``, a timeout, a non-zero exit) is indistinguishable
     from "nothing is running" by its content alone, and reading it as the latter
@@ -653,7 +663,8 @@ def remove_stale_temp_profiles(
 
     Returns:
         The directories removed. Empty when the module is disarmed, off POSIX,
-        the temp root contains whitespace, or the process table is unavailable.
+        the temp root contains whitespace or is not ASCII, or the process table
+        is unavailable.
     """
     if not _armed_for("sweep"):
         return []
@@ -661,6 +672,9 @@ def remove_stale_temp_profiles(
     temp_root = Path(tempfile.gettempdir())
     if any(char.isspace() for char in str(temp_root)):
         LOG.debug("stale_profile_sweep_skipped", reason="temp root contains whitespace")
+        return []
+    if not str(temp_root).isascii():
+        LOG.debug("stale_profile_sweep_skipped", reason="temp root is not ASCII")
         return []
 
     ops = ops or DEFAULT_OPS

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -800,7 +801,7 @@ class TestBrowserExtractionHygiene:
 
     @pytest.mark.asyncio
     async def test_the_shared_switches_reach_nodriver_start(
-        self, mock_keychain_switches: int
+        self, mock_keychain_switches: int, keychain_check_threads: list[int]
     ) -> None:
         from graftpunk.chrome_orphans import base_browser_args
         from graftpunk.tokens import _extract_tokens_browser
@@ -817,6 +818,8 @@ class TestBrowserExtractionHygiene:
             )
 
         (kwargs,) = started
+        [checked_on] = keychain_check_threads
+        assert checked_on != threading.get_ident()
         assert kwargs["browser_args"] == base_browser_args()
         assert kwargs["browser_args"].count("--use-mock-keychain") == mock_keychain_switches
 

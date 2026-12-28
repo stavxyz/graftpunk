@@ -6,6 +6,7 @@ import asyncio
 import os
 import signal
 import sys
+import threading
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -802,7 +803,7 @@ class TestObserveBrowserHygiene:
 
     @pytest.mark.asyncio
     async def test_the_shared_switches_reach_nodriver_start(
-        self, tmp_path: Path, mock_keychain_switches: int
+        self, tmp_path: Path, mock_keychain_switches: int, keychain_check_threads: list[int]
     ) -> None:
         from graftpunk.chrome_orphans import base_browser_args
         from graftpunk.cli.observe_browser import setup_observe_session
@@ -831,6 +832,8 @@ class TestObserveBrowserHygiene:
             )
 
         (kwargs,) = started
+        [checked_on] = keychain_check_threads
+        assert checked_on != threading.get_ident()
         assert kwargs["browser_args"] == base_browser_args()
         assert kwargs["browser_args"].count("--use-mock-keychain") == mock_keychain_switches
 
