@@ -471,7 +471,7 @@ def parse_yaml_plugin(
         # The text keys have the same hole the numbers do: LoginConfig checks them
         # with .strip(), which a number or a list answers with an AttributeError
         # naming neither the file nor the key.
-        for key in ("url", "failure", "success", "success_url", "wait_for"):
+        for key in ("url", "failure", "success", "success_url", "wait_for", "bot_check"):
             if key in login_block and not isinstance(login_block[key], str):
                 raise PluginError(
                     f"Plugin '{filepath}': login.{key} must be a string, got {login_block[key]!r}."
@@ -501,6 +501,7 @@ def parse_yaml_plugin(
                 failure=login_block.get("failure", ""),
                 success=login_block.get("success", ""),
                 success_url=login_block.get("success_url", ""),
+                bot_check=login_block.get("bot_check", ""),
                 headless=headless,
                 **numbers,
             )

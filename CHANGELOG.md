@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.50.0] - 2026-12-28
+
+This is a minor release: a plugin can name the text its site shows when it checks for bots, and a login that such a check stopped then says so.
+
+### Upgrading
+
+1. **Nothing changes until a plugin sets `bot_check`.** Code that handles every value of `LoginInterruptedError.reason` has one more, `"bot_check"`.
+2. **A CLI install does not upgrade itself.** Run `uv tool upgrade graftpunk`, `pipx upgrade graftpunk`, or `pip install -U graftpunk`. On graftpunk-lite, use the same commands with `graftpunk-lite`. The `/graftpunk:graft` skill is 0.1.48, for the guide's new section.
+
+### Added
+
+- **`LoginConfig.bot_check`** (`login.bot_check` in YAML): text a site shows when it checks for bots, such as in place of its sign-in form. A login that raises while the page shows it fails with an error that says so and logs the warning `login_blocked_by_bot_check`, and `LoginInterruptedError.reason` is `"bot_check"`. graftpunk does not answer such a check.
+- `scripts/accounts_login_check.py` also signs in to a page that shows such a check, in Chrome.
+
 ## [1.49.0] - 2026-12-28
 
 This is a minor release: a site can have several named accounts, each with its own sign-in details. `gp <site> login --as <name>` and `graftpunk.login_account(site, name)` sign in to one. A failed login no longer shows its secrets.

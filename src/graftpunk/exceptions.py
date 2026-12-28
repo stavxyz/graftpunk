@@ -109,6 +109,8 @@ class PluginError(GraftpunkError):
     # Set on one that says a wait ran out (login_run.is_timeout). A subclass or a
     # TimeoutError as its cause would change what callers of the wait have caught so far.
     _timed_out: bool = False
+    # Set on one that says the site showed a check for bots (plugins/login_bot_check.py).
+    _bot_check: bool = False
 
 
 class CommandError(PluginError):
@@ -272,7 +274,8 @@ class LoginInterruptedError(LoginError):
 
     Attributes:
         reason: ``"timeout"``, ``"missing_browser"`` (the browser packages are not
-            installed), or ``"other"``.
+            installed), ``"bot_check"`` (the page showed the text the plugin declares as
+            ``LoginConfig.bot_check``), or ``"other"``.
         original_type: The name of the original error's type. Empty when there was
             none: a missing browser package can be found before the login starts.
     """
@@ -283,7 +286,7 @@ class LoginInterruptedError(LoginError):
         *,
         site: str = "",
         account: str = "",
-        reason: Literal["timeout", "missing_browser", "other"] = "other",
+        reason: Literal["timeout", "missing_browser", "bot_check", "other"] = "other",
         original_type: str = "",
     ) -> None:
         super().__init__(message, site=site, account=account)

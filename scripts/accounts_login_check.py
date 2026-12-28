@@ -8,6 +8,8 @@ signs in to ``store1`` with ``gp mysite login --as store1`` and to ``store2`` wi
 ``graftpunk.login_account("mysite", "store2")``. It checks that:
 
 - each saved session is its own account's;
+- a page that shows a check for bots in place of the form raises
+  ``LoginInterruptedError`` with the reason ``bot_check``;
 - a password the page refuses raises ``LoginRefusedError`` and leaves the session
   saved before as it was;
 - an account without a password stops ``gp`` with exit status 2, before a browser;
@@ -15,7 +17,7 @@ signs in to ``store1`` with ``gp mysite login --as store1`` and to ``store2`` wi
 - every Chrome it started has ended.
 
 No site is contacted, and nothing outside the temporary directory is written; Chrome's
-own temporary profiles are in it too. Chrome starts once for each of the three logins that
+own temporary profiles are in it too. Chrome starts once for each of the four logins that
 get that far, with ``--use-mock-keychain --password-store=basic``. Run it after a
 change to how a login finds its credentials, runs, or saves its session.
 
@@ -48,13 +50,14 @@ ACCOUNTS = {
 }
 REFUSED_PASSWORD = "never+the pass"  # noqa: S105 (made up, like the two above)
 FAILURE = "Your email or password was incorrect."
+BOT_CHECK = "One more check is required"
 # Each password also as a form body and a URL spell it.
 SPELLINGS = {
     spelling
     for password in (*(password for _, password in ACCOUNTS.values()), REFUSED_PASSWORD)
     for spelling in (password, urllib.parse.quote(password), urllib.parse.quote_plus(password))
 }
-LOGINS = 3
+LOGINS = 4
 CHILD_TIMEOUT = 120
 SWITCHES = ("--use-mock-keychain", "--password-store=basic")
 
@@ -72,6 +75,7 @@ class MySite(SitePlugin):
         url="/login",
         failure="{failure}",
         success="#account",
+        bot_check="{bot_check}",
         timeout=20.0,
         settle=0.2,
     )
@@ -84,12 +88,14 @@ class MySite(SitePlugin):
 # What a program does with the call: log the error, its chain included, and go on.
 PROGRAM_LOGIN = """
 import json, sys, traceback
-from graftpunk import LoginError, login_account
+from graftpunk import LoginError, LoginInterruptedError, login_account
 try:
     result = {"returned": login_account("mysite", sys.argv[1], headless=sys.argv[2] == "headless")}
 except LoginError as exc:
     traceback.print_exc()
     result = {"raised": type(exc).__name__}
+    if isinstance(exc, LoginInterruptedError):
+        result["reason"] = exc.reason
 print(json.dumps(result))
 """
 PROGRAM_WHOAMI = """
@@ -109,6 +115,8 @@ class Site(BaseHTTPRequestHandler):
 
     signed_in: dict[str, str] = {}
     """The account of each ``sid`` cookie given out."""
+    checks_for_bots = False
+    """Whether the sign-in page shows such a check, in a frame, in place of its form."""
 
     def _account(self) -> tuple[str, str]:
         cookie = SimpleCookie(self.headers.get("Cookie", "")).get("sid")
@@ -131,6 +139,10 @@ class Site(BaseHTTPRequestHandler):
             self._answer(200 if account else 401, answer, "application/json")
         elif self.path == "/home" and account:
             self._answer(200, f"<!doctype html><p id=account>{account}</p>")
+        elif self.path == "/check":
+            self._answer(200, f"<!doctype html><p>{BOT_CHECK}.</p>")
+        elif self.checks_for_bots:
+            self._answer(200, "<!doctype html><iframe src=/check></iframe>")
         else:
             self._form(FAILURE if "?refused=" in self.path else "")
 
@@ -170,7 +182,7 @@ class Check:
         config = scratch / "config"
         (config / "plugins").mkdir(parents=True)
         (config / "plugins" / "mysite.py").write_text(
-            PLUGIN.format(origin=origin, failure=FAILURE), encoding="utf-8"
+            PLUGIN.format(origin=origin, failure=FAILURE, bot_check=BOT_CHECK), encoding="utf-8"
         )
         self.accounts = config / "accounts.toml"
         self.accounts.touch(mode=0o600)
@@ -302,6 +314,12 @@ def check(site: Check) -> None:
     got = site.login_account("store2")
     refused = got == {"raised": "LoginRefusedError"}
     site.report("a wrong password raises LoginRefusedError", refused, got)
+
+    Site.checks_for_bots = True
+    got = site.login_account("store2")
+    Site.checks_for_bots = False
+    named = got == {"raised": "LoginInterruptedError", "reason": "bot_check"}
+    site.report("a check for bots in place of the form is named", named, got)
 
     launched = site.launched()
     printed_before = len(site.printed)
