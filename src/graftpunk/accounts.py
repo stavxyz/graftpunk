@@ -129,10 +129,7 @@ def _read(path: Path) -> tuple[bytes | None, str]:
             data = handle.read()
     except OSError as exc:
         named = bool(os.environ.get(paths.ACCOUNTS_FILE_ENV))
-        # Somebody made a link to nowhere, as the file or as the config directory,
-        # to hold accounts, so there may be some.
-        lost = any(link.is_symlink() and not link.exists() for link in (path, path.parent))
-        if isinstance(exc, FileNotFoundError) and not named and not lost:
+        if isinstance(exc, FileNotFoundError) and not named and not _is_lost(path):
             return None, ""
         return None, exc.strerror or type(exc).__name__
     mode = status.st_mode
@@ -151,6 +148,18 @@ def _read(path: Path) -> tuple[bytes | None, str]:
             hint="expected 0600 file permissions",
         )
     return data, ""
+
+
+def _is_lost(path: Path) -> bool:
+    """Whether *path*, which was not found, or its directory is a link to nowhere.
+
+    Somebody made such a link to hold accounts, so there may be some. There may be
+    too when the links cannot be looked at.
+    """
+    try:
+        return any(link.is_symlink() and not link.exists() for link in (path, path.parent))
+    except OSError:
+        return True
 
 
 def _parse(data: bytes) -> tuple[dict[str, Any], str]:

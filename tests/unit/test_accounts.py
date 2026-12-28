@@ -135,6 +135,26 @@ def test_a_config_directory_that_is_a_broken_link_is_an_error(
     assert read_accounts_file().blocks == {}
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can search any directory")
+@pytest.mark.parametrize("setup", ["config directory", "link", "named"])
+def test_a_directory_that_cannot_be_searched_is_an_error(
+    setup: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, isolated_config: Path
+) -> None:
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    if setup == "config directory":
+        monkeypatch.setenv(paths.CONFIG_DIR_ENV, str(closed))
+    elif setup == "link":
+        (isolated_config / "accounts.toml").symlink_to(closed / "accounts.toml")
+    else:
+        monkeypatch.setenv(paths.ACCOUNTS_FILE_ENV, str(closed / "accounts.toml"))
+    closed.chmod(0)
+    try:
+        assert "Permission denied" in str(stop(read_accounts_file))
+    finally:
+        closed.chmod(0o700)
+
+
 def test_a_named_file_missing_is_an_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv(paths.ACCOUNTS_FILE_ENV, str(tmp_path / "gone.toml"))
     error = stop(read_accounts_file, path=tmp_path / "gone.toml")
