@@ -66,8 +66,7 @@ def _error_for(plugin: SitePlugin, answer: Any) -> PluginError | None:
     LOG.warning("login_blocked_by_bot_check", plugin=plugin.site_name, url=url)
     error = PluginError(
         f"{plugin.site_name} showed a check for bots during the login ('{text}'), at {url}. "
-        "graftpunk does not answer one, and trying again at once can make it last. Log in "
-        "again later."
+        "graftpunk does not answer one. Log in again later."
     )
     error._bot_check = True
     return error

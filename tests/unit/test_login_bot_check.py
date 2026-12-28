@@ -70,6 +70,7 @@ def _login(backend: str, plugin: SitePlugin, page: _Page, error: BaseException) 
     if backend == "selenium":
         with bot_check_named_selenium(plugin, page):
             raise error
+        return  # an error that was swallowed must not come from the other backend
 
     async def run() -> None:
         async with bot_check_named_nodriver(plugin, page):

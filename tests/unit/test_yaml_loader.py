@@ -711,7 +711,7 @@ commands:
         return yaml_file
 
     def test_keys_are_parsed(self, tmp_path: Path) -> None:
-        """success_url, timeout, and settle reach the LoginConfig."""
+        """success_url, timeout, settle, and bot_check reach the LoginConfig."""
         yaml_file = self._write(
             tmp_path,
             '  success_url: "*/dashboard*"\n  timeout: 45\n  settle: 2.5\n'

@@ -2650,8 +2650,8 @@ that text. Case and line breaks do not matter. If the text is there, the login's
 says that the site showed a check for bots, `login_account` raises
 `LoginInterruptedError` with the reason `"bot_check"`, and the log gets the warning
 `login_blocked_by_bot_check` with the plugin's name and the page's URL without its
-query. Text in a frame of another origin, in a frame that is not shown, or in a shadow
-root is not found.
+query. Text in a frame of another origin, in a frame with `display: none`, or in a
+shadow root is not found.
 
 **Only a login that raises is looked at.** A check that the site shows after the submit
 mostly ends in a login that returns `False`, which `login_account` reports as
