@@ -1432,7 +1432,7 @@ class SeleniumCaptureBackend:
             )
             perf_log = []
             self._warn_incomplete(
-                "Performance log collection failed — HAR capture will be empty. "
+                "Performance log collection failed: the HAR capture will be empty. "
                 "Ensure Chrome was started with performance logging enabled."
             )
 
@@ -1604,7 +1604,9 @@ class SeleniumCaptureBackend:
                 error=str(exc),
                 exc_type=type(exc).__name__,
             )
-            self._warn_incomplete("Browser log collection failed — console logs may be incomplete.")
+            self._warn_incomplete(
+                "Browser log collection failed: the console logs may be incomplete."
+            )
 
     def _warn_incomplete(self, text: str) -> None:
         """Say that the recording lacks something, which the caller has logged.
