@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import traceback
 from collections.abc import Callable
 from pathlib import Path
@@ -39,6 +40,15 @@ class MySiteReports(SitePlugin):
     site_name = "mysite-reports"
     session_name = "mysite"
     base_url = "https://mysite.example"
+
+
+class PasswordAndPin(SitePlugin):
+    site_name = "mysite"
+    session_name = "mysite"
+    base_url = "https://mysite.example"
+    login_config = LoginConfig(
+        steps=[LoginStep(fields={"password": "#w", "pin": "#p"}, submit="#go")], url="/login"
+    )
 
 
 class PinSite(SitePlugin):
@@ -113,6 +123,18 @@ def test_a_default_file_that_is_a_broken_link_is_an_error(isolated_config: Path)
     stop(read_accounts_file)
 
 
+def test_a_config_directory_that_is_a_broken_link_is_an_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    link = tmp_path / "config"
+    link.symlink_to(tmp_path / "unmounted")
+    monkeypatch.setenv(paths.CONFIG_DIR_ENV, str(link))
+    stop(read_accounts_file)
+
+    (tmp_path / "unmounted").mkdir()
+    assert read_accounts_file().blocks == {}
+
+
 def test_a_named_file_missing_is_an_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv(paths.ACCOUNTS_FILE_ENV, str(tmp_path / "gone.toml"))
     error = stop(read_accounts_file, path=tmp_path / "gone.toml")
@@ -167,6 +189,49 @@ def test_a_descriptor_is_read_to_its_end_without_a_mode_warning(
     finally:
         os.close(reader)
     assert not [e for e in captured_logs if e["event"] == "accounts_file_permissive_mode"]
+
+
+def test_a_pipe_that_gives_nothing_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    reader, writer = os.pipe()
+    try:
+        os.write(writer, b'[mysite.store1]\nusername = "alice"\n')
+        os.close(writer)
+        path = Path(f"/dev/fd/{reader}")
+        monkeypatch.setenv(paths.ACCOUNTS_FILE_ENV, str(path))
+        assert read_accounts_file().sites() == ["mysite"]
+        # Used up, as is a pipe from a command that failed before it printed.
+        assert "nothing could be read" in str(stop(read_accounts_file, path=path))
+    finally:
+        os.close(reader)
+
+
+@pytest.mark.parametrize("start", ["end", "middle"])
+def test_a_descriptor_already_read_is_not_an_empty_file(
+    start: str, write: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = '[mysite.store2]\nusername = "bob"\n'
+    target = write(first + '[other.main]\nusername = "x"\n')
+    descriptor = os.open(target, os.O_RDONLY)
+    try:
+        path = Path(f"/dev/fd/{descriptor}")
+        monkeypatch.setenv(paths.ACCOUNTS_FILE_ENV, str(path))
+        os.lseek(descriptor, target.stat().st_size if start == "end" else len(first), os.SEEK_SET)
+        if sys.platform == "linux":
+            # Opening the path there opens the file again, from its start.
+            assert read_accounts_file().sites() == ["mysite", "other"]
+        else:
+            stop(read_accounts_file, path=path)
+    finally:
+        os.close(descriptor)
+
+
+@pytest.mark.parametrize("name", ["empty.toml", "/dev/null"])
+def test_a_named_file_that_is_empty_is_no_accounts(
+    name: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "empty.toml").touch(mode=0o600)
+    monkeypatch.setenv(paths.ACCOUNTS_FILE_ENV, str(tmp_path / name))
+    assert read_accounts_file().blocks == {}
 
 
 @pytest.mark.parametrize(("mode", "warned"), [(0o644, ["0o644"]), (0o600, [])])
@@ -255,6 +320,19 @@ def test_a_failed_commands_output_is_logged_without_the_other_secrets(
     assert SENTINEL not in shown
 
 
+def test_what_one_command_printed_is_out_of_the_nexts_error_output(
+    write: Callable[..., Path], capfd: pytest.CaptureFixture[str]
+) -> None:
+    write(
+        f'[mysite.store2]\npassword = "$(echo {SENTINEL})"\n'
+        f'pin = "$(echo cannot use {SENTINEL} >&2; exit 1)"\n'
+    )
+    assert stop(lambda: credentials(plugin=PasswordAndPin())).field == "pin"
+    shown = capfd.readouterr().err
+    assert "cannot use" in shown
+    assert SENTINEL not in shown
+
+
 @pytest.mark.parametrize(
     "command",
     [f"printf '{SENTINEL}\\\\377'", f"echo {SENTINEL}\\u0000"],
@@ -304,6 +382,19 @@ def test_a_key_that_is_not_a_field_is_logged_by_name_alone(
     assert credentials() == {"username": "bob", "password": "b"}
     [warning] = [e for e in captured_logs if e["event"] == "account_unknown_field"]
     assert (warning["log_level"], warning["field"]) == ("warning", "pasword")
+    assert SENTINEL not in repr(captured_logs)
+
+
+def test_details_beside_the_accounts_are_logged_by_name_alone(
+    write: Callable[..., Path], captured_logs: list[dict[str, Any]]
+) -> None:
+    write(
+        f'[mysite]\npassword = "{SENTINEL}"\nregion = "x"\n'
+        '[mysite.store1]\n[mysite.store2]\nusername = "bob"\n'
+    )
+    assert stop(credentials).field == "password"
+    warnings = [e for e in captured_logs if e["event"] == "account_unknown_field"]
+    assert [(w["account"], w["field"]) for w in warnings] == [("", "password"), ("", "region")]
     assert SENTINEL not in repr(captured_logs)
 
 

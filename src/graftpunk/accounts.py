@@ -102,11 +102,12 @@ def read_accounts_file() -> AccountsFile:
 
     The path is opened once and read to its end, so it can name a descriptor. A
     regular file that others can open logs ``accounts_file_permissive_mode``. The
-    default file not existing is no accounts.
+    default file not existing is no accounts, and so is an empty file.
 
     Raises:
-        AccountError: The file cannot be read, is not UTF-8, or is not valid TOML,
-            or ``GRAFTPUNK_ACCOUNTS_FILE`` names one that does not exist.
+        AccountError: The file cannot be read, is not UTF-8, or is not valid TOML;
+            ``GRAFTPUNK_ACCOUNTS_FILE`` names one that does not exist; or a
+            descriptor gives nothing or less than its whole file.
     """
     path = paths.accounts_path()
     data, problem = _read(path)
@@ -124,14 +125,24 @@ def _read(path: Path) -> tuple[bytes | None, str]:
     """The bytes of *path*, or None and why not. No reason when it may be absent."""
     try:
         with path.open("rb") as handle:
-            mode = os.fstat(handle.fileno()).st_mode
+            status = os.fstat(handle.fileno())
             data = handle.read()
     except OSError as exc:
         named = bool(os.environ.get(paths.ACCOUNTS_FILE_ENV))
-        # A link to nowhere is a file somebody made, so its accounts are unknown.
-        if isinstance(exc, FileNotFoundError) and not named and not path.is_symlink():
+        # Somebody made a link to nowhere, as the file or as the config directory,
+        # to hold accounts, so there may be some.
+        lost = any(link.is_symlink() and not link.exists() for link in (path, path.parent))
+        if isinstance(exc, FileNotFoundError) and not named and not lost:
             return None, ""
         return None, exc.strerror or type(exc).__name__
+    mode = status.st_mode
+    # Taking what is left of a source already read for the whole file would hide its
+    # accounts. A character device is exempt: /dev/null is a way to say there are none.
+    if stat.S_ISREG(mode):
+        if len(data) < status.st_size:
+            return None, "it was not read from its start, as with a descriptor used before"
+    elif not data and not stat.S_ISCHR(mode):
+        return None, "nothing could be read from it, as when it was read before"
     if stat.S_ISREG(mode) and mode & 0o077:
         LOG.warning(
             "accounts_file_permissive_mode",
@@ -199,7 +210,8 @@ def account_credentials(
 
     Every field is checked before any command runs, and they all come from the
     account: nothing is taken from the variables. A key that is not a login field
-    logs ``account_unknown_field``.
+    logs ``account_unknown_field``, as does a detail beside the site's accounts, with
+    an empty ``account``.
 
     Raises:
         AccountError: There is no such account, or one of its fields is missing,
@@ -215,6 +227,19 @@ def account_credentials(
             account=label,
         )
     found = _accounts_in(accounts.blocks[block])
+
+    def warn_unknown(key: str, account: str) -> None:
+        LOG.warning(
+            "account_unknown_field",
+            path=str(accounts.path),
+            site=site,
+            account=account,
+            field=key,
+        )
+
+    for key in accounts.blocks[block]:
+        if key not in found:
+            warn_unknown(key, account="")
     if label not in found or not _is_usable(label):
         raise AccountError(
             f"The accounts file {accounts.path} has no account {label!r} for {site}. "
@@ -226,13 +251,7 @@ def account_credentials(
     fields = resolve_login_fields(plugin)
     for key in account:
         if key not in fields:
-            LOG.warning(
-                "account_unknown_field",
-                path=str(accounts.path),
-                site=site,
-                account=label,
-                field=key,
-            )
+            warn_unknown(key, account=label)
 
     def stopped(name: str, problem: str) -> AccountError:
         return AccountError(
