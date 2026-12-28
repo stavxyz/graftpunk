@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from collections.abc import Iterable
@@ -24,6 +25,7 @@ class ObservabilityContext:
     """Plugin-facing observability handle.
 
     All methods are safe to call regardless of mode. In 'off' mode, they're no-ops.
+    Events are scrubbed of *redact* as the run's HAR is.
     """
 
     def __init__(
@@ -31,10 +33,12 @@ class ObservabilityContext:
         capture: CaptureBackend | None,
         storage: ObserveStorage | None,
         mode: Literal["off", "full"],
+        redact: Redaction | None = None,
     ) -> None:
         self._capture = capture
         self._storage = storage
         self._mode = mode
+        self._redact = redact
         self._counter = 0
 
     def screenshot(self, label: str) -> Path | None:
@@ -80,7 +84,7 @@ class ObservabilityContext:
         """
         if self._mode == "off" or self._storage is None:
             return
-        self._storage.write_event(event, data or {})
+        self._write_event(self._storage, event, data or {})
 
     def mark(self, label: str) -> None:
         """Record a named timing mark.
@@ -90,7 +94,17 @@ class ObservabilityContext:
         """
         if self._mode == "off" or self._storage is None:
             return
-        self._storage.write_event("mark", {"label": label, "timestamp": time.time()})
+        self._write_event(self._storage, "mark", {"label": label, "timestamp": time.time()})
+
+    def _write_event(self, storage: ObserveStorage, event: str, data: dict[str, Any]) -> None:
+        if self._redact:
+            from graftpunk.observe.run import redact_har_entries
+
+            # As the file will hold it: the scrub does not look inside a tuple.
+            entry = json.loads(json.dumps({"event": event, "data": data}))
+            (entry,) = redact_har_entries([entry], self._redact)
+            event, data = entry["event"], entry["data"]
+        storage.write_event(event, data)
 
     def start(self) -> None:
         """Start the capture, when there is one.
@@ -173,8 +187,8 @@ def build_observe_context(
         mode: Observe mode ("off" or "full").
         http_session: With no driver, the ``requests`` session whose traffic
             the run records (:class:`graftpunk.observe.http_capture.HttpCaptureBackend`).
-        redact: Secret values the HTTP capture scrubs from each entry as it
-            records it; ``finish()`` should be given the same values.
+        redact: What each event, and each entry of the HTTP capture, is scrubbed
+            of as it is recorded; ``finish()`` should be given the same values.
 
     Returns:
         Configured ObservabilityContext, or NoOpObservabilityContext if mode is
@@ -185,8 +199,10 @@ def build_observe_context(
 
     import datetime
 
+    from graftpunk.observe.run import as_redaction
     from graftpunk.observe.storage import ObserveStorage, session_dirname
 
+    redact = as_redaction(redact)
     run_id = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}"
     try:
         storage = ObserveStorage(OBSERVE_BASE_DIR, session_dirname(site_name), run_id)
@@ -207,7 +223,7 @@ def build_observe_context(
         from graftpunk.observe.capture import create_capture_backend
 
         capture = create_capture_backend(backend_type, driver, bodies_dir=bodies_dir)
-        return ObservabilityContext(capture=capture, storage=storage, mode=mode)
+        return ObservabilityContext(capture=capture, storage=storage, mode=mode, redact=redact)
 
     if http_session is not None:
         from graftpunk.observe.http_capture import SPOOL_NAME, HttpCaptureBackend
@@ -221,6 +237,7 @@ def build_observe_context(
             ),
             storage=storage,
             mode=mode,
+            redact=redact,
         )
 
     LOG.warning(
@@ -228,4 +245,4 @@ def build_observe_context(
         site_name=site_name,
         reason="no browser driver",
     )
-    return ObservabilityContext(capture=None, storage=storage, mode=mode)
+    return ObservabilityContext(capture=None, storage=storage, mode=mode, redact=redact)

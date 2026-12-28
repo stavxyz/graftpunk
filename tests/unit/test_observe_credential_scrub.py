@@ -17,6 +17,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import quote_plus
 
 import pytest
 import typer
@@ -36,7 +37,7 @@ from graftpunk.observe.run import (
     save_observe_run,
 )
 from graftpunk.observe.storage import ObserveStorage
-from graftpunk.plugins.cli_plugin import SitePlugin, command
+from graftpunk.plugins.cli_plugin import PluginParamSpec, SitePlugin, command
 from tests.timing import best_cpu_seconds
 
 _HOST = "https://myshop.example"
@@ -1708,6 +1709,31 @@ class _MySite(SitePlugin):
         return {}
 
 
+class _NotingSite(_MySite):
+    """Has a command that notes what it was given in the run's events."""
+
+    @command(
+        help="Note some text",
+        params=[
+            PluginParamSpec.option("text", default=""),
+            PluginParamSpec.option("api_key", default="", secret=True),
+        ],
+    )
+    def note(self, ctx: Any, text: str = "", api_key: str = "") -> dict[str, Any]:
+        said = f"{text} {api_key}"
+        ctx.observe.log(
+            f"sent {text}",
+            {
+                "text": said,
+                "encoded": quote_plus(said),
+                "nested": {"parts": (said, [said])},
+                "status": 200,
+            },
+        )
+        ctx.observe.mark(said)
+        return {}
+
+
 def _send(
     site: str, tmp_path: Path, *texts: str, plugin: SitePlugin | None = None, mode: str = "full"
 ) -> str:
@@ -1967,3 +1993,60 @@ class TestACommandRunIsScrubbedOfTheSitesAccounts:
         redaction = _observe_secrets(_MySite(), "full")
         assert set(redaction.identifiers) == {"alice", "bob"}
         assert set(redaction.secrets) == {_STORE1, _STORE2}
+
+
+class TestTheEventsOfACommandRunAreScrubbed:
+    """What a plugin passes to ``ctx.observe.log`` and ``ctx.observe.mark``."""
+
+    @staticmethod
+    def _note(tmp_path: Path, text: str, api_key: str = "") -> tuple[str, list[dict[str, Any]]]:
+        """Run the noting command; its events as the file holds them, and as read."""
+        plugin = _NotingSite()
+        plugin.base_url = "https://mysite.example"
+        spec = next(s for s in plugin.get_commands() if s.name == "note")
+        context = MagicMock()
+        context.find_root.return_value.obj = {"observe_mode": "full"}
+        with (
+            patch("graftpunk.observe.context.OBSERVE_BASE_DIR", tmp_path / "observe"),
+            patch("graftpunk.cli.plugin_runtime.format_output"),
+        ):
+            run_plugin_command(plugin, spec, context, text=text, api_key=api_key)
+        (path,) = (tmp_path / "observe").glob("*/*/events.jsonl")
+        written = path.read_text()
+        return written, [json.loads(line) for line in written.splitlines()]
+
+    def test_variables_accounts_and_secret_options_are_scrubbed(
+        self, tmp_path: Path, isolated_config: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("MYSITE_PASSWORD", "variable&pass")
+        path = isolated_config / "accounts.toml"
+        path.write_text(_TWO_ACCOUNTS)
+        path.chmod(0o600)
+        written, (event, mark) = self._note(
+            tmp_path, f"variable&pass {_STORE1} {_STORE2} widget", "option&pass"
+        )
+        said = f"{REDACTED} {REDACTED} {REDACTED} widget {REDACTED}"
+        assert event["event"] == f"sent {REDACTED} {REDACTED} {REDACTED} widget"
+        assert event["text"] == said
+        assert event["encoded"] == said.replace(" ", "+")
+        assert event["nested"] == {"parts": [said, [said]]}
+        assert event["status"] == 200
+        assert mark["label"] == said
+        for secret in ("variable", "option", "store1", "store2"):
+            assert secret not in written
+
+    def test_an_identifier_is_scrubbed_as_a_whole_value(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("MYSITE_USERNAME", "alice")
+        _written, (event, _mark) = self._note(tmp_path, "alice malice")
+        assert event["text"].strip() == f"{REDACTED} malice"
+
+    def test_with_nothing_to_scrub_events_are_written_as_given(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("MYSITE_USERNAME", raising=False)
+        monkeypatch.delenv("MYSITE_PASSWORD", raising=False)
+        _written, (event, mark) = self._note(tmp_path, _STORE1)
+        assert event["event"] == f"sent {_STORE1}"
+        assert event["text"].strip() == mark["label"].strip() == _STORE1
