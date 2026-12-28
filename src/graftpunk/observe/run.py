@@ -23,7 +23,7 @@ from requests.utils import requote_uri
 
 from graftpunk._safe_text import visible_text
 from graftpunk.har.documents import names_a_password as names_a_password
-from graftpunk.logging import get_logger
+from graftpunk.logging import get_logger, without_log_secrets
 from graftpunk.observe.storage import ObserveStorage, replacing, write_private_file
 
 # The identifier allowlist lives with the account label, which derives from the
@@ -1166,7 +1166,7 @@ async def save_observe_run(
             LOG.error(
                 "observe_run_write_failed", step=name, error=str(exc), exc_type=type(exc).__name__
             )
-            say(f"[red]{name} failed:[/red] {exc}")
+            say(without_log_secrets(f"[red]{name} failed:[/red] {exc}"))
             return None
 
     # The reads the recorder takes after a credential post: none may land after

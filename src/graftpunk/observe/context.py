@@ -8,7 +8,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from graftpunk.logging import get_logger
+from graftpunk.logging import get_logger, without_log_secrets
 
 if TYPE_CHECKING:
     import requests
@@ -107,7 +107,11 @@ class ObservabilityContext:
             from graftpunk import console as gp_console
 
             LOG.error("observe_start_capture_failed", error=str(exc), exc_type=type(exc).__name__)
-            gp_console.warn(f"Observability capture unavailable: could not start it ({exc}).")
+            gp_console.warn(
+                without_log_secrets(
+                    f"Observability capture unavailable: could not start it ({exc})."
+                )
+            )
             self._capture = None
             if self._storage is not None and self._storage.remove_if_empty():
                 self._storage = None
@@ -195,7 +199,7 @@ def build_observe_context(
             error=str(exc),
             exc_type=type(exc).__name__,
         )
-        gp_console.warn(f"Observability capture unavailable: {exc}")
+        gp_console.warn(without_log_secrets(f"Observability capture unavailable: {exc}"))
         return NoOpObservabilityContext()
     bodies_dir = storage.run_dir / "bodies"
 

@@ -47,7 +47,7 @@ from graftpunk.cookies import (
     importing_httpie,
 )
 from graftpunk.exceptions import BrowserError
-from graftpunk.logging import get_logger
+from graftpunk.logging import get_logger, without_log_secrets
 from graftpunk.observe import OBSERVE_BASE_DIR
 from graftpunk.observe.capture import create_capture_backend
 from graftpunk.observe.storage import ObserveStorage, session_dirname
@@ -498,13 +498,15 @@ class BrowserSession(BrowserCookiesMixin, requestium.Session):
                 error=str(exc),
                 exc_type=type(exc).__name__,
             )
-            gp_console.warn(f"Observability capture unavailable: {exc}")
+            gp_console.warn(without_log_secrets(f"Observability capture unavailable: {exc}"))
             return None
 
     def _capture_start_failed(self, exc: Exception) -> None:
         """Degrade to no capture: opt-in diagnostics never break the session's work."""
         LOG.error("observe_start_capture_failed", error=str(exc), exc_type=type(exc).__name__)
-        gp_console.warn(f"Observability capture unavailable: could not start it ({exc}).")
+        gp_console.warn(
+            without_log_secrets(f"Observability capture unavailable: could not start it ({exc}).")
+        )
         self._capture = None
         if self._observe_storage is not None and self._observe_storage.remove_if_empty():
             self._observe_storage = None
