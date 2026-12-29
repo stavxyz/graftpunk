@@ -23,7 +23,6 @@ import uuid
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
-from contextvars import ContextVar
 from typing import Any, TextIO
 
 import structlog
@@ -166,8 +165,8 @@ _LOG_METHODS = frozenset(
 )
 
 
-# How deep the scrub and the redacted_values rewrite walk nested containers:
-# past it the scrub writes the rest as its scrubbed repr, the rewrite as _TOO_DEEP.
+# How deep the scrub walks nested containers: past it, it writes the rest as its
+# scrubbed repr.
 _MAX_SCRUB_DEPTH = 64
 
 
@@ -282,19 +281,6 @@ _FIXED_TYPES = frozenset(
 )
 
 
-def _key(key: Any) -> Any:
-    """A rebuilt dict key, or its text when the rebuild is not hashable: a
-    hashable list subclass is rebuilt as a plain list."""
-    try:
-        hash(key)
-    except Exception:  # noqa: BLE001 - unhashable, or a __hash__ that raises
-        try:
-            return repr(key)
-        except Exception:  # noqa: BLE001 - inside the logger: logging it would recurse
-            return _unprintable(key)
-    return key
-
-
 def _json_key(key: Any) -> Any:
     """A scrubbed dict key as JSON can write it: a string, number, bool or None
     as it is, and any other key (a tuple, an object with ``__structlog__``) as
@@ -306,13 +292,12 @@ def _json_key(key: Any) -> Any:
     return texts[0] if texts else _unprintable(key)
 
 
-# How many values one log line's scrub (or redacted_values rewrite) visits
-# before it writes each container it has not yet entered as _TOO_MANY. A
-# container shared at every level whose innermost list holds the outermost has
-# a path count exponential in its depth, and no cache bounds that (#305).
+# How many values one log line's scrub visits before it writes each container it
+# has not yet entered as _TOO_MANY. A container shared at every level whose
+# innermost list holds the outermost has a path count exponential in its depth,
+# and no cache bounds that (#305).
 _MAX_LINE_VALUES = 10_000
 _TOO_MANY = "<too many values>"
-_TOO_DEEP = "<nested too deep>"
 _NO_LOOP = sys.maxsize
 
 # What a container that holds itself is written as where the loop closes, as
@@ -369,10 +354,10 @@ def _repr_cost(value: Any, limit: int) -> int | None:
 
 
 class _LineWalk:
-    """The walk :class:`_LineScrub` and :class:`_LineRewrite` share over one
-    log line's values: dicts, lists and tuples (their subclasses too) are
-    rebuilt as plain ones, a namedtuple as its own type when its constructor
-    takes its members; it never raises.
+    """The walk :class:`_LineScrub` makes over one log line's values: dicts,
+    lists and tuples (their subclasses too) are rebuilt as plain ones, a
+    namedtuple as its own type when its constructor takes its members; it never
+    raises.
 
     A container is walked once for each depth it sits at, however many paths
     reach it there: ``l = [l, l]`` nested 22 levels has four million paths to
@@ -981,7 +966,7 @@ class GraftpunkLogger:
         )
 
     def _resolve(self) -> Any:
-        values = _redact(self._initial_values) if _redactions.get() else self._initial_values
+        values = self._initial_values
         if structlog.is_configured():
             # As in _quiet_logger: get_logger's keyword parameters are not context.
             return structlog.get_logger(*self._factory_args).bind(**values)
@@ -1017,97 +1002,10 @@ class GraftpunkLogger:
         is_log_method = name in _LOG_METHODS or name[1:] in _LOG_METHODS
         secrets = _current_secrets()
         if secrets and is_log_method:
-            method = _scrubbing_call(self, name, secrets)
-        elif is_log_method:
-            method = _formatting_call(getattr(self._resolve(), name), _event_index(name))
-        else:
-            method = getattr(self._resolve(), name)
-        # redacted_values() rewrites its pairs first; log_secrets() then
-        # scrubs its values from what is left. Either may be active alone.
-        if _redactions.get() and is_log_method:
-            return _redacting_call(method)
-        return method
-
-
-# Values that must not reach a log line, each with what to write instead. Set
-# only inside redacted_values(); a contextvar, so another thread's or task's
-# lines are untouched.
-_redactions: ContextVar[tuple[tuple[str, str], ...]] = ContextVar(
-    "graftpunk_log_redactions", default=()
-)
-
-
-class _LineRewrite(_LineWalk):
-    """One log line's values with each :func:`redacted_values` pair applied; it
-    never raises.
-
-    Strings are rewritten, inside dicts (keys too), lists and tuples (see
-    :class:`_LineWalk`); any other value is kept as it is, and a dict key
-    rebuilt as an unhashable value is written as its text. A container that
-    holds itself is written where the loop closes as Python's repr writes it
-    (``[...]``), and one nested past ``_MAX_SCRUB_DEPTH`` as ``_TOO_DEEP``:
-    neither holds a value.
-    """
-
-    def __init__(self, pairs: tuple[tuple[str, str], ...]) -> None:
-        super().__init__()
-        self._pairs = pairs
-
-    def _loop(self, value: Any) -> str:
-        return _loop_mark(value)
-
-    def _too_deep(self, value: Any) -> str:
-        return _TOO_DEEP
-
-    def _members(self, value: Any, depth: int) -> Any:
-        if isinstance(value, dict):
-            return {_key(self(key, depth)): self(item, depth) for key, item in value.items()}
-        return _rebuilt(value, [self(item, depth) for item in value])
-
-    def __call__(self, value: Any, depth: int = 0) -> Any:
-        self._values += 1
-        try:
-            if isinstance(value, str):
-                for secret, placeholder in self._pairs:
-                    value = value.replace(secret, placeholder)
-                return value
-            if isinstance(value, dict | list | tuple):
-                return self._container(value, depth)
-        except Exception:  # noqa: BLE001 - a type check that raises (a __class__ property)
-            return _unprintable(value)
-        return value
-
-
-def _redact(value: Any) -> Any:
-    return _LineRewrite(_redactions.get())(value)
-
-
-def _redacting_call(method: Any) -> Any:
-    def call(*args: Any, **kwargs: Any) -> Any:
-        rewrite = _LineRewrite(_redactions.get())
-        return method(*rewrite(args), **rewrite(kwargs))
-
-    return call
-
-
-@contextmanager
-def redacted_values(*pairs: tuple[str, str]) -> Iterator[None]:
-    """Within the block, write each pair's first string as its second in graftpunk's log lines.
-
-    Every string in a line's event, positional arguments, keyword values and
-    bound context is rewritten, including inside lists, tuples and dicts (keys
-    and values), so a path or an error message that holds the value is
-    covered too. Matching is by substring: a longer string that contains the
-    value has that part replaced. Only
-    graftpunk's own loggers (:func:`get_logger`) are affected, and only in the
-    current thread or task. An empty value is ignored.
-    """
-    kept = tuple((secret, placeholder) for secret, placeholder in pairs if secret)
-    token = _redactions.set(_redactions.get() + kept)
-    try:
-        yield
-    finally:
-        _redactions.reset(token)
+            return _scrubbing_call(self, name, secrets)
+        if is_log_method:
+            return _formatting_call(getattr(self._resolve(), name), _event_index(name))
+        return getattr(self._resolve(), name)
 
 
 # suppress_asyncio_noise() windows can overlap (two backends stopping at once,

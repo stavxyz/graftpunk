@@ -285,21 +285,12 @@ class TestWhatTheCommandPrints:
         ctx: Any = SimpleNamespace(find_root=lambda: root, command_path="gp acme login")
         make_login_body(plugin, plugin.login, fields)(ctx)
 
-    @staticmethod
-    def _cache_slot_named_after_the_pin() -> None:
-        """A slot as graftpunk 1.24.0 left it: named and recorded after the PIN."""
-        from graftpunk.cache import cache_session
-        from tests.unit.cli_harness import cacheable_browser_session
-
-        cache_session(cacheable_browser_session("pin4417q"), "acme@pin4417q", account_rule=None)
-
     def test_messages_keep_their_order(self, capsys: pytest.CaptureFixture[str]) -> None:
         from graftpunk.plugins import cache_login_session
         from graftpunk.plugins.login_engine import _warn_missing_login_tokens
         from graftpunk.tokens import Token, TokenConfig
         from tests.unit.login_doubles import session
 
-        self._cache_slot_named_after_the_pin()
         before = ""
 
         def login(plugin: SitePlugin) -> bool:
@@ -312,7 +303,6 @@ class TestWhatTheCommandPrints:
 
         self._run(login, "userPin")
 
-        assert "Renamed this account's earlier session to 'acme'" in before
         assert "Logged in to" not in before
         after = capsys.readouterr().err
         found = [
@@ -367,31 +357,6 @@ class TestWhatTheCommandPrints:
         assert "pin4417q" not in captured.out + captured.err
         assert "***REDACTED*** for alice" in captured.err
         assert "userPin=***REDACTED***" in captured.err
-
-    def test_a_slot_the_login_supersedes_is_reported_after_the_session_name(
-        self, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        from graftpunk.cache import list_sessions
-        from graftpunk.plugins import cache_login_session
-        from tests.unit.login_doubles import session
-
-        self._cache_slot_named_after_the_pin()
-
-        def login(plugin: SitePlugin) -> bool:
-            assert list_sessions() == ["acme@pin4417q"]
-            cache_login_session(plugin, session("fresh"))
-            return True
-
-        self._run(login, "userPin", "user_id")
-
-        assert list_sessions() == ["acme@alice"]
-        err = capsys.readouterr().err
-        found = [
-            err.index("Logged in to acme"),
-            err.index("Session name: acme@alice"),
-            err.index("Removed this account's earlier session"),
-        ]
-        assert found == sorted(found)
 
     def test_the_spinner_has_stopped_before_a_failure_is_logged(self) -> None:
         """gp's log lines go straight to stderr, so one written while the spinner

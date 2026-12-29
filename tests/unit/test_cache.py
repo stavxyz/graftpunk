@@ -1025,8 +1025,8 @@ class TestUpdateSessionCookies:
         from tests.unit.session_compat_cases import TEST_KEY
 
         session_store.seed(fmt)
-        # A slot graftpunk 1.24.0 named records no account rule.
-        _get_session_storage_backend().update_session_metadata("myshop", account_rule=None)
+        # A slot graftpunk 1.24.0 wrote records no account rule.
+        session_store.edit_metadata("myshop", account_rule=None)
 
         api_session = requests.Session()
         api_session.cookies.set("sid", "updated", domain=".myshop.example")

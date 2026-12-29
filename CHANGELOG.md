@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Upgrading
+
+1. **A login no longer renames or removes a session that graftpunk 1.24.0 or earlier named after a login secret** (#298), such as a PIN or a one-time code. Releases 1.25.0 to 1.50.0 did that at the next login. A session that no login since has renamed or removed stays as it is, and gp no longer hides its name. Find it with `gp session list` and remove it with `gp session clear <plugin>@<label>`. A session that 1.24.0 or earlier saved with `--as` can hold the secret as its account. `gp session list` shows it in the Account column. Clear such a session the same way, then log in again.
+
+### Removed
+
+- **The migration of sessions named after a login secret** (#298), added in 1.25.0. A new session still never takes its name from a secret.
+- **Names that only the migration used**: `graftpunk.logging.redacted_values`, `graftpunk.cache.set_session_account`, the `account_identifier` and `account_rule` keywords of a storage backend's `update_session_metadata`, `graftpunk.storage.base.UNCHANGED`, `graftpunk.plugins.login_fields.legacy_secret_field_of`, and the module `graftpunk.session_migration`.
+
 ## [1.50.0] - 2026-12-28
 
 This is a minor release: a plugin can name the text its site shows when it checks for bots, and a login that such a check stopped then says so.

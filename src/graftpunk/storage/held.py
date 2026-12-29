@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 from graftpunk.exceptions import SessionExpiredError, SessionNotFoundError
 from graftpunk.logging import get_logger
-from graftpunk.storage.base import UNCHANGED, SessionMetadata, SlotChangedError
+from graftpunk.storage.base import SessionMetadata, SlotChangedError
 
 if TYPE_CHECKING:
     from graftpunk.storage.base import SessionStorageBackend
@@ -136,28 +136,15 @@ class HeldSavesBackend:
         self,
         name: str,
         status: str | None = None,
-        *,
-        account_identifier: Any = UNCHANGED,
-        account_rule: Any = UNCHANGED,
     ) -> bool:
         if name not in self._saves.slots:
-            return self._backend.update_session_metadata(
-                name,
-                status,
-                account_identifier=account_identifier,
-                account_rule=account_rule,
-            )
+            return self._backend.update_session_metadata(name, status)
         held = self._saves.slots[name]
         if held is None:
             return False
         if status not in (None, "active", "logged_out"):
             raise ValueError(f"Invalid status '{status}'. Must be 'active' or 'logged_out'")
-        changes = {
-            "status": UNCHANGED if status is None else status,
-            "account_identifier": account_identifier,
-            "account_rule": account_rule,
-        }
-        given: dict[str, Any] = {k: v for k, v in changes.items() if v is not UNCHANGED}
+        given = {} if status is None else {"status": status}
         metadata = replace(held[1], modified_at=datetime.now(UTC), **given)
         self._saves.slots[name] = (held[0], metadata)
         return True

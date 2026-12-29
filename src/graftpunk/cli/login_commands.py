@@ -16,7 +16,6 @@ from rich.status import Status
 from graftpunk import console as gp_console
 from graftpunk import workstation_env
 from graftpunk.accounts import account_credentials, block_for, read_accounts_file
-from graftpunk.cache import get_session_metadata
 from graftpunk.cli.errors import exit_missing_browser_stack
 from graftpunk.exceptions import AccountError
 from graftpunk.logging import get_logger
@@ -28,20 +27,10 @@ from graftpunk.login_run import (
     sign_in,
 )
 from graftpunk.plugins.cli_plugin import CLIPluginProtocol
-from graftpunk.plugins.login_fields import (
-    SECRET_KEYWORDS,
-    credential_envvar,
-    legacy_secret_field_of,
-)
+from graftpunk.plugins.login_fields import SECRET_KEYWORDS, credential_envvar
 from graftpunk.plugins.login_settle import LoginVerdict
 from graftpunk.session_context import get_active_session
-from graftpunk.session_identity import split_session_name, validate_account_label
-from graftpunk.session_migration import (
-    LegacySlotMigration,
-    earlier_name,
-    hidden_name,
-    is_legacy_secret_slot,
-)
+from graftpunk.session_identity import validate_account_label
 
 LOG = get_logger(__name__)
 
@@ -104,7 +93,6 @@ def make_login_body(
             credentials = _credentials_from_variables(plugin, fields)
 
         prepared = prepare_login(plugin, credentials, label=as_label or "")
-        _print_advisories(prepared.advisories)
         observe_mode = _observe_mode_from_ctx(ctx)
         outcome = sign_in(
             prepared,
@@ -133,7 +121,6 @@ def make_login_body(
         try:
             current = get_active_session()
             if current and current != prepared.target_name:
-                current = _shown_pin(plugin, current, outcome.migration)
                 gp_console.info(
                     f"This shell is pinned to {current} — "
                     f"run: gp session use {prepared.target_name} to switch"
@@ -255,22 +242,6 @@ def _did_not_complete(site_name: str, verdict: LoginVerdict, *, observed: bool) 
         else "\n    Re-run with --observe=full to capture a screenshot and the page source."
     )
     return f"Login did not complete for {site_name}: {reason}.{_page_line(verdict)}{hint}"
-
-
-def _shown_pin(
-    plugin: CLIPluginProtocol, current: str, migration: LegacySlotMigration | None
-) -> str:
-    """*current* as the pin hint may print it: a name 1.24.0 took from a secret is masked."""
-    base = plugin.session_name
-    if migration is not None and current == migration.stale_name:
-        return earlier_name(base)
-    if split_session_name(current)[0] != base or split_session_name(current)[1] is None:
-        return current
-    if legacy_secret_field_of(plugin) is None:
-        return current
-    with hidden_name(current):
-        metadata = get_session_metadata(current)
-    return earlier_name(base) if is_legacy_secret_slot(current, metadata) else current
 
 
 def create_login_fn(

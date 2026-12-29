@@ -829,6 +829,11 @@ class SessionStore:
         assert metadata is not None, f"no metadata for {name}"
         return metadata
 
+    def edit_metadata(self, name: str, **fields: Any) -> None:
+        """Change *fields* in the stored metadata.json, and nothing else."""
+        path = self._slot(name) / "metadata.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), **fields}))
+
     def cookie_names(self, name: str) -> set[str]:
         return set(_payload_facts(self.plain(name))[1])
 

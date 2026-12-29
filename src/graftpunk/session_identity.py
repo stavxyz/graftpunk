@@ -63,6 +63,8 @@ IDENTIFIER_FIELD_NAMES: frozenset[str] = frozenset(
 #: (``account_rule``). A slot without it was written by graftpunk 1.24.0 or
 #: earlier, whose rule could label a session with a secret (#293); a write-back
 #: carries the slot's recorded value forward, so it is never upgraded by a save.
+#: Releases 1.25.0 to 1.50.0 can rename or remove a slot without it at a login,
+#: so it is still recorded for a store that such a release shares.
 ACCOUNT_RULE = 2
 
 _FIELD_NAME_NOISE_RE = re.compile(r"[_\-. ]")
@@ -174,24 +176,18 @@ def resolve_account_session(base_name: str, existing_names: Iterable[str]) -> st
 _LABEL_KEYWORDS = ("username", "email", "login", "identifier", "user")
 
 
-def _pick_field(fields: Mapping[str, str], accept: Callable[[str], bool]) -> str | None:
-    """The first field, keyword-major, whose name holds a label keyword, whose
-    value is not empty and which *accept* accepts."""
-    for keyword in _LABEL_KEYWORDS:
-        for field_name, value in fields.items():
-            if keyword in field_name.lower() and value and accept(field_name):
-                return field_name
-    return None
-
-
 def account_field(fields: Mapping[str, str]) -> str | None:
     """The login field the account label comes from, or None.
 
-    The field graftpunk 1.24.0 would pick (see :data:`_LABEL_KEYWORDS`), among
-    the fields :func:`is_identifier_field` accepts. A field with an empty value
-    is skipped.
+    The first field, keyword by keyword (see :data:`_LABEL_KEYWORDS`), whose name
+    holds the keyword, whose value is not empty and which
+    :func:`is_identifier_field` accepts.
     """
-    return _pick_field(fields, is_identifier_field)
+    for keyword in _LABEL_KEYWORDS:
+        for field_name, value in fields.items():
+            if keyword in field_name.lower() and value and is_identifier_field(field_name):
+                return field_name
+    return None
 
 
 def derive_account_identity(fields: Mapping[str, str]) -> tuple[str | None, str | None]:
@@ -227,61 +223,6 @@ def label_for(identifier: str) -> str | None:
     except ValueError:
         return None
     return label
-
-
-# graftpunk 1.24.0 and earlier filtered fields with a deny-list instead of the
-# allowlist, which let a PIN or a 2FA code through (#293). Kept only so a login
-# can find the slot that rule named and migrate it (graftpunk.session_migration);
-# delete it, with the migration, in a later release.
-_LEGACY_NON_IDENTIFIER_HINTS = (
-    "code",
-    "otp",
-    "pin",
-    "passphrase",
-    "answer",
-    "captcha",
-    "mfa",
-    "2fa",
-    "totp",
-)
-
-
-def _legacy_derivable(field_name: str, secret_keywords: frozenset[str]) -> bool:
-    lowered = field_name.lower()
-    if any(k in lowered for k in secret_keywords):
-        return False
-    tokens = re.split(r"[_.-]", lowered)
-    return not any(hint in tokens for hint in _LEGACY_NON_IDENTIFIER_HINTS)
-
-
-def _legacy_account_field(fields: Mapping[str, str], secret_keywords: frozenset[str]) -> str | None:
-    """The field graftpunk 1.24.0 labelled a session from. For migration only."""
-    return _pick_field(fields, lambda name: _legacy_derivable(name, secret_keywords))
-
-
-def _legacy_derive_account_identity(
-    fields: Mapping[str, str], secret_keywords: frozenset[str]
-) -> tuple[str | None, str | None]:
-    """``(identifier, label)`` by the rule graftpunk 1.24.0 and earlier used.
-
-    For migration only: never name a new session with it.
-    """
-    field = _legacy_account_field(fields, secret_keywords)
-    if field is None:
-        return (None, None)
-    identifier = fields[field]
-    return (identifier, label_for(identifier))
-
-
-def _legacy_secret_field(field_names: Iterable[str], secret_keywords: frozenset[str]) -> str | None:
-    """The field 1.24.0 labelled this plugin's sessions from, when it is a secret.
-
-    Worked out from the field names alone, as if every field had a value (a
-    login prompts for an empty one). None when 1.24.0 picked an identifier
-    field, or no field.
-    """
-    field = _legacy_account_field(dict.fromkeys(field_names, "x"), secret_keywords)
-    return field if field is not None and not is_identifier_field(field) else None
 
 
 class _AmbientUnread:

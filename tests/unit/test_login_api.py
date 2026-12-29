@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import builtins
 import contextlib
-import dataclasses
 import json
 import os
 import pickle
@@ -37,7 +36,6 @@ from graftpunk import (
     LoginRefusedError,
     login_account,
     login_api,
-    login_run,
     paths,
 )
 from graftpunk.cache import (
@@ -61,7 +59,6 @@ from graftpunk.plugins import (
 )
 from graftpunk.plugins.cli_plugin import cache_login_session
 from graftpunk.plugins.login_settle import note_login_failure, note_login_url
-from tests.unit.cli_harness import cacheable_browser_session
 from tests.unit.login_doubles import Acme, browser, session
 from tests.unit.test_login_fields import _imported_names
 
@@ -586,21 +583,6 @@ def test_an_accounts_commands_run_once_and_the_file_is_read_once(
     assert ran.read_text() == "x\n"
 
 
-class Pin(Site):
-    """graftpunk 1.24.0 named its sessions after the PIN."""
-
-    site_name = "acme"
-    session_name = "acme"
-    login_config = LoginConfig(steps=[LoginStep(fields={"userPin": "#pin"}, submit="#go")])
-
-
-def test_a_session_named_after_a_secret_is_gone_after_the_call() -> None:
-    write('[acme.store2]\nuserPin = "pin4417q"\n')
-    cache_session(cacheable_browser_session("pin4417q"), "acme@pin4417q", account_rule=None)
-    assert sign_in(Pin()) == SLOT
-    assert list_sessions() == [SLOT]
-
-
 def unreadable(path: Path) -> None:
     path.rename(path.with_name("kept"))
     path.mkdir()
@@ -944,27 +926,15 @@ def test_a_browser_log_that_cannot_be_read_prints_nothing(
     assert (captured.out, captured.err) == ("", "")
 
 
-def test_warnings_from_before_and_after_the_login_are_logged() -> None:
-    real = login_run.prepare_login
-
-    def prepare(*args: Any, **kwargs: Any) -> Any:
-        said = (login_run.Advisory("info", "a detail"), login_run.Advisory("warn", "a warning"))
-        return dataclasses.replace(real(*args, **kwargs), advisories=said)
-
+def test_only_the_warnings_of_a_login_are_logged() -> None:
     with (
         installed(Site(act=saves_nothing)) as logs,
-        patch.object(login_api, "prepare_login", prepare),
         pytest.raises(LoginNotSavedError),
     ):
         login_account("acme", "store2")
-    lines = events(logs, "login_advisory")
-    assert {(line["log_level"], line["site"], line["account"]) for line in lines} == {
-        ("warning", "acme", "store2")
-    }
-    texts = [line["text"] for line in lines]
-    assert texts[0] == "a warning"
-    assert len(texts) == 2
-    assert f"Nothing was written to '{SLOT}'" in texts[1]
+    (line,) = events(logs, "login_advisory")
+    assert (line["log_level"], line["site"], line["account"]) == ("warning", "acme", "store2")
+    assert f"Nothing was written to '{SLOT}'" in line["text"]
 
 
 class Headless(Site):

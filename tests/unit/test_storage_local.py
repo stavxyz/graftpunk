@@ -299,6 +299,55 @@ class TestFailedSaves:
 
         monkeypatch.setattr("graftpunk.storage.local.os.replace", replace)
 
+    def _assert_failed_saves_leave_the_store_as_it_was(self, storage, metadata, error, undo):
+        for name in ("slot", "new"):
+            with pytest.raises(error):
+                storage.save_session(name, b"new bytes", metadata)
+        undo()
+        assert storage.list_sessions() == ["slot"]
+        assert storage.load_session("slot")[0] == b"old bytes"
+        slot = storage.base_dir / "slot"
+        assert sorted(p.name for p in slot.iterdir()) == ["metadata.json", "session.pickle"]
+        assert not (storage.base_dir / "new").exists()
+
+    def test_a_full_disk_leaves_the_slot_as_it_was(self, storage, sample_metadata, monkeypatch):
+        from graftpunk.storage import local
+
+        self._two_saves(storage, sample_metadata)
+        real_write = local._write_private_temp
+
+        def full_disk(target, data):
+            if target.name == "metadata.json":
+                raise OSError(28, "No space left on device")
+            return real_write(target, data)
+
+        monkeypatch.setattr(local, "_write_private_temp", full_disk)
+        self._assert_failed_saves_leave_the_store_as_it_was(
+            storage,
+            sample_metadata,
+            OSError,
+            lambda: monkeypatch.setattr(local, "_write_private_temp", real_write),
+        )
+
+    @pytest.mark.parametrize("error", [OSError(13, "Permission denied"), KeyboardInterrupt()])
+    def test_a_failure_between_the_two_renames_leaves_the_slot_as_it_was(
+        self, storage, sample_metadata, monkeypatch, error
+    ):
+        self._two_saves(storage, sample_metadata)
+
+        def replace(src, dst):
+            if Path(dst).name == "metadata.json":
+                raise error
+            return REAL_REPLACE(src, dst)
+
+        monkeypatch.setattr("graftpunk.storage.local.os.replace", replace)
+        self._assert_failed_saves_leave_the_store_as_it_was(
+            storage,
+            sample_metadata,
+            type(error),
+            lambda: monkeypatch.setattr("graftpunk.storage.local.os.replace", REAL_REPLACE),
+        )
+
     def test_a_failed_restore_keeps_the_backup_and_logs_its_path(
         self, storage, sample_metadata, monkeypatch
     ):
