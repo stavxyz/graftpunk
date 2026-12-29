@@ -175,6 +175,11 @@ class TestDerivation:
             ({"login_id": "a", "login": "b"}, "a"),
             ({"user_id": "a", "user": "b"}, "a"),
             ({"identifier": "alice@example.com", "user": "bob"}, "alice-example-com"),
+            # The keyword order, each with the later keyword declared first.
+            ({"email": "b@example.com", "username": "alice"}, "alice"),
+            ({"login": "bob", "email": "a@example.com"}, "a-example-com"),
+            ({"identifier": "bob", "login": "alice"}, "alice"),
+            ({"user": "bob", "identifier": "alice"}, "alice"),
             ({"username": "alice", "password": "p"}, "alice"),
             ({"password": "p", "username": "alice"}, "alice"),
             ({"email": "alice@example.com", "secret_key": "k"}, "alice-example-com"),

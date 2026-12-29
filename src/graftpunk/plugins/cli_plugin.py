@@ -1700,8 +1700,10 @@ def cache_login_session(
     win individually, and a missing identifier is carried forward from the
     slot's stored metadata when that slot already records one, so a write
     under a command scope refreshes cookies without erasing the account the
-    slot was recorded for. A storage failure on that read is logged and the
-    write goes ahead recording no account.
+    slot was recorded for. A login that ``gp`` or ``login_account`` runs does not
+    carry an account without an account rule: graftpunk 1.24.0 and earlier could
+    record a login secret there (#293). A storage failure on that read is logged
+    and the write goes ahead recording no account.
 
     The identifier rides the session object so ``_extract_session_metadata``
     records it. *key*, when given, is the raw Fernet key the session is
@@ -1710,7 +1712,8 @@ def cache_login_session(
     """
     from graftpunk.session_identity import ACCOUNT_RULE, GP_ACCOUNT_ATTR
 
-    scope = operating_session_for(plugin.session_name) if name is None else None
+    dispatch = operating_session_for(plugin.session_name)
+    scope = dispatch if name is None else None
     session_name = name if name is not None else (scope.name if scope else plugin.session_name)
     account = identifier if identifier is not None else (scope.identifier if scope else None)
     account_rule: int | None = ACCOUNT_RULE
@@ -1734,6 +1737,11 @@ def cache_login_session(
         # refresh never makes a slot graftpunk 1.24.0 named look current (#293).
         if account is not None:
             account_rule = stored.get("account_rule") if stored else None
+            if account_rule is None and dispatch is not None and dispatch.login:
+                if getattr(session, GP_ACCOUNT_ATTR, None) == account:
+                    # The login loaded the old session and saves it again.
+                    setattr(session, GP_ACCOUNT_ATTR, None)
+                account, account_rule = None, ACCOUNT_RULE
     if account is not None:
         setattr(session, GP_ACCOUNT_ATTR, account)
     cache_session(session, session_name, account_rule=account_rule, key=key)

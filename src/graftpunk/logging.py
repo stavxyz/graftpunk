@@ -353,11 +353,26 @@ def _repr_cost(value: Any, limit: int) -> int | None:
     return count if count <= limit else None
 
 
-class _LineWalk:
-    """The walk :class:`_LineScrub` makes over one log line's values: dicts,
-    lists and tuples (their subclasses too) are rebuilt as plain ones, a
-    namedtuple as its own type when its constructor takes its members; it never
-    raises.
+class _LineScrub:
+    """Every secret replaced in one log line's values, whatever their types; it
+    never raises.
+
+    Strings are scrubbed; dicts (keys too, two that collide both kept), lists
+    and tuples (their subclasses too) are rebuilt as plain ones with scrubbed
+    members, a namedtuple as its own type when its constructor takes its members. A
+    container that holds itself, where the loop closes, and one nested past
+    ``_MAX_SCRUB_DEPTH``, are logged as their scrubbed ``repr`` when that costs
+    no more than the line's remaining values, else as a fixed placeholder. Any
+    other value (an exception, a ``Path``, ``bytes`` decoded with replacement, a
+    set, an object) is logged as its text, scrubbed, when that text holds a
+    secret. One whose texts are clean is logged as what the scrub read: an int,
+    a float, ``bytes`` and the types in ``_FIXED_TYPES`` as they are, one whose
+    ``__structlog__`` method returns as :class:`_StructlogValue`, one whose
+    method raises as a :class:`_StructlogValue` carrying a fixed placeholder,
+    and any other as :class:`_ReadText`. A value whose ``str`` and ``repr``
+    both raise, or whose type cannot be checked, is logged as a fixed
+    placeholder. A dict key rebuilt as an unhashable value is logged as its
+    text.
 
     A container is walked once for each depth it sits at, however many paths
     reach it there: ``l = [l, l]`` nested 22 levels has four million paths to
@@ -368,12 +383,11 @@ class _LineWalk:
     container whose member it is (``l.append(l)``) closes there from any path,
     so it does not count.
 
-    Past ``_MAX_SCRUB_DEPTH`` levels a container is written as the subclass's
-    ``_too_deep``, and past ``_MAX_LINE_VALUES`` values each container not yet
-    entered is written as ``_TOO_MANY``; the outermost one is always entered.
+    Past ``_MAX_LINE_VALUES`` values each container not yet entered is written as
+    ``_TOO_MANY``; the outermost one is always entered.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, redact: Callable[[str], str], *, plain_numbers: bool = False) -> None:
         # The depth of each container (or __structlog__ value) being walked.
         self._open: dict[int, int] = {}
         self._done: dict[tuple[int, int], tuple[Any, Any]] = {}
@@ -381,15 +395,10 @@ class _LineWalk:
         # entered the current container, not counting its own member loops.
         self._loop_depth = _NO_LOOP
         self._values = 0
-
-    def _loop(self, value: Any) -> Any:
-        raise NotImplementedError
-
-    def _too_deep(self, value: Any) -> Any:
-        raise NotImplementedError
-
-    def _members(self, value: Any, depth: int) -> Any:
-        raise NotImplementedError
+        self._redact = redact
+        # Every int or float subclass as its plain number, as JSON writes it.
+        self._plain_numbers = plain_numbers
+        self._reprs: dict[int, tuple[Any, str]] = {}
 
     def _closes_loop(self, value: Any, depth: int) -> bool:
         """Whether *value*, met at *depth*, is being walked already."""
@@ -423,35 +432,6 @@ class _LineWalk:
             self._done[key] = (value, result)
         self._loop_depth = min(outer, self._loop_depth)
         return result
-
-
-class _LineScrub(_LineWalk):
-    """Every secret replaced in one log line's values, whatever their types; it
-    never raises.
-
-    Strings are scrubbed; dicts (keys too, two that collide both kept), lists
-    and tuples are rebuilt with scrubbed members (see :class:`_LineWalk`). A
-    container that holds itself, where the loop closes, and one nested past
-    ``_MAX_SCRUB_DEPTH``, are logged as their scrubbed ``repr`` when that costs
-    no more than the line's remaining values, else as a fixed placeholder. Any
-    other value (an exception, a ``Path``, ``bytes`` decoded with replacement, a
-    set, an object) is logged as its text, scrubbed, when that text holds a
-    secret. One whose texts are clean is logged as what the scrub read: an int,
-    a float, ``bytes`` and the types in ``_FIXED_TYPES`` as they are, one whose
-    ``__structlog__`` method returns as :class:`_StructlogValue`, one whose
-    method raises as a :class:`_StructlogValue` carrying a fixed placeholder,
-    and any other as :class:`_ReadText`. A value whose ``str`` and ``repr``
-    both raise, or whose type cannot be checked, is logged as a fixed
-    placeholder. A dict key rebuilt as an unhashable value is logged as its
-    text.
-    """
-
-    def __init__(self, redact: Callable[[str], str], *, plain_numbers: bool = False) -> None:
-        super().__init__()
-        self._redact = redact
-        # Every int or float subclass as its plain number, as JSON writes it.
-        self._plain_numbers = plain_numbers
-        self._reprs: dict[int, tuple[Any, str]] = {}
 
     def text(self, text: str) -> str:
         return self._redact(text)

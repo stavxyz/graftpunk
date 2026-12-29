@@ -163,12 +163,18 @@ cannot name a session. When no field qualifies the session keeps its bare
 name; use `--as` to name it.
 graftpunk 1.24.0 and earlier took any field holding one of those words that
 passed a deny-list, and could label a session with a secret (`userPin` gave
-`myshop@4417`, #293). Slots written by 1.25.0 and later record
-`account_rule: 2` in their metadata, so a slot without it is one that rule may
-have named. gp treats it as any other slot: a login writes its own slot and
-leaves that one. Find it with `gp session list` and remove it with
-`gp session clear <plugin>@<label>`. A 1.24.0 slot under a `--as` label can hold
-the secret as its recorded account, which `gp session list` shows.
+`myshop@4417`, #293) or, under a `--as` label, record the secret as the account.
+A new slot written by 1.25.0 or later records `account_rule: 2` in its metadata.
+A refresh of a slot keeps what it recorded, and so did a login by 1.25.0 to
+1.50.0 that had no identifier. A slot without a rule therefore got its account
+from 1.24.0 or earlier, whichever release saved it last. gp treats it as any other
+slot. A login whose session has another name leaves it as it is: find it with
+`gp session list` and remove it with `gp session clear <plugin>@<label>`. A login
+that writes the same slot (the same `--as` label) replaces it, and records this
+login's identifier or no account, never the old one. When such a login has an
+identifier that differs from the account of a slot without a rule, its warning
+says that the slot was recorded for another account and does not show the value,
+nor does the log line.
 `gp myshop login --as work` pins a label. When the accounts file has accounts for the
 site, that label is also the account whose details the login uses (see
 [Several accounts of one site](PLUGIN_DEVELOPMENT.md#several-accounts-of-one-site)).

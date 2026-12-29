@@ -207,6 +207,9 @@ class TestSupabaseSessionStorage:
 
         result = storage.update_session_metadata("test", status="logged_out")
         assert result is True
+        uploaded = json.loads(mock_storage_bucket.upload.call_args.kwargs["file"])
+        assert uploaded["status"] == "logged_out"
+        assert uploaded["checksum"] == "abc"
 
     @patch("supabase.create_client")
     def test_update_session_metadata_not_found(self, mock_create_client):

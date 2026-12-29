@@ -1,5 +1,6 @@
 """CLI error-boundary helpers: enrich, render, exit."""
 
+import contextlib
 import functools
 from collections.abc import Callable
 from typing import NoReturn, ParamSpec, TypeVar
@@ -27,11 +28,9 @@ def exit_ambiguous_session(
     candidates: list[tuple[str, str | None]] = []
     for name in exc.candidates:
         identifier: str | None = None
-        try:
+        with contextlib.suppress(Exception):  # display is best-effort
             meta = get_session_metadata(name, backend_override=backend_override)
             identifier = meta.get("account_identifier") if meta else None
-        except Exception:  # noqa: BLE001 (display is best-effort)
-            identifier = None
         candidates.append((name, identifier))
     gp_console.render_ambiguous_session(exc.base_name, candidates)
     raise SystemExit(1)

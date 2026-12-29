@@ -6,6 +6,7 @@ import json
 
 import pytest
 import requests
+from cryptography.fernet import Fernet
 
 from graftpunk import cache
 from graftpunk.cache import (
@@ -26,6 +27,7 @@ from tests.unit.session_compat_cases import (
     cases,
     cookie_dicts,
     decrypt,
+    encrypt,
     events,
     nodriver_state,
     record_bytes,
@@ -322,6 +324,23 @@ def test_a_copy_that_reads_back_wrong_raises_and_keeps_the_source(session_store,
         lambda name, data, metadata: real_save(name, data[:-4] + b"xxxx", metadata),
     )
     with pytest.raises(GraftpunkError):
+        copy_session("myshop", "myshop@alice", account_identifier="alice", key=TEST_KEY)
+    assert session_store.raw("myshop") == before
+
+
+def test_a_copy_that_decrypts_to_other_bytes_raises_and_keeps_the_source(
+    session_store, monkeypatch
+):
+    before = session_store.seed("record")
+    backend = cache._get_session_storage_backend()
+    real_save = backend.save_session
+
+    def save_other_bytes(name, data, metadata):
+        plain = Fernet(TEST_KEY).decrypt(data)
+        return real_save(name, encrypt(plain + b" "), metadata)
+
+    monkeypatch.setattr(backend, "save_session", save_other_bytes)
+    with pytest.raises(SessionExpiredError, match="did not read back as written"):
         copy_session("myshop", "myshop@alice", account_identifier="alice", key=TEST_KEY)
     assert session_store.raw("myshop") == before
 

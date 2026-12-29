@@ -438,8 +438,9 @@ class S3SessionStorage:
             if not self._conditional_writes or ours is None:
                 raise
             try:
-                # Ours when its answer was lost, also with a status or an account
-                # put in since; then the session belongs with it.
+                # Ours when its answer was lost, also with a status put in since, or
+                # an account by graftpunk 1.25.0 to 1.50.0; then the session belongs
+                # with it.
                 found = json.loads(self._read_object(name, metadata_key)[0])
                 landed = found.get("checksum") == stamped.checksum
                 if not landed:

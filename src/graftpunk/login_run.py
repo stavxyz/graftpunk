@@ -371,7 +371,7 @@ def _sign_in(
             recording_login_verdict(verdict),
             _observing(plugin, observe_mode),
             while_signing_in or contextlib.nullcontext(),
-            operating_session(target_name, identifier),
+            operating_session(target_name, identifier, login=True),
             login_saves() as write_saves,
         ):
             result = login_callable(prepared.credentials, **login_kwargs)
@@ -575,20 +575,25 @@ def _warn_if_slot_changes_hands_post(
     The pure compare/emit half: :func:`prepare_login` performs the one
     pre-attempt metadata fetch, and :func:`sign_in` calls this only after success.
     Both identifiers must be present and unequal; a missing identifier on either
-    side never warns (legacy slots, refresh writes). Note ``get_session_metadata`` returns
-    ``dict | None`` -- read with ``.get``, never ``getattr``.
+    side never warns (legacy slots, refresh writes). A slot without an account rule
+    was written by graftpunk 1.24.0 or earlier, which could record a login secret as
+    the account (#293), so its value is neither logged nor printed. Note
+    ``get_session_metadata`` returns ``dict | None`` -- read with ``.get``, never
+    ``getattr``.
     """
     if not incoming_identifier:
         return
     stored_id = stored.get("account_identifier") if stored else None
-    if stored_id and stored_id != incoming_identifier:
+    if stored and stored_id and stored_id != incoming_identifier:
+        showable = stored.get("account_rule") is not None
         LOG.warning(
             "session_slot_changing_account",
             session=session_name,
-            stored=stored_id,
+            **({"stored": stored_id} if showable else {}),
             incoming=incoming_identifier,
         )
         say.warn(
-            f"Session '{_TARGET}' was recorded for {stored_id}; this login "
+            f"Session '{_TARGET}' was recorded for "
+            f"{stored_id if showable else 'another account'}; this login "
             f"replaces it as {incoming_identifier}."
         )

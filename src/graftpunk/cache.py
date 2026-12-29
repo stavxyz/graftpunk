@@ -518,10 +518,11 @@ def cache_session(
     Args:
         session: Session object to cache (must be picklable).
         session_name: Optional session name. If not provided, tries to get from session.
-        account_rule: The account-label rule to record. graftpunk's own
-            write-backs (:func:`update_session_cookies`, :func:`copy_session`)
-            do not call this function; they keep the slot's recorded rule, so a
-            slot graftpunk 1.24.0 named stays recognisable as one (#293).
+        account_rule: The account-label rule to record.
+            :func:`update_session_cookies` does not call this function and keeps
+            the slot's recorded rule, so a slot graftpunk 1.24.0 named stays
+            recognisable as one (#293). :func:`copy_session` records the current
+            rule, with the account its caller names.
         key: Optional raw Fernet key to encrypt with, for a host without
             graftpunk's key file or vault (see :func:`encrypt_data`). When
             None, the configured key is used. Read the session back with the

@@ -59,6 +59,7 @@ from graftpunk.plugins import (
 )
 from graftpunk.plugins.cli_plugin import cache_login_session
 from graftpunk.plugins.login_settle import note_login_failure, note_login_url
+from tests.unit.cli_harness import cacheable_browser_session
 from tests.unit.login_doubles import Acme, browser, session
 from tests.unit.test_login_fields import _imported_names
 
@@ -935,6 +936,18 @@ def test_only_the_warnings_of_a_login_are_logged() -> None:
     (line,) = events(logs, "login_advisory")
     assert (line["log_level"], line["site"], line["account"]) == ("warning", "acme", "store2")
     assert f"Nothing was written to '{SLOT}'" in line["text"]
+
+
+def test_an_account_without_a_rule_is_in_no_warning() -> None:
+    """graftpunk 1.24.0 could record a login secret as the account (#293)."""
+    cache_session(cacheable_browser_session("829341"), SLOT, account_rule=None)
+    with installed(Site()) as logs:
+        assert login_account("acme", "store2") == SLOT
+    (line,) = events(logs, "login_advisory")
+    assert line["text"] == (
+        f"Session '{SLOT}' was recorded for another account; this login replaces it as bob."
+    )
+    assert "829341" not in repr(logs)
 
 
 class Headless(Site):

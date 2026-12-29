@@ -16,7 +16,7 @@ from graftpunk.cli.http_commands import (
     _resolve_json_body,
     _resolve_role_name,
 )
-from tests.unit.cli_harness import echo_loaded_session
+from tests.unit.cli_harness import echo_loaded_session, strip_ansi
 
 
 class TestResolveJsonBody:
@@ -111,6 +111,32 @@ class TestHttpAccountResolution:
         combined = rendered.out + rendered.err
         assert "myshop@alice" in combined
         assert "myshop@bob" in combined
+
+
+def test_http_get_with_two_accounts_shows_both_and_how_to_pick(
+    fresh_backend,  # noqa: ANN001
+) -> None:
+    """The base is no registered site name here, so the loader finds the two."""
+    import typer
+    from typer.testing import CliRunner
+
+    from graftpunk.cache import cache_session
+    from graftpunk.cli.http_commands import http_app
+
+    for name in ("shopbase@alice", "shopbase@bob"):
+        cache_session(requests.Session(), name)
+    app = typer.Typer()
+    app.add_typer(http_app, name="http")
+
+    result = CliRunner().invoke(
+        app, ["http", "get", "--session", "shopbase", "https://fmt.example.com/x"]
+    )
+
+    output = " ".join(strip_ansi(result.output).split())
+    assert result.exit_code == 1
+    assert "shopbase@alice" in output
+    assert "shopbase@bob" in output
+    assert "Pick one with --session" in output
 
 
 class TestHttpPinResolution:
