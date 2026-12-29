@@ -26,6 +26,10 @@ This concerns a session that graftpunk 1.24.0 or earlier saved with a PIN, a pas
 - **The migration of sessions named after a login secret** (#298), added in 1.25.0. A new session still never takes its name from a secret.
 - **Names that only the migration used**: `graftpunk.logging.redacted_values`, `graftpunk.cache.set_session_account`, the `account_identifier` and `account_rule` keywords of a storage backend's `update_session_metadata`, `graftpunk.storage.base.UNCHANGED`, `graftpunk.plugins.login_fields.legacy_secret_field_of`, `PreparedLogin.migration`, `PreparedLogin.advisories`, and `LoginOutcome.migration` in `graftpunk.login_run`, the `notes` keyword of `graftpunk.console.render_ambiguous_session`, and the module `graftpunk.session_migration`.
 
+### Added
+
+- **`ctx.observe.recording`** tells a plugin command whether its run is being recorded, so that a command whose responses should not be stored can refuse.
+
 ## [1.50.0] - 2026-12-28
 
 This is a minor release: a plugin can name the text its site shows when it checks for bots, and a login that such a check stopped then says so.

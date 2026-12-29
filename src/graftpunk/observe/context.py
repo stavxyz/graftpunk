@@ -41,6 +41,17 @@ class ObservabilityContext:
         self._redact = redact
         self._counter = 0
 
+    @property
+    def recording(self) -> bool:
+        """Whether this run is being recorded to disk.
+
+        True once the run has a directory to write to, also when only its events
+        can be recorded. False when observability is off, when the directory could
+        not be created, and when a capture that failed to start left nothing to
+        record to. A command whose traffic should not be stored can refuse on it.
+        """
+        return self._mode != "off" and self._storage is not None
+
     def screenshot(self, label: str) -> Path | None:
         """Take a screenshot and save it with the given label.
 

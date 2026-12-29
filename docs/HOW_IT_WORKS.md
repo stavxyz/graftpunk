@@ -2335,6 +2335,13 @@ def transfer(self, ctx: CommandContext, amount: float):
 
 All methods are safe to call regardless of mode — they're no-ops when observability is off. This means plugins don't need conditional checks.
 
+`ctx.observe.recording` is `True` while the run is being recorded. A command whose responses should not be stored can refuse on it:
+
+```python
+if ctx.observe.recording:
+    raise CommandError("This command shows personal data. Run it without --observe.")
+```
+
 The text values of what a command passes to `log` and `mark` are scrubbed of the same credentials and secret options as the run's HAR, in the same forms. The keys of the data are not, and neither is a number or a value under a key the HAR uses for its own files (`_bodyFile`, `_postDataFile`, `_domSnapshot`, and `_domAfter`).
 
 The `build_observe_context()` factory function creates the appropriate context based on mode and driver availability. With a browser driver it builds that browser's capture; with no driver and an `http_session`, the HTTP capture described under [Modes](#modes); with neither, a context without capture capability, and it logs a warning. It does not start the capture: the caller calls `ObservabilityContext.start()` before the work and `ObservabilityContext.finish()` after it, which stops the capture and writes the HAR and any console logs. A run directory that cannot be created leaves observability off for that run, with a warning.

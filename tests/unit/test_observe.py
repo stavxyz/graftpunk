@@ -10,6 +10,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
+import requests
 import selenium.common.exceptions
 
 from graftpunk.observe import NoOpObservabilityContext, ObservabilityContext
@@ -2389,3 +2390,41 @@ class TestSeleniumStopCaptureIdempotent:
 
         perf_drains = [c for c in driver.get_log.call_args_list if c.args == ("performance",)]
         assert len(perf_drains) == 2
+
+
+class TestRecording:
+    """``ctx.observe.recording``: whether what the command does is stored."""
+
+    @staticmethod
+    def _context(tmp_path, monkeypatch, mode="full"):
+        from graftpunk.observe import context
+
+        monkeypatch.setattr(context, "OBSERVE_BASE_DIR", tmp_path / "observe")
+        return context.build_observe_context(
+            "myshop", "nodriver", None, mode, http_session=requests.Session()
+        )
+
+    def test_off(self, tmp_path, monkeypatch) -> None:
+        assert self._context(tmp_path, monkeypatch, mode="off").recording is False
+
+    def test_a_recorded_run(self, tmp_path, monkeypatch) -> None:
+        observe = self._context(tmp_path, monkeypatch)
+        assert observe.recording is True
+        observe.start()
+        assert observe.recording is True
+
+    def test_a_run_whose_directory_cannot_be_created(self, tmp_path, monkeypatch) -> None:
+        (tmp_path / "observe").write_text("a file, not a directory")
+        assert self._context(tmp_path, monkeypatch).recording is False
+
+    @pytest.mark.parametrize("event_first", [False, True])
+    def test_a_capture_that_does_not_start(self, tmp_path, monkeypatch, event_first) -> None:
+        """The run goes on recording events when it already holds one."""
+        observe = self._context(tmp_path, monkeypatch)
+        if event_first:
+            observe.mark("before")
+        monkeypatch.setattr(
+            observe._capture, "start_capture", MagicMock(side_effect=RuntimeError("no capture"))
+        )
+        observe.start()
+        assert observe.recording is event_first
