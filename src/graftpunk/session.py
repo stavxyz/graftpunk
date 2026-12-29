@@ -883,7 +883,7 @@ class BrowserSession(BrowserCookiesMixin, requestium.Session):
                 except selenium.common.exceptions.SessionNotCreatedException as exc:
                     LOG.error("failed_to_restore_session", error=str(exc))
                     raise BrowserError(
-                        "Failed to restore session. Try clearing cache with: gp clear"
+                        f"Failed to restore session: the browser could not be started ({exc.msg})."
                     ) from exc
 
     def save_httpie_session(

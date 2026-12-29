@@ -33,7 +33,8 @@ This concerns a session that graftpunk 1.24.0 or earlier saved with a PIN, a pas
 ### Fixed
 
 - **A recording that failed to start could go on writing.** When a command's HTTP recording failed partway through starting, gp said it was unavailable, but could still write responses to the run's folder.
-- **The error for a stored session that cannot be loaded named a command that does not exist** (`gp clear`). It now says to log in again, or to remove the session with `gp session clear <session>`.
+- **The errors for a stored session that is expired, damaged, or missing its metadata named a command that does not exist** (`gp clear` or `graftpunk clear`). They now say to log in again, or to remove the session with `gp session clear <session>`. When a session cannot be decrypted, the error first says to put the earlier encryption key back if it changed: the session is still good.
+- **A Selenium session whose browser could not be started said to clear the cache.** The error now gives the reason the browser did not start.
 
 ## [1.50.0] - 2026-12-28
 

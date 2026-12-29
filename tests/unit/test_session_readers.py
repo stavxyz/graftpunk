@@ -324,7 +324,7 @@ def test_a_pickle_of_something_without_session_state_has_invalid_structure(sessi
     with pytest.raises(SessionExpiredError, match="^Session bytes have invalid structure") as exc:
         readers(session_store)[_BYTES_LABEL][0]()
     # A caller holding bytes has no store to clear.
-    assert "gp clear" not in str(exc.value)
+    assert "session clear" not in str(exc.value)
 
 
 class _PickledAs:

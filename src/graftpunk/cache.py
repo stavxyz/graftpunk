@@ -705,8 +705,9 @@ def _read_once(
     except EncryptionError as exc:
         LOG.error("session_decryption_failed", name=name, backend=settings.storage_backend)
         raise SessionExpiredError(
-            f"Session '{name}' cannot be decrypted. The session file may be corrupted "
-            f"or the encryption key has changed. {log_in_again(name)}"
+            f"Session '{name}' cannot be decrypted: its file is damaged, or it was saved "
+            "with another encryption key. If the key changed, put the earlier one back "
+            f"and the session loads again. Otherwise: {log_in_again(name)}"
         ) from exc
 
     # Verify checksum (required for new sessions, skipped for legacy)

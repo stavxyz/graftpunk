@@ -428,7 +428,14 @@ def export(
         console.print(f"[red]✗ Session '{escape(str(name))}' not found[/red]")
         raise typer.Exit(1) from None
     except SessionExpiredError as exc:
-        console.print(f"[red]✗ Session expired: {escape(str(exc))}[/red]")
+        text = str(exc)
+        if backend_override:
+            # The error does not know the option, and without it the command it
+            # names would act on the default backend's session of this name.
+            text = text.replace(
+                "gp session clear", f"gp session --storage-backend {backend_override} clear"
+            )
+        console.print(f"[red]✗ Session expired: {escape(text)}[/red]")
         raise typer.Exit(1) from None
     except GraftpunkError as exc:
         console.print(f"[red]✗ Failed to load: {escape(str(exc))}[/red]")
