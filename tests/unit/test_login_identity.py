@@ -665,6 +665,35 @@ class TestAnAccountWithoutARule:
         assert (stored["account_identifier"], stored["account_rule"]) == (None, 2)
         assert getattr(load_session("myshop@work"), GP_ACCOUNT_ATTR) is None
 
+    @pytest.mark.parametrize("read_fails", [False, True])
+    def test_a_login_that_saves_another_slots_session_drops_its_account(
+        self, monkeypatch: pytest.MonkeyPatch, read_fails: bool
+    ) -> None:
+        from graftpunk.cache import get_session_metadata, load_session
+        from graftpunk.plugins import cli_plugin
+
+        self._cache(None)
+        plugin = _fields_login_plugin("userPin")
+
+        def failing_read(_name: str) -> None:
+            raise OSError("no metadata")
+
+        def login(_credentials: dict[str, str]) -> bool:
+            session = load_session("myshop@work")
+            assert getattr(session, GP_ACCOUNT_ATTR) == "829341"
+            if read_fails:
+                monkeypatch.setattr(cli_plugin, "get_session_metadata", failing_read)
+            cli_plugin.cache_login_session(plugin, session)
+            return True
+
+        plugin.login = login
+        result = _invoke(plugin, ["fmtsite", "login"], FMTSITE_USERPIN="829341")
+
+        assert result.exit_code == 0, result.output
+        stored = get_session_metadata("myshop")
+        assert (stored["account_identifier"], stored["account_rule"]) == (None, 2)
+        assert getattr(load_session("myshop"), GP_ACCOUNT_ATTR) is None
+
     @pytest.mark.parametrize("name", [None, "myshop@work"])
     def test_a_write_under_a_command_keeps_it(self, name: str | None) -> None:
         from graftpunk.cache import get_session_metadata

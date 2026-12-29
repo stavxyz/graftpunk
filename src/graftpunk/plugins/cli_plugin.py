@@ -1738,11 +1738,10 @@ def cache_login_session(
         if account is not None:
             account_rule = stored.get("account_rule") if stored else None
             if account_rule is None and dispatch is not None and dispatch.login:
-                if getattr(session, GP_ACCOUNT_ATTR, None) == account:
-                    # The login loaded the old session and saves it again.
-                    setattr(session, GP_ACCOUNT_ATTR, None)
                 account, account_rule = None, ACCOUNT_RULE
-    if account is not None:
+    # A login may save a session it loaded, from this slot or another: what that
+    # one was recorded for says nothing about this login, and can be a secret.
+    if account is not None or (dispatch is not None and dispatch.login):
         setattr(session, GP_ACCOUNT_ATTR, account)
     cache_session(session, session_name, account_rule=account_rule, key=key)
     return session_name

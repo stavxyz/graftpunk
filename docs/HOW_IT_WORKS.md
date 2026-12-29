@@ -169,7 +169,7 @@ A refresh of a slot keeps what it recorded, and so did a login by 1.25.0 to
 1.50.0 that had no identifier. A slot without a rule therefore got its account
 from 1.24.0 or earlier, whichever release saved it last. gp treats it as any other
 slot. A login whose session has another name leaves it as it is: find it with
-`gp session list` and remove it with `gp session clear <plugin>@<label>`. A login
+`gp session list` and remove it with `gp session clear <session>`. A login
 that writes the same slot (the same `--as` label) replaces it, and records this
 login's identifier or no account, never the old one. When such a login has an
 identifier that differs from the account of a slot without a rule, its warning
