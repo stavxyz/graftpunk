@@ -535,7 +535,8 @@ for _line_no, _source in PYTHON_BLOCKS:
     _outside = {
         root
         for root in _imported_roots(_tree)
-        if root != "graftpunk" and root not in sys.stdlib_module_names
+        # pytest runs this file, so a block that shows a test can import it.
+        if root not in {"graftpunk", "pytest"} and root not in sys.stdlib_module_names
     }
     if _outside:
         UNRUNNABLE_BLOCKS.append((_line_no, _source, ", ".join(sorted(_outside))))
