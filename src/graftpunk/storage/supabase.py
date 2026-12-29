@@ -34,6 +34,7 @@ from graftpunk.storage.base import (
     dict_to_metadata,
     is_slot_file,
     is_slot_name,
+    log_in_again,
     metadata_to_dict,
     stored_metadata,
 )
@@ -314,9 +315,7 @@ class SupabaseSessionStorage:
         if metadata.expires_at and datetime.now(UTC) > metadata.expires_at:
             expires_at_str = metadata.expires_at.isoformat()
             LOG.warning("session_expired_ttl", name=name, expires_at=expires_at_str)
-            raise SessionExpiredError(
-                f"Session '{name}' has expired (TTL). Run 'gp clear' and re-login."
-            )
+            raise SessionExpiredError(f"Session '{name}' has expired (TTL). {log_in_again(name)}")
 
         # Download encrypted session data
         try:

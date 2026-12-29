@@ -687,3 +687,43 @@ def test_a_slot_an_old_release_named_after_a_secret_is_an_ordinary_slot(
     cleared = runner.invoke(session_app, ["clear", "myshop@4417", "--force"])
     assert cleared.exit_code == 0, cleared.output
     assert list_sessions() == ["myshop"]
+
+
+@pytest.mark.usefixtures("fresh_backend")
+@pytest.mark.parametrize(
+    "damage", ["no metadata", "invalid metadata", "damaged session", "expired"]
+)
+def test_the_hint_of_a_session_that_cannot_be_loaded_removes_it(tmp_path, damage: str) -> None:
+    """The error names a command, and the command works on that session."""
+    import re
+    import shlex
+    from datetime import UTC, datetime, timedelta
+
+    import requests
+
+    from graftpunk.cache import cache_session, load_session
+    from graftpunk.cli.main import app
+    from graftpunk.exceptions import SessionExpiredError
+
+    cache_session(requests.Session(), "myshop@work")
+    slot = tmp_path / "sessions" / "myshop@work"
+    metadata = slot / "metadata.json"
+    if damage == "no metadata":
+        metadata.unlink()
+    elif damage == "invalid metadata":
+        metadata.write_text("{not json")
+    elif damage == "damaged session":
+        (slot / "session.pickle").write_bytes(b"damaged")
+    else:
+        stored = json.loads(metadata.read_text())
+        stored["expires_at"] = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+        metadata.write_text(json.dumps(stored))
+
+    with pytest.raises(SessionExpiredError) as caught:
+        load_session("myshop@work")
+
+    hint = re.search(r"Log in again, or remove it with 'gp (.+)'\.$", str(caught.value))
+    assert hint is not None, str(caught.value)
+    result = runner.invoke(app, [*shlex.split(hint.group(1)), "--force"])
+    assert result.exit_code == 0, result.output
+    assert not (slot / "session.pickle").exists()

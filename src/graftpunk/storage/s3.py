@@ -40,6 +40,7 @@ from graftpunk.storage.base import (
     dict_to_metadata,
     is_slot_file,
     is_slot_name,
+    log_in_again,
     metadata_to_dict,
     stored_metadata,
 )
@@ -502,7 +503,8 @@ class S3SessionStorage:
         # Check TTL
         if metadata.expires_at and datetime.now(UTC) > metadata.expires_at:
             raise SessionExpiredError(
-                f"Session '{name}' expired at {metadata.expires_at.isoformat()}"
+                f"Session '{name}' expired at {metadata.expires_at.isoformat()}. "
+                f"{log_in_again(name)}"
             )
 
         # Load encrypted session data

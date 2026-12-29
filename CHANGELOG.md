@@ -33,6 +33,7 @@ This concerns a session that graftpunk 1.24.0 or earlier saved with a PIN, a pas
 ### Fixed
 
 - **A recording that failed to start could go on writing.** When a command's HTTP recording failed partway through starting, gp said it was unavailable, but could still write responses to the run's folder.
+- **The error for a stored session that cannot be loaded named a command that does not exist** (`gp clear`). It now says to log in again, or to remove the session with `gp session clear <session>`.
 
 ## [1.50.0] - 2026-12-28
 

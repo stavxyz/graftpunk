@@ -51,6 +51,11 @@ def is_slot_name(name: str) -> bool:
     return True
 
 
+def log_in_again(name: str) -> str:
+    """What to do about a stored session that cannot be loaded, for its error."""
+    return f"Log in again, or remove it with 'gp session clear {name}'."
+
+
 def parse_datetime_iso(value: str | None) -> datetime | None:
     """Parse ISO datetime string to datetime with UTC timezone.
 
