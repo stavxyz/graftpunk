@@ -51,8 +51,9 @@ class ObservabilityContext:
         record to. A command whose traffic should not be stored can refuse on it.
 
         ``gp`` fetches a plugin's token pages before it calls the command, so a
-        recorded run holds them by then. A ``BrowserSession`` that the command opens
-        with an ``observe_mode`` of its own records separately and is not covered.
+        recorded run holds those it fetched over HTTP by then. A ``BrowserSession``
+        that the command opens with an ``observe_mode`` of its own records
+        separately and is not covered.
         """
         return self._mode != "off" and self._storage is not None
 

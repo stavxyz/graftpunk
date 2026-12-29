@@ -28,7 +28,7 @@ This concerns a session that graftpunk 1.24.0 or earlier saved with a PIN, a pas
 
 ### Added
 
-- **`ctx.observe.recording`** tells a plugin command whether its run is recorded, so that a command whose responses should not be stored can refuse. The token pages gp fetches before a command are recorded all the same. `make_context` and `fixture_context` in `graftpunk.testing` take `recording=True` to test a refusal. A plugin that uses either needs this release.
+- **`ctx.observe.recording`** tells a plugin command whether its run is recorded, so that a command whose responses should not be stored can refuse. The token pages gp fetches over HTTP before a command are recorded all the same. `make_context` and `fixture_context` in `graftpunk.testing` take `recording=True` to test a refusal. A plugin that uses either needs this release.
 
 ### Fixed
 
