@@ -1146,7 +1146,7 @@ class TestSetStateSeleniumPath:
                         "session expired"
                     ),
                 ),
-                pytest.raises(BrowserError, match="could not be started .session expired"),
+                pytest.raises(BrowserError, match="could not be started: session expired"),
             ):
                 session.__setstate__(state)
 
