@@ -5,7 +5,9 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.51.0] - 2026-12-30
+
+This is a minor release: a command can ask whether its run is recorded, and a login no longer renames or removes a session that graftpunk 1.24.0 or earlier named after a login secret.
 
 ### Upgrading
 
@@ -21,14 +23,19 @@ This concerns a session that graftpunk 1.24.0 or earlier saved with a PIN, a pas
    - A `.gp-session` file: in its directory, run `gp session use <new name>` or `gp session unset`. The variable `GRAFTPUNK_SESSION` can hold it too.
    - A file that `gp session export` wrote from the old session, by default `sessions/<session>.json` in HTTPie's config directory. Delete it by hand.
 
-### Removed
+For everyone:
 
-- **The migration of sessions named after a login secret** (#298), added in 1.25.0. A new session still never takes its name from a secret.
-- **Names that only the migration used**: `graftpunk.logging.redacted_values`, `graftpunk.cache.set_session_account`, the `account_identifier` and `account_rule` keywords of a storage backend's `update_session_metadata`, `graftpunk.storage.base.UNCHANGED`, `graftpunk.plugins.login_fields.legacy_secret_field_of`, `PreparedLogin.migration`, `PreparedLogin.advisories`, and `LoginOutcome.migration` in `graftpunk.login_run`, the `notes` keyword of `graftpunk.console.render_ambiguous_session`, and the module `graftpunk.session_migration`.
+- **A CLI install does not upgrade itself.** Run `uv tool upgrade graftpunk`, `pipx upgrade graftpunk`, or `pip install -U graftpunk`. On graftpunk-lite, use the same commands with `graftpunk-lite`. The `/graftpunk:graft` skill is 0.1.49, for the guide's new passage.
+- **Code that uses a name listed under Removed stops working.** Only the migration used them.
 
 ### Added
 
 - **`ctx.observe.recording`** tells a plugin command whether its run is recorded, so that a command whose responses should not be stored can refuse. The token pages gp fetches over HTTP before a command are recorded all the same. `make_context` and `fixture_context` in `graftpunk.testing` take `recording=True` to test a refusal. A plugin that uses either needs this release.
+
+### Removed
+
+- **The migration of sessions named after a login secret** (#298), added in 1.25.0. A new session still never takes its name from a secret.
+- **Names that only the migration used**: `graftpunk.logging.redacted_values`, `graftpunk.cache.set_session_account`, the `account_identifier` and `account_rule` keywords of a storage backend's `update_session_metadata`, `graftpunk.storage.base.UNCHANGED`, `graftpunk.plugins.login_fields.legacy_secret_field_of`, `PreparedLogin.migration`, `PreparedLogin.advisories`, and `LoginOutcome.migration` in `graftpunk.login_run`, the `notes` keyword of `graftpunk.console.render_ambiguous_session`, and the module `graftpunk.session_migration`.
 
 ### Fixed
 
