@@ -179,15 +179,12 @@ def test_the_credentials_are_in_no_repr() -> None:
 
 
 def test_a_pin_an_earlier_release_stored_is_in_no_repr() -> None:
-    # As graftpunk 1.24.0 left them: one slot named after the PIN, and the slot
-    # this login writes recording it as the account.
-    for name in ("acme@pin4417q", "acme"):
-        cache_session(cacheable_browser_session("pin4417q"), name, account_rule=None)
+    # As graftpunk 1.24.0 could leave it: the slot this login writes records the PIN
+    # as its account.
+    cache_session(cacheable_browser_session("pin4417q"), "acme", account_rule=None)
 
     prepared = prepare_login(Acme("new", True), {"userPin": "pin4417q"})
 
-    assert prepared.migration is not None
-    assert prepared.migration.stale_name == "acme@pin4417q"
     assert prepared.stored_before is not None
     assert prepared.stored_before["account_identifier"] == "pin4417q"
     assert "pin4417q" not in repr(prepared)
@@ -334,19 +331,10 @@ def test_messages_after_the_login_are_scrubbed() -> None:
     assert "pin4417q" not in repr(outcome)
 
 
-def test_messages_before_the_login_are_scrubbed(capfd: pytest.CaptureFixture[str]) -> None:
-    def migrate(*args: Any, **kwargs: Any) -> Any:
-        return login_run.LegacySlotMigration(
-            "pin", SLOT, action="kept", problem=f"Could not remove {SENTINEL}."
-        )
-
-    with (
-        patch.object(login_run, "migrate_legacy_account_slot", migrate),
-        patch.object(login_run, "read_session_metadata", side_effect=StorageError(SENTINEL)),
-    ):
+def test_log_lines_before_the_login_are_scrubbed(capfd: pytest.CaptureFixture[str]) -> None:
+    with patch.object(login_run, "read_session_metadata", side_effect=StorageError(SENTINEL)):
         prepared = prepare_login(Acme("new", True), dict(CREDENTIALS))
 
-    assert prepared.advisories == (Advisory("warn", "Could not remove ***REDACTED***."),)
     shown = capfd.readouterr().err
     assert "session_metadata_lookup_failed" in shown
     assert FRAGMENT not in shown
@@ -602,29 +590,6 @@ def test_a_message_names_the_session_whole_when_a_secret_is_part_of_it() -> None
     )
     assert texts[1] == "Session name: acme@shop12345"
     assert texts[2].startswith("Nothing was written to 'acme@shop12345' by this login.")
-
-
-@pytest.mark.parametrize("name", ["acme@pin4417q-main", "acme"])
-def test_a_message_about_an_earlier_session_names_only_the_new_one_whole(name: str) -> None:
-    label = name.partition("@")[2]
-    # The site's name begins the secret, so a scrub around "acme" would leave its end.
-    credentials = {"username": "", "pin": "acme-4417q", "code": "pin4417q"}
-
-    def migrate(*args: Any, target_name: str, **kwargs: Any) -> Any:
-        return login_run.LegacySlotMigration(
-            "pin",
-            target_name,
-            stale_name="acme@acme-4417q",
-            action="kept",
-            problem=f"Kept acme@acme-4417q: this login wrote nothing to '{target_name}'.",
-        )
-
-    with patch.object(login_run, "migrate_legacy_account_slot", migrate):
-        prepared = prepare_login(Acme("new", True), credentials, label=label)
-
-    assert prepared.advisories == (
-        Advisory("warn", f"Kept acme@***REDACTED***: this login wrote nothing to '{name}'."),
-    )
 
 
 def test_the_name_of_the_error_is_scrubbed() -> None:

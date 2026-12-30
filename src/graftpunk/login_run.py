@@ -1,10 +1,9 @@
 """One login of one plugin, run without printing: prepare it, sign in, return what happened.
 
-:func:`prepare_login` works out the session the login writes and deals with a slot
-graftpunk 1.24.0 named after a secret; :func:`sign_in` runs the login and checks
-what it saved. Neither prints, prompts, or exits. Each returns its messages as
-:class:`Advisory` data, so ``gp`` can print them where its users expect them and a
-program can call the same code.
+:func:`prepare_login` works out the session the login writes; :func:`sign_in` runs the
+login and checks what it saved. Neither prints, prompts, or exits. :func:`sign_in`
+returns its messages as :class:`Advisory` data, so ``gp`` can print them where its
+users expect them and a program can call the same code.
 
 Each runs whole under :func:`graftpunk.logging.log_secrets`, and the text it returns
 goes through the same redaction, so no line in here has to remember to: no graftpunk
@@ -18,8 +17,8 @@ That does not cover a secret shorter than three characters, the name of the sess
 the login writes, which every message gives whole, a ``KeyboardInterrupt``, which
 passes through as it is, what a plugin's own code prints or logs with the
 standard library, or a thread that outlives the login. The data is not scrubbed: the
-credentials, the session names, and the ``LegacySlotMigration``, which ``repr`` leaves
-out.
+credentials and the session's stored metadata, which ``repr`` leaves out, and the
+session name.
 """
 
 from __future__ import annotations
@@ -27,23 +26,15 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
-import os
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
-from pathlib import Path
 from typing import Any, Literal
 
 from graftpunk import _distribution
 from graftpunk._safe_text import safe_text
-from graftpunk.cache import (
-    get_session_metadata,
-    list_sessions,
-    login_saves,
-    read_session_metadata,
-)
+from graftpunk.cache import login_saves, read_session_metadata
 from graftpunk.exceptions import PluginError
 from graftpunk.logging import get_logger, log_secrets
-from graftpunk.observe import OBSERVE_BASE_DIR
 from graftpunk.observe.run import Redaction, redact_text
 from graftpunk.plugins.cli_plugin import (
     CLIPluginProtocol,
@@ -51,25 +42,9 @@ from graftpunk.plugins.cli_plugin import (
     has_declarative_login,
 )
 from graftpunk.plugins.login_engine import generate_login_method
-from graftpunk.plugins.login_fields import (
-    SECRET_KEYWORDS,
-    legacy_secret_field_of,
-    login_method,
-)
+from graftpunk.plugins.login_fields import login_method
 from graftpunk.plugins.login_settle import LoginVerdict, recording_login_verdict
-from graftpunk.session_context import SESSION_FILE_NAME
-from graftpunk.session_identity import (
-    derive_account_identity,
-    join_session_name,
-    split_session_name,
-)
-from graftpunk.session_migration import (
-    LegacySlotMigration,
-    finish_superseded_slot,
-    migrate_legacy_account_slot,
-    records_legacy_secret,
-    replace_legacy_record,
-)
+from graftpunk.session_identity import derive_account_identity, join_session_name
 from graftpunk.session_scope import operating_session
 
 LOG = get_logger(__name__)
@@ -90,7 +65,7 @@ class Advisory:
 
 
 class _Advisories:
-    """Collects the messages of one step, in the order they are given. A message names
+    """Collects a login's messages, in the order they are given. A message names
     the session the login writes as :data:`_TARGET`."""
 
     def __init__(self) -> None:
@@ -112,21 +87,17 @@ class PreparedLogin:
         credentials: The resolved login fields. Kept out of ``repr``.
         target_name: The session name the login writes.
         identifier: The account identifier among the credentials, if any.
-        migration: What was done about a slot graftpunk 1.24.0 named after a secret.
         stored_before: The metadata *target_name* had before the attempt, or None when
             it had none or it could not be read.
         stored_before_known: Whether it could be read.
-        advisories: Messages to show before the login runs.
     """
 
     plugin: CLIPluginProtocol
     credentials: dict[str, str] = field(repr=False)
     target_name: str
     identifier: str | None
-    migration: LegacySlotMigration | None = field(repr=False)
     stored_before: dict[str, Any] | None = field(repr=False)
     stored_before_known: bool
-    advisories: tuple[Advisory, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -139,7 +110,6 @@ class LoginOutcome:
             messages.
         landed: Whether the login saved the target session. None when the store could
             not be read after the login, and for a login that did not succeed.
-        migration: The prepared login's migration, finished if the login finished it.
         advisories: Messages to show after the report that the login succeeded.
         error_text: The text of the exception, when the login raised, or the name of
             its type when it has none.
@@ -151,7 +121,6 @@ class LoginOutcome:
     status: Literal["ok", "refused", "raised"]
     verdict: LoginVerdict
     landed: bool | None = None
-    migration: LegacySlotMigration | None = field(default=None, repr=False)
     advisories: tuple[Advisory, ...] = ()
     error_text: str = ""
     error_type: str = ""
@@ -265,7 +234,7 @@ def absent_browser_module(plugin: CLIPluginProtocol) -> str | None:
 def prepare_login(
     plugin: CLIPluginProtocol, credentials: dict[str, str], *, label: str = ""
 ) -> PreparedLogin:
-    """Work out the session a login writes, and deal with a slot named after a secret.
+    """Work out the session a login writes, and read what is stored there.
 
     Args:
         plugin: The plugin to sign in with.
@@ -273,23 +242,18 @@ def prepare_login(
         label: The account label for the session name, already validated. Empty
             derives it from the credentials.
     """
-    secrets = login_secrets(credentials)
-    with log_secrets(secrets):
-        prepared = _prepare_login(plugin, credentials, label)
-        advisories = _scrubbed(prepared.advisories, secrets, prepared.target_name)
-        return replace(prepared, advisories=advisories)
+    with log_secrets(login_secrets(credentials)):
+        return _prepare_login(plugin, credentials, label)
 
 
 def _prepare_login(
     plugin: CLIPluginProtocol, credentials: dict[str, str], label: str
 ) -> PreparedLogin:
-    """:func:`prepare_login`, before its messages are scrubbed."""
-    say = _Advisories()
+    """:func:`prepare_login`, inside its log scrub."""
     # The operating identity: derived from the RESOLVED credentials.
     identifier, derived_label = derive_account_identity(credentials)
     label = label or derived_label or ""
     target_name = join_session_name(plugin.session_name, label) if label else plugin.session_name
-    migration = _migrate_legacy_slot(plugin, credentials, target_name, identifier, say)
     # The one pre-attempt metadata fetch; the comparison and the
     # emission happen only after a successful login. A storage hiccup
     # must not stop a login over an advisory warning.
@@ -310,10 +274,8 @@ def _prepare_login(
         credentials=credentials,
         target_name=target_name,
         identifier=identifier,
-        migration=migration,
         stored_before=stored_before,
         stored_before_known=stored_before_known,
-        advisories=tuple(say.items),
     )
 
 
@@ -409,7 +371,7 @@ def _sign_in(
             recording_login_verdict(verdict),
             _observing(plugin, observe_mode),
             while_signing_in or contextlib.nullcontext(),
-            operating_session(target_name, identifier),
+            operating_session(target_name, identifier, login=True),
             login_saves() as write_saves,
         ):
             result = login_callable(prepared.credentials, **login_kwargs)
@@ -431,7 +393,7 @@ def _sign_in(
                 write_saves()
 
         if result is False:
-            return LoginOutcome("refused", verdict, migration=prepared.migration)
+            return LoginOutcome("refused", verdict)
         if result is not True:
             with log_secrets(secrets_put_in(prepared.credentials)):
                 LOG.warning(
@@ -456,7 +418,6 @@ def _sign_in(
         return LoginOutcome(
             "raised",
             verdict,
-            migration=prepared.migration,
             error_text=error_text,
             error_type=type(_original(exc)).__name__,
             error_reason="missing_browser" if module is not None else interruption_reason(exc),
@@ -466,7 +427,7 @@ def _sign_in(
 
 
 def _after_success(prepared: PreparedLogin, verdict: LoginVerdict) -> LoginOutcome:
-    """Check what a login that succeeded saved, and finish with a slot it supersedes.
+    """Check what a login that succeeded saved.
 
     Advisory only: the login has already succeeded, so nothing here can turn it
     into a failed one. Each step gets its own try, so a storage hiccup in one
@@ -476,15 +437,10 @@ def _after_success(prepared: PreparedLogin, verdict: LoginVerdict) -> LoginOutco
     target_name = prepared.target_name
     identifier = prepared.identifier
     stored_before = prepared.stored_before
-    migration = prepared.migration
     say = _Advisories()
     landed: bool | None = None
-    legacy_record = _holds_legacy_record(plugin, target_name, stored_before)
     try:
-        # A 1.24.0 record of a secret is replaced below; naming it in a
-        # "recorded for" warning would print the secret (#293).
-        if not legacy_record:
-            _warn_if_slot_changes_hands_post(stored_before, identifier, target_name, say)
+        _warn_if_slot_changes_hands_post(stored_before, identifier, target_name, say)
         # What prepare_login computed, not what landed: compare the slot across
         # the login, since the one pre-attempt fetch already captured it.
         # Existence alone would not answer it: a hand-written login caching
@@ -533,13 +489,7 @@ def _after_success(prepared: PreparedLogin, verdict: LoginVerdict) -> LoginOutco
                 "store could not be read."
             )
 
-    if migration is not None and migration.action == "superseded":
-        migration = _finish_superseded(plugin, migration, say, landed=landed is True)
-    if legacy_record:
-        _replace_legacy_record(plugin, target_name, identifier, say)
-    return LoginOutcome(
-        "ok", verdict, landed=landed, migration=migration, advisories=tuple(say.items)
-    )
+    return LoginOutcome("ok", verdict, landed=landed, advisories=tuple(say.items))
 
 
 def _original(exc: BaseException) -> BaseException:
@@ -625,167 +575,25 @@ def _warn_if_slot_changes_hands_post(
     The pure compare/emit half: :func:`prepare_login` performs the one
     pre-attempt metadata fetch, and :func:`sign_in` calls this only after success.
     Both identifiers must be present and unequal; a missing identifier on either
-    side never warns (legacy slots, refresh writes). Note ``get_session_metadata`` returns
-    ``dict | None`` -- read with ``.get``, never ``getattr``.
+    side never warns (legacy slots, refresh writes). A slot without an account rule
+    was written by graftpunk 1.24.0 or earlier, which could record a login secret as
+    the account (#293), so its value is neither logged nor printed. Note
+    ``get_session_metadata`` returns ``dict | None`` -- read with ``.get``, never
+    ``getattr``.
     """
     if not incoming_identifier:
         return
     stored_id = stored.get("account_identifier") if stored else None
-    if stored_id and stored_id != incoming_identifier:
+    if stored and stored_id and stored_id != incoming_identifier:
+        showable = stored.get("account_rule") is not None
         LOG.warning(
             "session_slot_changing_account",
             session=session_name,
-            stored=stored_id,
+            **({"stored": stored_id} if showable else {}),
             incoming=incoming_identifier,
         )
         say.warn(
-            f"Session '{_TARGET}' was recorded for {stored_id}; this login "
+            f"Session '{_TARGET}' was recorded for "
+            f"{stored_id if showable else 'another account'}; this login "
             f"replaces it as {incoming_identifier}."
         )
-
-
-def _migrate_legacy_slot(
-    plugin: CLIPluginProtocol,
-    credentials: dict[str, str],
-    target_name: str,
-    identifier: str | None,
-    say: _Advisories,
-) -> LegacySlotMigration | None:
-    """Deal with the slot graftpunk 1.24.0 named after a secret for these credentials (#293).
-
-    Runs before the login attempt (see
-    :func:`graftpunk.session_migration.migrate_legacy_account_slot`); a stale
-    slot that must wait for the login is finished by :func:`_finish_superseded`.
-    Advisory: a failure is logged and the login goes on. The old name is never
-    printed or logged, since it holds the secret.
-    """
-    try:
-        migration = migrate_legacy_account_slot(
-            plugin.session_name,
-            credentials,
-            SECRET_KEYWORDS,
-            target_name=target_name,
-            identifier=identifier,
-            observe_base_dir=OBSERVE_BASE_DIR,
-            environ=os.environ,
-            cwd=Path.cwd(),
-            existing_names=list_sessions,
-        )
-    except Exception as exc:  # noqa: BLE001 (a migration hiccup must not block a login)
-        LOG.warning(
-            "legacy_account_slot_migration_failed",
-            plugin=plugin.site_name,
-            session=target_name,
-            exc_type=type(exc).__name__,
-        )
-        return None
-    if migration is not None:
-        _report_before_login(migration, say)
-    return migration
-
-
-def _report_before_login(migration: LegacySlotMigration, say: _Advisories) -> None:
-    """What the pre-login step did, naming the field and never the old name."""
-    source = f"the {migration.source_field} field, which is not an account identifier"
-    if migration.action == "superseded":
-        if migration.problem:
-            say.warn(migration.problem)
-    else:
-        _report_slot_outcome(migration, say)
-    if migration.leftovers:
-        base = split_session_name(migration.new_name)[0]
-        one = migration.leftovers == 1
-        count = "Another session" if one else f"{migration.leftovers} sessions"
-        say.warn(
-            f"{count} of {base} cached by graftpunk 1.24.0 or earlier "
-            f"{'is' if one else 'are'} named after {source}, and gp cannot tell which "
-            f"account {'it belongs' if one else 'each belongs'} to, so it leaves "
-            f"{'it' if one else 'them'} alone. To remove one you no longer use, find its "
-            "name with: gp session list, then run: gp session clear <name>"
-        )
-
-
-def _finish_superseded(
-    plugin: CLIPluginProtocol, migration: LegacySlotMigration, say: _Advisories, *, landed: bool
-) -> LegacySlotMigration:
-    """Delete a superseded stale slot once the login has written its slot (#293). Advisory."""
-    try:
-        finished = finish_superseded_slot(
-            migration, landed=landed, observe_base_dir=OBSERVE_BASE_DIR, cwd=Path.cwd()
-        )
-    except Exception as exc:  # noqa: BLE001 (advisory: the login already succeeded)
-        LOG.warning(
-            "legacy_account_slot_migration_failed",
-            plugin=plugin.site_name,
-            session=migration.new_name,
-            exc_type=type(exc).__name__,
-        )
-        return migration
-    _report_slot_outcome(finished, say)
-    return finished
-
-
-def _report_slot_outcome(migration: LegacySlotMigration, say: _Advisories) -> None:
-    """What happened to the stale slot, if anything, and the pins that named it."""
-    why = (
-        f"its name came from the {migration.source_field} field, which is not an account identifier"
-    )
-    if migration.action == "renamed":
-        say.info(f"Renamed this account's earlier session to '{_TARGET}': {why}.")
-    elif migration.action == "deleted":
-        say.info(f"Removed this account's earlier session: {why}.")
-    elif migration.action == "kept" and migration.problem:
-        say.warn(migration.problem.replace(f"'{migration.new_name}'", f"'{_TARGET}'"))
-        return
-    else:
-        return
-    if migration.pin_updated:
-        say.info(f"Updated {SESSION_FILE_NAME} here to {_TARGET}.")
-    if migration.env_pinned:
-        say.warn(f"GRAFTPUNK_SESSION names the old session; set it to {_TARGET}.")
-    say.info(f"If another directory pins the old session, run there: gp session use {_TARGET}")
-
-
-def _holds_legacy_record(
-    plugin: CLIPluginProtocol, target_name: str, stored: dict[str, Any] | None
-) -> bool:
-    """Whether *target_name* records a secret 1.24.0 took for the account (#293).
-
-    That includes a slot whose own name is the recorded value: its record is
-    kept, but it is still a secret, so it is not printed either. A check that
-    fails answers True: it only withholds a warning that would otherwise print
-    the recorded value, and the replacement after the login checks again.
-    """
-    try:
-        return legacy_secret_field_of(plugin) is not None and records_legacy_secret(stored)
-    except Exception as exc:  # noqa: BLE001 (advisory: never blocks a login)
-        LOG.warning("legacy_record_check_failed", exc_type=type(exc).__name__)
-        return True
-
-
-def _replace_legacy_record(
-    plugin: CLIPluginProtocol, target_name: str, identifier: str | None, say: _Advisories
-) -> None:
-    """After a successful login: make sure *target_name* no longer records a 1.24.0 secret."""
-    try:
-        secret_field = legacy_secret_field_of(plugin)
-        replace_legacy_record(target_name, identifier, secret_field=secret_field)
-        metadata = get_session_metadata(target_name)
-    except Exception as exc:  # noqa: BLE001 (advisory: the login already succeeded)
-        LOG.warning(
-            "legacy_account_record_not_replaced",
-            session=target_name,
-            exc_type=type(exc).__name__,
-        )
-        say.warn(
-            f"Could not replace the account recorded on '{_TARGET}' by an earlier "
-            "graftpunk; the next successful login tries again."
-        )
-        return
-    if records_legacy_secret(metadata):
-        # Only a slot named after its own record gets here: it keeps the record.
-        return
-    say.info(
-        f"Replaced the account recorded on '{_TARGET}': it came from the "
-        f"{secret_field} field, which is not an account identifier."
-    )

@@ -1700,8 +1700,10 @@ def cache_login_session(
     win individually, and a missing identifier is carried forward from the
     slot's stored metadata when that slot already records one, so a write
     under a command scope refreshes cookies without erasing the account the
-    slot was recorded for. A storage failure on that read is logged and the
-    write goes ahead recording no account.
+    slot was recorded for. A login that ``gp`` or ``login_account`` runs does not
+    carry an account without an account rule: graftpunk 1.24.0 and earlier could
+    record a login secret there (#293). A storage failure on that read is logged
+    and the write goes ahead recording no account.
 
     The identifier rides the session object so ``_extract_session_metadata``
     records it. *key*, when given, is the raw Fernet key the session is
@@ -1710,7 +1712,8 @@ def cache_login_session(
     """
     from graftpunk.session_identity import ACCOUNT_RULE, GP_ACCOUNT_ATTR
 
-    scope = operating_session_for(plugin.session_name) if name is None else None
+    dispatch = operating_session_for(plugin.session_name)
+    scope = dispatch if name is None else None
     session_name = name if name is not None else (scope.name if scope else plugin.session_name)
     account = identifier if identifier is not None else (scope.identifier if scope else None)
     account_rule: int | None = ACCOUNT_RULE
@@ -1734,41 +1737,14 @@ def cache_login_session(
         # refresh never makes a slot graftpunk 1.24.0 named look current (#293).
         if account is not None:
             account_rule = stored.get("account_rule") if stored else None
-        if (
-            account is not None
-            and account_rule is None
-            and _records_legacy_secret(plugin, session_name, stored)
-        ):
-            # 1.24.0 recorded this plugin's secret field (a PIN, a code) as the
-            # account; it is not carried into a slot this release writes.
-            account, account_rule = None, ACCOUNT_RULE
-    if account is not None:
+            if account_rule is None and dispatch is not None and dispatch.login:
+                account, account_rule = None, ACCOUNT_RULE
+    # A login may save a session it loaded, from this slot or another: what that
+    # one was recorded for says nothing about this login, and can be a secret.
+    if account is not None or (dispatch is not None and dispatch.login):
         setattr(session, GP_ACCOUNT_ATTR, account)
     cache_session(session, session_name, account_rule=account_rule, key=key)
     return session_name
-
-
-def _records_legacy_secret(
-    plugin: CLIPluginProtocol, session_name: str, stored: dict[str, Any] | None
-) -> bool:
-    """Whether *stored* is a 1.24.0 record of *plugin*'s secret label field (#293).
-
-    False for a slot whose own name is that secret: its record is how gp
-    recognises and masks it. A failure to tell is answered False, which
-    carries the record forward as before.
-    """
-    try:
-        from graftpunk.plugins.login_fields import legacy_secret_field_of
-        from graftpunk.session_migration import is_legacy_secret_slot, records_legacy_secret
-
-        return (
-            legacy_secret_field_of(plugin) is not None
-            and records_legacy_secret(stored)
-            and not is_legacy_secret_slot(session_name, stored)
-        )
-    except Exception as exc:  # noqa: BLE001 (advisory: never blocks a cache write)
-        LOG.warning("legacy_record_check_failed", exc_type=type(exc).__name__)
-        return False
 
 
 def has_declarative_login(plugin: CLIPluginProtocol) -> TypeGuard[SitePlugin]:

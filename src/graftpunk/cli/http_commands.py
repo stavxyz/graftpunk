@@ -223,8 +223,8 @@ def _make_request(
                 resolve=(not is_site_name) and split_session_name(resolved)[1] is None,
             )
         except AmbiguousSessionError as exc:
-            # The rendered list masks a slot an earlier graftpunk named after a
-            # secret; the exception's own message would print it (#293).
+            # Before the handler below, which would print the exception's message:
+            # the rendered list also shows each account and how to pick one.
             exit_ambiguous_session(exc)
         except Exception as exc:  # noqa: BLE001 — CLI boundary
             module = _distribution.missing_browser_module(exc)

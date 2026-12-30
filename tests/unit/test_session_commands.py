@@ -663,3 +663,27 @@ def test_exit_ambiguous_session_enriches_per_candidate_and_exits(monkeypatch) ->
         cli_errors.exit_ambiguous_session(exc, backend_override="s3")
     # The identifiers come from the same backend the candidates came from.
     assert fetched == [("myshop@alice", "s3"), ("myshop@bob", "s3")]
+
+
+def test_a_slot_an_old_release_named_after_a_secret_is_an_ordinary_slot(
+    fresh_backend,  # noqa: ANN001
+) -> None:
+    """graftpunk 1.24.0 could name a slot after a login secret (#293). It is listed,
+    shown and cleared by its name."""
+    from graftpunk.cache import cache_session, list_sessions
+    from tests.unit.cli_harness import cacheable_browser_session
+
+    cache_session(cacheable_browser_session("4417"), "myshop@4417", account_rule=None)
+    cache_session(cacheable_browser_session(), "myshop")
+
+    listed = runner.invoke(session_app, ["list", "--json"])
+    assert listed.exit_code == 0, listed.output
+    assert sorted(s["name"] for s in json.loads(listed.output)) == ["myshop", "myshop@4417"]
+
+    shown = runner.invoke(session_app, ["show", "myshop@4417", "--json"])
+    assert shown.exit_code == 0, shown.output
+    assert json.loads(shown.output)["account_identifier"] == "4417"
+
+    cleared = runner.invoke(session_app, ["clear", "myshop@4417", "--force"])
+    assert cleared.exit_code == 0, cleared.output
+    assert list_sessions() == ["myshop"]

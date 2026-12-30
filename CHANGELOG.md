@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Upgrading
+
+This concerns a session that graftpunk 1.24.0 or earlier saved with a PIN, a password, or a one-time code as its name or its account, such as `myshop@4417`. `gp session list` shows both. If you see none, there is nothing to do.
+
+1. **A login no longer renames or removes such a session** (#298). At the next login, 1.25.0 to 1.50.0 renamed or removed one named after a value that stays the same, such as a PIN. They always left one named after a one-time code.
+2. **After the next login the new session stands beside the old one**, unless the login writes the same name (point 5). A command without `--session` then stops with `Several sessions cached for '<name>'`.
+3. **gp no longer hides the secret.** It can appear in the session names and accounts that gp shows, and in log lines.
+4. **Remove the old session** with `gp session clear <session>`, where `<session>` is its full name in `gp session list`, such as `myshop@4417`. If it was the only one, log in again.
+5. **A login with the same `--as` label replaces the old session.** The new one records the username, email address, or other identifier of this login, or no account when the login has none. The old account is not kept, even when it was no secret, and the warning about it says `another account` in place of the value. Until that login, the old account stays, also when a command refreshes the session.
+6. **The old name can also be in other places:**
+   - Recorded runs: `gp observe --session <session> clean`.
+   - A `.gp-session` file: in its directory, run `gp session use <new name>` or `gp session unset`. The variable `GRAFTPUNK_SESSION` can hold it too.
+   - A file that `gp session export` wrote from the old session, by default `sessions/<session>.json` in HTTPie's config directory. Delete it by hand.
+
+### Removed
+
+- **The migration of sessions named after a login secret** (#298), added in 1.25.0. A new session still never takes its name from a secret.
+- **Names that only the migration used**: `graftpunk.logging.redacted_values`, `graftpunk.cache.set_session_account`, the `account_identifier` and `account_rule` keywords of a storage backend's `update_session_metadata`, `graftpunk.storage.base.UNCHANGED`, `graftpunk.plugins.login_fields.legacy_secret_field_of`, `PreparedLogin.migration`, `PreparedLogin.advisories`, and `LoginOutcome.migration` in `graftpunk.login_run`, the `notes` keyword of `graftpunk.console.render_ambiguous_session`, and the module `graftpunk.session_migration`.
+
 ## [1.50.0] - 2026-12-28
 
 This is a minor release: a plugin can name the text its site shows when it checks for bots, and a login that such a check stopped then says so.

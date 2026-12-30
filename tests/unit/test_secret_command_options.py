@@ -2095,10 +2095,10 @@ class _OwnConstructor(_Pair):
         return super().__new__(cls, a, b)
 
 
-def _awkward_values(with_objects: bool) -> dict[str, Any]:
+def _awkward_values() -> dict[str, Any]:
     """Every shape the #305 reviews built: subclasses, namedtuples, deep lists and
-    dicts, loops, shared towers with a loop at the bottom, and, *with_objects*,
-    values whose ``__structlog__`` holds the secret or changes."""
+    dicts, loops, shared towers with a loop at the bottom, and values whose
+    ``__structlog__`` holds the secret or changes."""
     deep_list: Any = [SCOPE_KEY]
     deep_dict: Any = {"k": SCOPE_KEY}
     for _ in range(2_000):
@@ -2108,7 +2108,7 @@ def _awkward_values(with_objects: bool) -> dict[str, Any]:
     loop.append(loop)
     node: dict[str, Any] = {"k": SCOPE_KEY}
     node["self"] = node
-    values: dict[str, Any] = {
+    return {
         "list_subclass": _List([SCOPE_KEY, [SCOPE_KEY]]),
         "tuple_subclass": _Tuple((SCOPE_KEY,)),
         "dict_subclass": collections.OrderedDict(k=SCOPE_KEY),
@@ -2124,16 +2124,12 @@ def _awkward_values(with_objects: bool) -> dict[str, Any]:
             for bottom in ("list cycle", "dict cycle", "back edge")
         },
         "key": {(SCOPE_KEY, 1): SCOPE_KEY},
+        "structlog_itself": _with_bottom(12, "structlog itself"),
+        "carrier": _StructlogCarrier(_List([_StructlogCarrier(SCOPE_KEY)])),
+        "held": _ReturnsItselfAndTheSecret(),
+        "both": _SecretInStrAndStructlog(),
+        "changing": _ChangingStructlog(),
     }
-    if with_objects:
-        values |= {
-            "structlog_itself": _with_bottom(12, "structlog itself"),
-            "carrier": _StructlogCarrier(_List([_StructlogCarrier(SCOPE_KEY)])),
-            "held": _ReturnsItselfAndTheSecret(),
-            "both": _SecretInStrAndStructlog(),
-            "changing": _ChangingStructlog(),
-        }
-    return values
 
 
 _RENDERERS = ["gp json", "gp console", "json", "console", "key-value", "logfmt"]
@@ -2164,26 +2160,17 @@ def _configure_renderer(renderer: str) -> None:
 
 class TestEveryAwkwardShape:
     """A log call on each shape logs, raises nothing, and no renderer writes the
-    secret, inside ``log_secrets``, inside ``redacted_values``, and inside both
-    (#305). ``redacted_values`` rewrites strings only, so alone it gets no
-    object that holds the secret."""
+    secret, inside ``log_secrets`` (#305)."""
 
     @pytest.mark.parametrize("renderer", _RENDERERS)
-    @pytest.mark.parametrize("scope", ["log_secrets", "redacted_values", "both"])
     def test_no_secret_and_no_raise(
-        self, capsys: pytest.CaptureFixture[str], renderer: str, scope: str
+        self, capsys: pytest.CaptureFixture[str], renderer: str
     ) -> None:
-        import contextlib
-
-        from graftpunk.logging import get_logger, log_secrets, redacted_values
+        from graftpunk.logging import get_logger, log_secrets
 
         _configure_renderer(renderer)
-        with contextlib.ExitStack() as scopes:
-            if scope in ("log_secrets", "both"):
-                scopes.enter_context(log_secrets([SCOPE_KEY]))
-            if scope in ("redacted_values", "both"):
-                scopes.enter_context(redacted_values((SCOPE_KEY, "<acct>")))
-            values = _awkward_values(with_objects=scope != "redacted_values")
+        with log_secrets([SCOPE_KEY]):
+            values = _awkward_values()
             get_logger("t").bind(bound=values["namedtuple"]).warning("awkward", **values)
         text = capsys.readouterr().err
         assert "awkward" in text
@@ -2353,6 +2340,30 @@ def test_a_hashable_subclass_key_is_logged_as_its_scrubbed_text(
     }
 
 
+@pytest.mark.parametrize("method", ["err", "failure"])
+def test_err_and_failure_are_scrubbed(method: str) -> None:
+    """A structlog setup whose logger has ``err``/``failure`` (``BoundLogger`` over
+    a logger that defines them) gets the scrub too."""
+    import structlog
+    from structlog.testing import CapturingLoggerFactory
+
+    from graftpunk.logging import get_logger, log_secrets
+
+    factory = CapturingLoggerFactory()
+    structlog.configure(
+        processors=[],
+        wrapper_class=structlog.BoundLogger,
+        logger_factory=factory,
+        cache_logger_on_first_use=False,
+    )
+    with log_secrets([SCOPE_KEY]):
+        getattr(get_logger("probe"), method)("x", option=SCOPE_KEY)
+
+    (call,) = factory.logger.calls
+    assert call.method_name == method
+    assert call.kwargs["option"] == REDACTED
+
+
 class _TypeCannotBeChecked:
     """An object whose ``__class__`` raises, so ``isinstance`` on it raises."""
 
@@ -2364,24 +2375,17 @@ class _TypeCannotBeChecked:
         return "_TypeCannotBeChecked()"
 
 
-@pytest.mark.parametrize("scope", ["log_secrets", "redacted_values", "both"])
 @pytest.mark.parametrize("renderer", _RENDERERS)
 def test_a_value_whose_type_cannot_be_checked_is_a_placeholder(
-    capsys: pytest.CaptureFixture[str], renderer: str, scope: str
+    capsys: pytest.CaptureFixture[str], renderer: str
 ) -> None:
     """Its failure turned the line's keyword values, positional arguments or
     bound values into one string, and the log call raised (#305). Now it costs
     only its own place, as a keyword, bound or ``%s`` value."""
-    import contextlib
-
-    from graftpunk.logging import get_logger, log_secrets, redacted_values
+    from graftpunk.logging import get_logger, log_secrets
 
     _configure_renderer(renderer)
-    with contextlib.ExitStack() as scopes:
-        if scope in ("log_secrets", "both"):
-            scopes.enter_context(log_secrets([SCOPE_KEY]))
-        if scope in ("redacted_values", "both"):
-            scopes.enter_context(redacted_values((SCOPE_KEY, "<acct>")))
+    with log_secrets([SCOPE_KEY]):
         log = get_logger("t").bind(bound=_TypeCannotBeChecked(), kept_bound="b")
         log.warning("arg %s", _TypeCannotBeChecked(), value=_TypeCannotBeChecked(), kept="k")
     text = capsys.readouterr().err

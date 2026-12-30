@@ -34,7 +34,6 @@ from graftpunk._distribution import install_command
 from graftpunk.exceptions import SessionExpiredError, SessionNotFoundError, StorageError
 from graftpunk.logging import get_logger
 from graftpunk.storage.base import (
-    UNCHANGED,
     SessionMetadata,
     SlotChangedError,
     check_slot_name,
@@ -439,8 +438,9 @@ class S3SessionStorage:
             if not self._conditional_writes or ours is None:
                 raise
             try:
-                # Ours when its answer was lost, also with a status or an account
-                # put in since; then the session belongs with it.
+                # Ours when its answer was lost, also with a status put in since, or
+                # an account by graftpunk 1.25.0 to 1.50.0; then the session belongs
+                # with it.
                 found = json.loads(self._read_object(name, metadata_key)[0])
                 landed = found.get("checksum") == stamped.checksum
                 if not landed:
@@ -698,18 +698,12 @@ class S3SessionStorage:
         self,
         name: str,
         status: str | None = None,
-        *,
-        account_identifier: Any = UNCHANGED,
-        account_rule: Any = UNCHANGED,
     ) -> bool:
         """Update session metadata fields, without reading or rewriting the session.
 
         Args:
             name: Session identifier
             status: New status value
-            account_identifier: New account identifier (None clears it);
-                left alone when not given.
-            account_rule: New account rule; left alone when not given.
 
         Returns:
             True if updated, False if session not found
@@ -724,10 +718,6 @@ class S3SessionStorage:
         updates: dict[str, Any] = {}
         if status is not None:
             updates["status"] = status
-        if account_identifier is not UNCHANGED:
-            updates["account_identifier"] = account_identifier
-        if account_rule is not UNCHANGED:
-            updates["account_rule"] = account_rule
 
         # Conditional, and read again when it changed: metadata written over a newer
         # save's would name the older session's checksum.

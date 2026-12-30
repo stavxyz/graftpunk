@@ -518,10 +518,11 @@ def cache_session(
     Args:
         session: Session object to cache (must be picklable).
         session_name: Optional session name. If not provided, tries to get from session.
-        account_rule: The account-label rule to record. graftpunk's own
-            write-backs (:func:`update_session_cookies`, :func:`copy_session`)
-            do not call this function; they keep the slot's recorded rule, so a
-            slot graftpunk 1.24.0 named stays recognisable as one (#293).
+        account_rule: The account-label rule to record.
+            :func:`update_session_cookies` does not call this function and keeps
+            the slot's recorded rule, so a slot graftpunk 1.24.0 named stays
+            recognisable as one (#293). :func:`copy_session` records the current
+            rule, with the account its caller names.
         key: Optional raw Fernet key to encrypt with, for a host without
             graftpunk's key file or vault (see :func:`encrypt_data`). When
             None, the configured key is used. Read the session back with the
@@ -895,8 +896,8 @@ def _finish_loaded(session: Any, name: str, metadata: SessionMetadata) -> None:
     # (#174). Set here rather than in the stored bytes so it can never be stale.
     _stamp_session_slot(session, name)
     # Metadata recorded under the current rule is the authority on the
-    # account: a login may have replaced a 1.24.0 record there without
-    # touching the stored session (set_session_account). Taking it here means
+    # account: a login by graftpunk 1.25.0 to 1.50.0 may have replaced a 1.24.0
+    # record there without touching the stored session. Taking it here means
     # any save of this copy writes the replaced value, and the stored session
     # loses the old one (#293).
     if metadata.account_rule == ACCOUNT_RULE:
@@ -1762,21 +1763,6 @@ def _copy_once(
         if in_place:  # another program saved it since; both changes go in again
             raise SlotChangedError(dest)
         raise SessionExpiredError(f"Session '{dest}' did not read back as written.")
-
-
-def set_session_account(name: str, account_identifier: str | None) -> bool:
-    """Record *account_identifier* on *name* under the current account rule.
-
-    Only the metadata is rewritten: the session is neither loaded nor saved,
-    so an expired or unreadable slot is updated too. A later write-back takes
-    the identifier from this metadata rather than from the pickle
-    (:func:`update_session_cookies`). Returns False when nothing is cached
-    under *name*.
-    """
-    backend = _get_session_storage_backend()
-    return backend.update_session_metadata(
-        name, account_identifier=account_identifier, account_rule=ACCOUNT_RULE
-    )
 
 
 def update_session_status(name: str, status: str) -> None:

@@ -13,7 +13,6 @@ from typing import Any
 from graftpunk import workstation_env
 from graftpunk.logging import get_logger
 from graftpunk.plugins.cli_plugin import CLIPluginProtocol, LoginConfig
-from graftpunk.session_migration import plugin_secret_field
 
 LOG = get_logger(__name__)
 
@@ -39,15 +38,6 @@ def login_method(plugin: CLIPluginProtocol) -> Callable[..., Any] | None:
 def has_login_method(plugin: CLIPluginProtocol) -> bool:
     """Check if plugin has a login method that's not a CLI command."""
     return login_method(plugin) is not None
-
-
-def legacy_secret_field_of(plugin: CLIPluginProtocol) -> str | None:
-    """The secret field graftpunk 1.24.0 named *plugin*'s sessions after, if any (#293).
-
-    Worked out from the login field names (:func:`resolve_login_fields`).
-    None when 1.24.0 labelled them from an identifier field, or from none.
-    """
-    return plugin_secret_field(resolve_login_fields(plugin), SECRET_KEYWORDS)
 
 
 def resolve_login_fields(plugin: CLIPluginProtocol) -> dict[str, str]:

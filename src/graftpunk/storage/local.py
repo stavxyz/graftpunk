@@ -24,7 +24,6 @@ from graftpunk.exceptions import (
 )
 from graftpunk.logging import get_logger
 from graftpunk.storage.base import (
-    UNCHANGED,
     SessionMetadata,
     SlotChangedError,
     check_slot_name,
@@ -754,18 +753,12 @@ class LocalSessionStorage:
         self,
         name: str,
         status: str | None = None,
-        *,
-        account_identifier: Any = UNCHANGED,
-        account_rule: Any = UNCHANGED,
     ) -> bool:
         """Update session metadata fields.
 
         Args:
             name: Session identifier
             status: New status value
-            account_identifier: New account identifier (None clears it);
-                left alone when not given.
-            account_rule: New account rule; left alone when not given.
 
         Returns:
             True if updated, False if session not found
@@ -790,11 +783,6 @@ class LocalSessionStorage:
                             f"Invalid status '{status}'. Must be 'active' or 'logged_out'"
                         )
                     metadata_dict["status"] = status
-
-                if account_identifier is not UNCHANGED:
-                    metadata_dict["account_identifier"] = account_identifier
-                if account_rule is not UNCHANGED:
-                    metadata_dict["account_rule"] = account_rule
 
                 metadata_dict["modified_at"] = datetime.now(UTC).isoformat()
 

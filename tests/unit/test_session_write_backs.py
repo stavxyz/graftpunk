@@ -6,6 +6,7 @@ import json
 
 import pytest
 import requests
+from cryptography.fernet import Fernet
 
 from graftpunk import cache
 from graftpunk.cache import (
@@ -15,7 +16,7 @@ from graftpunk.cache import (
     load_session_for_api_resolved,
     update_session_cookies,
 )
-from graftpunk.exceptions import NewerSessionRecord, SessionExpiredError
+from graftpunk.exceptions import GraftpunkError, NewerSessionRecord, SessionExpiredError
 from graftpunk.session_legacy import state_from_pickle
 from graftpunk.session_record import state_to_record
 from graftpunk.session_view import StoredSession
@@ -26,6 +27,7 @@ from tests.unit.session_compat_cases import (
     cases,
     cookie_dicts,
     decrypt,
+    encrypt,
     events,
     nodriver_state,
     record_bytes,
@@ -281,3 +283,78 @@ def test_an_encode_refusal_leaves_the_store_untouched(
     assert type(raised.value).__name__ == reason
     assert session_store.raw("myshop") == before
     assert not (session_store.root / "sessions" / "myshop@alice").exists()
+
+
+def test_a_copied_pickle_carries_the_new_name(session_store):
+    from tests.unit.cli_harness import cacheable_browser_session
+
+    session = cacheable_browser_session("alice")
+    session._session_name = "myshop"
+    cache.cache_session(session, "myshop", key=TEST_KEY)
+    copy_session("myshop", "myshop@alice", account_identifier="alice", key=TEST_KEY)
+    assert load_session("myshop@alice", key=TEST_KEY)._session_name == "myshop@alice"
+
+
+class _DictPickled:
+    """A session class that pickles its whole ``__dict__``, slot stamp included."""
+
+    def __init__(self) -> None:
+        self.cookies = requests.cookies.RequestsCookieJar()
+        self.headers: dict[str, str] = {}
+
+
+def test_a_copied_dict_pickled_session_carries_the_new_slot_name(session_store):
+    import dill
+
+    from graftpunk.session_identity import GP_SESSION_NAME_ATTR
+
+    cache.cache_session(_DictPickled(), "myshop", key=TEST_KEY)
+    copy_session("myshop", "myshop@alice", account_identifier=None, key=TEST_KEY)
+    restored = dill.loads(session_store.plain("myshop@alice"))  # noqa: S301 (written by this test)
+    assert restored.__dict__[GP_SESSION_NAME_ATTR] == "myshop@alice"
+
+
+def test_a_copy_that_reads_back_wrong_raises_and_keeps_the_source(session_store, monkeypatch):
+    before = session_store.seed("pickle")
+    backend = cache._get_session_storage_backend()
+    real_save = backend.save_session
+    monkeypatch.setattr(
+        backend,
+        "save_session",
+        lambda name, data, metadata: real_save(name, data[:-4] + b"xxxx", metadata),
+    )
+    with pytest.raises(GraftpunkError):
+        copy_session("myshop", "myshop@alice", account_identifier="alice", key=TEST_KEY)
+    assert session_store.raw("myshop") == before
+
+
+def test_a_copy_that_decrypts_to_other_bytes_raises_and_keeps_the_source(
+    session_store, monkeypatch
+):
+    before = session_store.seed("record")
+    backend = cache._get_session_storage_backend()
+    real_save = backend.save_session
+
+    def save_other_bytes(name, data, metadata):
+        plain = Fernet(TEST_KEY).decrypt(data)
+        return real_save(name, encrypt(plain + b" "), metadata)
+
+    monkeypatch.setattr(backend, "save_session", save_other_bytes)
+    with pytest.raises(SessionExpiredError, match="did not read back as written"):
+        copy_session("myshop", "myshop@alice", account_identifier="alice", key=TEST_KEY)
+    assert session_store.raw("myshop") == before
+
+
+@pytest.mark.parametrize("fmt", ["pickle", "record"])
+def test_the_account_comes_from_metadata_under_the_current_rule(fmt, session_store):
+    """graftpunk 1.25.0 to 1.50.0 could replace a recorded secret in the metadata
+    alone. A load takes the account from there, and a write-back stores it."""
+    session_store.seed(fmt, account="829341")
+    session_store.edit_metadata("myshop", account_identifier="bob")
+    assert b"829341" in session_store.plain("myshop")
+
+    assert load_session("myshop", key=TEST_KEY)._gp_account_identifier == "bob"
+    update_session_cookies(api_with_new_cookie(), "myshop", key=TEST_KEY)
+
+    assert session_store.metadata("myshop").account_identifier == "bob"
+    assert b"829341" not in session_store.plain("myshop")

@@ -8,10 +8,6 @@ from graftpunk.exceptions import AmbiguousSessionError, GraftpunkError
 from graftpunk.session_identity import (
     GP_ACCOUNT_ATTR,
     IDENTIFIER_FIELD_NAMES,
-    _legacy_account_field,
-    _legacy_derivable,
-    _legacy_derive_account_identity,
-    _legacy_secret_field,
     account_field,
     derive_account_identity,
     is_identifier_field,
@@ -21,8 +17,6 @@ from graftpunk.session_identity import (
     validate_account_label,
     validate_session_name,
 )
-
-SECRETS = frozenset({"password", "secret", "token", "key"})
 
 
 class TestGrammar:
@@ -151,28 +145,15 @@ class TestDerivation:
         assert identifier != secret
         assert label is None or secret not in label
 
-    @pytest.mark.parametrize(("fields", "secret"), ISSUE_293_ROWS)
-    def test_the_legacy_rule_still_finds_the_secret(
-        self, fields: dict[str, str], secret: str
-    ) -> None:
-        """The migration depends on the old rule reproducing the 1.24.0 label."""
-        assert _legacy_derive_account_identity(fields, SECRETS) == (secret, secret)
-
     def test_a_login_code_beside_user_id_gives_the_user_id(self) -> None:
         assert derive_account_identity({"loginCode": "829341", "user_id": "bob"}) == ("bob", "bob")
 
-    def test_the_label_is_the_1_24_label_whenever_1_24_picked_an_identifier(self) -> None:
-        """Ruling for #300: a label that did not come from a secret never changes."""
+    def test_only_an_identifier_field_is_ever_picked(self) -> None:
         checked = 0
         for fields in _field_sets():
-            legacy_field = _legacy_account_field(fields, SECRETS)
-            if legacy_field is not None and is_identifier_field(legacy_field):
-                assert derive_account_identity(fields) == _legacy_derive_account_identity(
-                    fields, SECRETS
-                ), fields
-                checked += 1
             picked = account_field(fields)
             assert picked is None or is_identifier_field(picked), fields
+            checked += picked is not None
         assert checked > 1000
 
     @pytest.mark.parametrize(
@@ -194,6 +175,11 @@ class TestDerivation:
             ({"login_id": "a", "login": "b"}, "a"),
             ({"user_id": "a", "user": "b"}, "a"),
             ({"identifier": "alice@example.com", "user": "bob"}, "alice-example-com"),
+            # The keyword order, each with the later keyword declared first.
+            ({"email": "b@example.com", "username": "alice"}, "alice"),
+            ({"login": "bob", "email": "a@example.com"}, "a-example-com"),
+            ({"identifier": "bob", "login": "alice"}, "alice"),
+            ({"user": "bob", "identifier": "alice"}, "alice"),
             ({"username": "alice", "password": "p"}, "alice"),
             ({"password": "p", "username": "alice"}, "alice"),
             ({"email": "alice@example.com", "secret_key": "k"}, "alice-example-com"),
@@ -203,12 +189,6 @@ class TestDerivation:
         self, fields: dict[str, str], label: str
     ) -> None:
         assert derive_account_identity(fields)[1] == label
-        assert _legacy_derive_account_identity(fields, SECRETS)[1] == label
-
-    @pytest.mark.parametrize("field_name", sorted(IDENTIFIER_FIELD_NAMES))
-    def test_every_allowlisted_name_passes_the_old_deny_list(self, field_name: str) -> None:
-        """Why the current rule equals the old one on identifier fields."""
-        assert _legacy_derivable(field_name, SECRETS)
 
     @pytest.mark.parametrize(
         "field_name",
@@ -274,8 +254,7 @@ class TestDerivation:
             "j_username",
             "member_number",
             # Allowlisted for observe redaction, but holding no label keyword as a
-            # substring: 1.24.0
-            # never named a session after them, and neither does this release.
+            # substring, so they never name a session.
             "account",
             "accountId",
             "account_id",
@@ -291,25 +270,6 @@ class TestDerivation:
     def test_an_empty_identifier_falls_through_to_the_next(self) -> None:
         fields = {"username": "", "email": "a@example.com"}
         assert derive_account_identity(fields)[0] == "a@example.com"
-
-    @pytest.mark.parametrize(
-        ("field_names", "secret_field"),
-        [
-            (["userPin", "password"], "userPin"),
-            (["loginCode", "user_id"], "loginCode"),
-            (["user2FA"], "user2FA"),
-            (["user_pass", "password"], "user_pass"),
-            (["username", "password"], None),
-            (["user_name", "email"], None),
-            (["identifier", "password"], None),
-            (["account", "password"], None),
-            (["otp", "password"], None),
-        ],
-    )
-    def test_the_plugins_1_24_secret_field(
-        self, field_names: list[str], secret_field: str | None
-    ) -> None:
-        assert _legacy_secret_field(field_names, SECRETS) == secret_field
 
     def test_unlabelable_identifier_falls_back_to_bare_name(
         self, monkeypatch: pytest.MonkeyPatch

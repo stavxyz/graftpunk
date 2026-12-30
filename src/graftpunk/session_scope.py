@@ -50,10 +50,12 @@ class OperatingSession:
         name: The session slot, ``myshop@alice`` or the bare ``myshop``.
         identifier: The unslugified login identifier. Set by login flows
             only; ``None`` everywhere else, including every command dispatch.
+        login: Whether the dispatch is a login.
     """
 
     name: str
     identifier: str | None = None
+    login: bool = False
 
 
 _CURRENT: contextvars.ContextVar[OperatingSession | None] = contextvars.ContextVar(
@@ -62,7 +64,9 @@ _CURRENT: contextvars.ContextVar[OperatingSession | None] = contextvars.ContextV
 
 
 @contextmanager
-def operating_session(name: str, identifier: str | None = None) -> Iterator[OperatingSession]:
+def operating_session(
+    name: str, identifier: str | None = None, *, login: bool = False
+) -> Iterator[OperatingSession]:
     """Set the operating session for the duration of the block.
 
     The prior value is restored on exit, including when the block raises, so a
@@ -78,6 +82,7 @@ def operating_session(name: str, identifier: str | None = None) -> Iterator[Oper
             anything is set, so a scope can never hold a name the cache would
             refuse.
         identifier: The unslugified account identifier, for login flows.
+        login: Whether the dispatch is a login.
 
     Yields:
         The :class:`OperatingSession` that is now in effect.
@@ -88,7 +93,7 @@ def operating_session(name: str, identifier: str | None = None) -> Iterator[Oper
             this is a programming-error guard rather than a user path.
     """
     validate_session_name(name)
-    scope = OperatingSession(name=name, identifier=identifier)
+    scope = OperatingSession(name=name, identifier=identifier, login=login)
     token = _CURRENT.set(scope)
     try:
         yield scope

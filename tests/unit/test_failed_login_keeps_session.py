@@ -27,7 +27,6 @@ from graftpunk.cache import (
     load_session_for_api,
     login_saves,
     remove_session_objects,
-    set_session_account,
     update_session_cookies,
     update_session_status,
 )
@@ -190,18 +189,17 @@ def test_a_held_slot_reads_as_a_stored_one() -> None:
     with login_saves() as write:
         with hold_for_login():
             cache_session(_session("held"), "other")
-            cache_session(_session("held"), SLOT, account_rule=None)
+            cache_session(_session("held"), SLOT)
         assert list_sessions() == [SLOT, "other"]
         assert {m["name"] for m in list_sessions_with_metadata()} == {SLOT, "other"}
         assert _sid() == "held"
-        update_session_status(SLOT, "logged_out")
         first = get_session_metadata(SLOT)
-        set_session_account(SLOT, "bob")
+        update_session_status(SLOT, "logged_out")
         with pytest.raises(ValueError, match="Invalid status"):
             _get_session_storage_backend().update_session_metadata(SLOT, "nonsense")
         held = get_session_metadata(SLOT)
         assert held is not None
-        assert (held["status"], held["account_identifier"]) == ("logged_out", "bob")
+        assert held["status"] == "logged_out"
         assert held["storage_backend"] == "local"
         assert held["account_rule"] == ACCOUNT_RULE
         assert first is not None
@@ -225,7 +223,8 @@ def test_clearing_the_refused_session_leaves_the_stored_one(
                 assert clear(SLOT) == []
                 assert list_sessions() == []
                 assert get_session_metadata(SLOT) is None
-                assert not set_session_account(SLOT, "bob")
+                with pytest.raises(SessionNotFoundError):
+                    update_session_status(SLOT, "logged_out")
                 with pytest.raises(SessionNotFoundError):
                     load_session_for_api(SLOT)
                 return self.outcome

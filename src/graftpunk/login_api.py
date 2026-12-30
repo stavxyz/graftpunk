@@ -176,7 +176,6 @@ def _attempt(site: str, account: str, headless: bool | None) -> str | LoginError
         secrets = login_secrets(credentials)
         try:
             prepared = prepare_login(plugin, credentials, label=account)
-            _log_advisories(prepared.advisories, site_name, account)
             if headless is not None and not accepts_headless(login):
                 _log(
                     "warning",
@@ -222,8 +221,7 @@ def _plugin_and_login(site: str) -> tuple[CLIPluginProtocol, str, Callable[..., 
 def _result(
     prepared: PreparedLogin, outcome: LoginOutcome, site: str, account: str
 ) -> str | LoginError:
-    """What *outcome* is to the caller. ``outcome.migration`` can name a session after
-    a secret, so nothing here takes text from it."""
+    """What *outcome* is to the caller."""
     if outcome.missing_module:
         return _missing_browser(outcome.missing_module, outcome.error_type, site, account)
     if outcome.status == "raised":

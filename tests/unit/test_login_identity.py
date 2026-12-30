@@ -150,6 +150,24 @@ class TestFunnel:
         assert used == "myshop@alice"
         assert get_session_metadata("myshop@alice")["account_identifier"] == "alice@example.com"
 
+    def test_a_write_over_a_slot_without_an_account_rule_leaves_it_without_one(
+        self,
+        fresh_backend,  # noqa: ANN001
+    ) -> None:
+        """The carried-forward account keeps the rule that recorded it (#293)."""
+        from graftpunk.cache import cache_session, get_session_metadata
+        from graftpunk.plugins.cli_plugin import cache_login_session
+        from tests.unit.cli_harness import cacheable_browser_session
+
+        cache_session(cacheable_browser_session("829341"), "myshop@829341", account_rule=None)
+
+        cache_login_session(
+            _hand_written_login_plugin(), cacheable_browser_session(), name="myshop@829341"
+        )
+
+        stored = get_session_metadata("myshop@829341")
+        assert (stored["account_identifier"], stored["account_rule"]) == ("829341", None)
+
     def test_a_failed_carry_forward_read_still_caches_the_session(self, fresh_backend) -> None:  # noqa: ANN001
         """The read is advisory: a storage failure costs the account, not the write."""
         from structlog.testing import capture_logs
@@ -490,6 +508,209 @@ def _command_login_plugin():  # noqa: ANN202
 _CREDS = {"FMTSITE_USERNAME": "alice", "FMTSITE_PASSWORD": "x"}
 
 
+def _fields_login_plugin(*names: str, succeed: bool = True):  # noqa: ANN202
+    """A plugin whose login fields are *names*, with a hand-written login."""
+    from graftpunk.plugins.cli_plugin import (
+        LoginConfig,
+        LoginStep,
+        SitePlugin,
+        cache_login_session,
+    )
+
+    class ShopPlugin(SitePlugin):
+        site_name = "fmtsite"
+        base_url = "https://fmt.example.com"
+        session_name = "myshop"
+        login_config = LoginConfig(
+            steps=[LoginStep(fields={name: f"#{name}" for name in names}, submit="#go")]
+        )
+
+        def login(self, credentials: dict[str, str]) -> bool:
+            """Sign in to fmtsite."""
+            if succeed:
+                session = requests.Session()
+                session.cookies.set("fresh", "1")
+                cache_login_session(self, session)
+            return succeed
+
+    return ShopPlugin()
+
+
+def _login_with(values: dict[str, str], *options: str, succeed: bool = True):  # noqa: ANN202
+    env = {f"FMTSITE_{name.upper()}": value for name, value in values.items()}
+    plugin = _fields_login_plugin(*values, succeed=succeed)
+    return _invoke(plugin, ["fmtsite", "login", *options], **env)
+
+
+@pytest.mark.usefixtures("fresh_backend")
+class TestWhatALoginNamesItsSession:
+    """The label comes from an identifier field, never from a secret (#293)."""
+
+    @pytest.mark.parametrize(
+        ("values", "name", "account"),
+        [
+            pytest.param({"userPin": "pin4417q", "password": "pw-x"}, "myshop", None, id="pin"),
+            pytest.param(
+                {"loginPin": "pin4417q", "user_id": "bob", "password": "pw-x"},
+                "myshop@bob",
+                "bob",
+                id="pin-and-identifier",
+            ),
+            pytest.param(
+                {"loginCode": "111222", "user_id": "bob", "password": "pw-x"},
+                "myshop@bob",
+                "bob",
+                id="code-and-identifier",
+            ),
+            pytest.param(
+                {"username": "alice", "password": "pw-x"}, "myshop@alice", "alice", id="username"
+            ),
+            pytest.param(
+                {"identifier": "alice@example.com", "password": "pw-x"},
+                "myshop@alice-example-com",
+                "alice@example.com",
+                id="identifier",
+            ),
+            pytest.param(
+                {"user_name": "alice", "email": "alice@example.com", "password": "pw-x"},
+                "myshop@alice-example-com",
+                "alice@example.com",
+                id="user_name-and-email",
+            ),
+        ],
+    )
+    def test_the_slot_and_its_account(
+        self, values: dict[str, str], name: str, account: str | None
+    ) -> None:
+        from graftpunk.cache import get_session_metadata, list_sessions
+
+        result = _login_with(values)
+
+        assert result.exit_code == 0, result.output
+        assert list_sessions() == [name]
+        stored = get_session_metadata(name)
+        assert (stored["account_identifier"], stored["account_rule"]) == (account, 2)
+
+    @pytest.mark.parametrize("succeed", [False, True])
+    def test_an_account_field_names_no_session(self, succeed: bool) -> None:
+        """Every account of such a plugin shares the bare slot, which a failed login keeps."""
+        from graftpunk.cache import cache_session, list_sessions, load_session_for_api
+
+        before = requests.Session()
+        before.cookies.set("account_a", "1")
+        cache_session(before, "myshop")
+
+        _login_with({"account_id": "acct-b", "password": "pw-x"}, succeed=succeed)
+
+        assert list_sessions() == ["myshop"]
+        names = {c.name for c in load_session_for_api("myshop").cookies}
+        assert names == ({"fresh"} if succeed else {"account_a"})
+
+    def test_an_old_slot_named_after_the_secret_is_left_as_it_is(self) -> None:
+        """graftpunk 1.24.0 could name a slot after a PIN. A login writes its own."""
+        from graftpunk.cache import cache_session, get_session_metadata, list_sessions
+        from tests.unit.cli_harness import cacheable_browser_session
+
+        cache_session(cacheable_browser_session("pin4417q"), "myshop@pin4417q", account_rule=None)
+        before = get_session_metadata("myshop@pin4417q")
+
+        result = _login_with({"userPin": "pin4417q", "password": "pw-x"})
+
+        assert result.exit_code == 0, result.output
+        assert list_sessions() == ["myshop", "myshop@pin4417q"]
+        assert get_session_metadata("myshop@pin4417q") == before
+
+
+@pytest.mark.usefixtures("fresh_backend")
+class TestAnAccountWithoutARule:
+    """graftpunk 1.24.0 recorded no account rule, and the account it recorded could
+    be a login secret (#293)."""
+
+    @staticmethod
+    def _cache(account_rule: int | None) -> None:
+        from graftpunk.cache import cache_session
+        from tests.unit.cli_harness import cacheable_browser_session
+
+        cache_session(cacheable_browser_session("829341"), "myshop@work", account_rule=account_rule)
+
+    @pytest.mark.parametrize(("rule", "kept"), [(None, None), (2, "829341")])
+    def test_a_login_carries_only_an_account_with_a_rule(
+        self, rule: int | None, kept: str | None
+    ) -> None:
+        from graftpunk.cache import get_session_metadata
+
+        self._cache(rule)
+        result = _login_with({"userPin": "pin4417q", "password": "pw-x"}, "--as", "work")
+
+        assert result.exit_code == 0, result.output
+        stored = get_session_metadata("myshop@work")
+        assert (stored["account_identifier"], stored["account_rule"]) == (kept, 2)
+
+    def test_a_login_that_saves_the_loaded_session_again_drops_it_too(self) -> None:
+        from graftpunk.cache import get_session_metadata, load_session
+        from graftpunk.plugins.cli_plugin import cache_login_session
+
+        self._cache(None)
+        plugin = _fields_login_plugin("userPin")
+
+        def login(_credentials: dict[str, str]) -> bool:
+            cache_login_session(plugin, load_session("myshop@work"))
+            return True
+
+        plugin.login = login
+        result = _invoke(plugin, ["fmtsite", "login", "--as", "work"], FMTSITE_USERPIN="pin4417q")
+
+        assert result.exit_code == 0, result.output
+        stored = get_session_metadata("myshop@work")
+        assert (stored["account_identifier"], stored["account_rule"]) == (None, 2)
+        assert getattr(load_session("myshop@work"), GP_ACCOUNT_ATTR) is None
+
+    @pytest.mark.parametrize("read_fails", [False, True])
+    def test_a_login_that_saves_another_slots_session_drops_its_account(
+        self, monkeypatch: pytest.MonkeyPatch, read_fails: bool
+    ) -> None:
+        from graftpunk.cache import get_session_metadata, load_session
+        from graftpunk.plugins import cli_plugin
+
+        self._cache(None)
+        plugin = _fields_login_plugin("userPin")
+
+        def failing_read(_name: str) -> None:
+            raise OSError("no metadata")
+
+        def login(_credentials: dict[str, str]) -> bool:
+            session = load_session("myshop@work")
+            assert getattr(session, GP_ACCOUNT_ATTR) == "829341"
+            if read_fails:
+                monkeypatch.setattr(cli_plugin, "get_session_metadata", failing_read)
+            cli_plugin.cache_login_session(plugin, session)
+            return True
+
+        plugin.login = login
+        result = _invoke(plugin, ["fmtsite", "login"], FMTSITE_USERPIN="829341")
+
+        assert result.exit_code == 0, result.output
+        stored = get_session_metadata("myshop")
+        assert (stored["account_identifier"], stored["account_rule"]) == (None, 2)
+        assert getattr(load_session("myshop"), GP_ACCOUNT_ATTR) is None
+
+    @pytest.mark.parametrize("name", [None, "myshop@work"])
+    def test_a_write_under_a_command_keeps_it(self, name: str | None) -> None:
+        from graftpunk.cache import get_session_metadata
+        from graftpunk.plugins.cli_plugin import cache_login_session
+        from graftpunk.session_scope import operating_session
+        from tests.unit.cli_harness import cacheable_browser_session
+
+        self._cache(None)
+        with operating_session("myshop@work"):
+            cache_login_session(
+                _fields_login_plugin("userPin"), cacheable_browser_session(), name=name
+            )
+
+        stored = get_session_metadata("myshop@work")
+        assert (stored["account_identifier"], stored["account_rule"]) == ("829341", None)
+
+
 class TestLoginWrapperOrchestration:
     def test_derived_label_names_the_cached_session(self, fresh_backend) -> None:  # noqa: ANN001
         from graftpunk.cache import get_session_metadata, list_sessions
@@ -542,6 +763,34 @@ class TestLoginWrapperOrchestration:
         assert result.exit_code == 0, result.output
         assert "was recorded for bob@example.com" in result.output
         assert "replaces it as alice" in result.output
+
+    def test_an_account_without_a_rule_is_in_neither_the_warning_nor_the_log(
+        self,
+        fresh_backend,  # noqa: ANN001
+    ) -> None:
+        """graftpunk 1.24.0 could record a login secret as the account (#293)."""
+        from structlog.testing import capture_logs
+
+        from graftpunk.cache import cache_session
+        from tests.unit.cli_harness import cacheable_browser_session
+
+        cache_session(cacheable_browser_session("829341"), "myshop@work", account_rule=None)
+
+        with capture_logs() as logs:
+            result = _invoke(
+                _hand_written_login_plugin(), ["fmtsite", "login", "--as", "work"], **_CREDS
+            )
+
+        assert result.exit_code == 0, result.output
+        assert (
+            "Session 'myshop@work' was recorded for another account; this login replaces it "
+            "as alice." in " ".join(result.output.split())
+        )
+        assert "829341" not in result.output
+        (line,) = [e for e in logs if e["event"] == "session_slot_changing_account"]
+        assert "stored" not in line
+        assert line["incoming"] == "alice"
+        assert "829341" not in repr(logs)
 
     def test_advisory_failure_never_fails_a_successful_login(self, fresh_backend) -> None:  # noqa: ANN001
         """The verdict is sealed before the advisory block: a raise there is a hint lost."""

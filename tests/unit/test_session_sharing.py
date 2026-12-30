@@ -24,7 +24,6 @@ from graftpunk.cache import (
     get_session_metadata,
     load_session_for_api,
     login_saves,
-    set_session_account,
     update_session_cookies,
     update_session_status,
 )
@@ -423,16 +422,6 @@ def test_a_status_update_during_a_save_keeps_the_pair_together(on_s3: S3Double) 
     assert get_session_metadata("shop@one")["status"] == "logged_out"
 
 
-def test_an_account_set_during_a_save_is_kept(on_s3: S3Double) -> None:
-    cache_session(session(sid="old"), "shop@one")
-    holder = load_session_for_api("shop@one")
-    put(holder, "sid", "rotated")
-    on_nth_put(on_s3, "metadata.json", lambda: set_session_account("shop@one", "label"))
-    update_session_cookies(holder, "shop@one")
-    assert stored() == {"sid": "rotated"}
-    assert get_session_metadata("shop@one")["account_identifier"] == "label"
-
-
 def test_a_save_that_fails_halfway_puts_the_session_back(
     on_s3: S3Double, monkeypatch: pytest.MonkeyPatch, captured_logs: list
 ) -> None:
@@ -539,15 +528,8 @@ def test_a_refusal_that_is_not_about_the_condition_is_reported(
     assert stored() == {"sid": "rotated"}
 
 
-@pytest.mark.parametrize(
-    "update",
-    [
-        lambda: update_session_status("shop@one", "logged_out"),
-        lambda: set_session_account("shop@one", "label"),
-    ],
-)
 def test_a_metadata_write_whose_answer_was_lost_and_that_was_updated_since(
-    update: Callable[[], object], on_s3: S3Double, monkeypatch: pytest.MonkeyPatch
+    on_s3: S3Double, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cache_session(session(sid="old"), "shop@one")
     holder = load_session_for_api("shop@one")
@@ -558,7 +540,7 @@ def test_a_metadata_write_whose_answer_was_lost_and_that_was_updated_since(
         answer = real(**kwargs)
         if str(kwargs["Key"]).endswith("metadata.json"):
             monkeypatch.setattr(on_s3, "put_object", real)
-            update()
+            update_session_status("shop@one", "logged_out")
             raise client_error("InternalError", 500, "PutObject")
         return answer
 

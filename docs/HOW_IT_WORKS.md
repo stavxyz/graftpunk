@@ -163,24 +163,18 @@ cannot name a session. When no field qualifies the session keeps its bare
 name; use `--as` to name it.
 graftpunk 1.24.0 and earlier took any field holding one of those words that
 passed a deny-list, and could label a session with a secret (`userPin` gave
-`myshop@4417`, #293). Slots written by the release that fixed #293 and later
-record `account_rule: 2` in their metadata, so a slot without it is one that
-rule may have named. At the next login of the same credentials, gp finds a
-slot named after a static secret (a PIN, a password). When the bare name is
-free and no other slot of the plugin was named that way, it copies the slot
-there before the login, reading the copy back before removing the old slot,
-and removing a copy that fails; otherwise it removes the old slot once the
-login has written the new name. Its observe runs follow, and a `.gp-session`
-in the working directory that pinned it is rewritten. A slot named after a
-one-time code cannot be found that way and is left; the login counts such
-slots, and the "Several sessions cached" error (and `gp http`) shows them as
-`<plugin>@<earlier label>`. A 1.24.0 slot under a `--as` label recorded the
-secret as its account; a successful login with that label replaces the record
-in the metadata alone, so an expired slot is handled too, and a later refresh
-takes the account from that metadata. The login never prints the old name or
-the recorded secret, and the storage calls that read or remove such a slot run
-under `graftpunk.logging.redacted_values`, so their log lines show the
-placeholder.
+`myshop@4417`, #293) or, under a `--as` label, record the secret as the account.
+A new slot written by 1.25.0 or later records `account_rule: 2` in its metadata.
+A refresh of a slot keeps what it recorded, and so did a login by 1.25.0 to
+1.50.0 that had no identifier. A slot without a rule therefore got its account
+from 1.24.0 or earlier, whichever release saved it last. gp treats it as any other
+slot. A login whose session has another name leaves it as it is: find it with
+`gp session list` and remove it with `gp session clear <session>`. A login
+that writes the same slot (the same `--as` label) replaces it, and records this
+login's identifier or no account, never the old one. When such a login has an
+identifier that differs from the account of a slot without a rule, its warning
+says that the slot was recorded for another account and does not show the value,
+nor does the log line.
 `gp myshop login --as work` pins a label. When the accounts file has accounts for the
 site, that label is also the account whose details the login uses (see
 [Several accounts of one site](PLUGIN_DEVELOPMENT.md#several-accounts-of-one-site)).
