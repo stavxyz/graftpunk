@@ -11,10 +11,16 @@ This is a minor release: a command can ask whether its run is recorded, and a lo
 
 ### Upgrading
 
-This concerns a session that graftpunk 1.24.0 or earlier saved with a PIN, a password, or a one-time code as its name or its account, such as `myshop@4417`. `gp session list` shows both. If you see none, there is nothing to do.
+For everyone:
+
+- **A CLI install does not upgrade itself.** Run `uv tool upgrade graftpunk`, `pipx upgrade graftpunk`, or `pip install -U graftpunk`. On graftpunk-lite, use the same commands with `graftpunk-lite`. The `/graftpunk:graft` skill is 0.1.49, for the guide's new passage.
+- **Code that uses a name listed under Removed stops working.** Only the migration used them.
+- **Some error texts changed**, listed under Fixed. The exception types are the same, but code that searches a message for the old text no longer finds it.
+
+Points 1 to 6 concern a session that graftpunk 1.24.0 or earlier saved with a PIN, a password, or a one-time code as its name or its account, such as `myshop@4417`. `gp session list` shows both. If you see none, skip them.
 
 1. **A login no longer renames or removes such a session** (#298). At the next login, 1.25.0 to 1.50.0 renamed or removed one named after a value that stays the same, such as a PIN. They always left one named after a one-time code.
-2. **After the next login the new session stands beside the old one**, unless the login writes the same name (point 5). A command without `--session` then stops with `Several sessions cached for '<name>'`.
+2. **After the next login the new session stands beside the old one**, unless the login writes the same name (point 5). A command without `--session` then stops with `Several sessions cached for '<name>'`, and a program that opens the site without naming a session gets `AmbiguousSessionError`. Name the session, or remove the old one (point 4).
 3. **gp no longer hides the secret.** It can appear in the session names and accounts that gp shows, and in log lines.
 4. **Remove the old session** with `gp session clear <session>`, where `<session>` is its full name in `gp session list`, such as `myshop@4417`. If it was the only one, log in again.
 5. **A login with the same `--as` label replaces the old session.** The new one records the username, email address, or other identifier of this login, or no account when the login has none. The old account is not kept, even when it was no secret, and the warning about it says `another account` in place of the value. Until that login, the old account stays, also when a command refreshes the session.
@@ -22,11 +28,6 @@ This concerns a session that graftpunk 1.24.0 or earlier saved with a PIN, a pas
    - Recorded runs: `gp observe --session <session> clean`.
    - A `.gp-session` file: in its directory, run `gp session use <new name>` or `gp session unset`. The variable `GRAFTPUNK_SESSION` can hold it too.
    - A file that `gp session export` wrote from the old session, by default `sessions/<session>.json` in HTTPie's config directory. Delete it by hand.
-
-For everyone:
-
-- **A CLI install does not upgrade itself.** Run `uv tool upgrade graftpunk`, `pipx upgrade graftpunk`, or `pip install -U graftpunk`. On graftpunk-lite, use the same commands with `graftpunk-lite`. The `/graftpunk:graft` skill is 0.1.49, for the guide's new passage.
-- **Code that uses a name listed under Removed stops working.** Only the migration used them.
 
 ### Added
 
@@ -40,7 +41,7 @@ For everyone:
 ### Fixed
 
 - **A recording that failed to start could go on writing.** When a command's HTTP recording failed partway through starting, gp said it was unavailable, but could still write responses to the run's folder.
-- **The errors for a stored session that is expired, damaged, or missing its metadata named a command that does not exist** (`gp clear` or `graftpunk clear`). They now say to log in again, or to remove the session with `gp session clear <session>`. When a session cannot be decrypted, the error first says to put the earlier encryption key back if it changed: the session is still good.
+- **The errors for a stored session that is expired, damaged, or missing its metadata named a command that does not exist** (`gp clear` or `graftpunk clear`). They now say to log in again, or to remove the session with `gp session clear <session>`. When a session cannot be decrypted, the error first says to put the earlier encryption key back if it changed: the session is still good. The command in an error from `gp session --storage-backend <backend> export` includes that option.
 - **A Selenium session whose browser could not be started said to clear the cache.** The error now gives the reason the browser did not start.
 
 ## [1.50.0] - 2026-12-28
