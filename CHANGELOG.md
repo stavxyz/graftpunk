@@ -7,11 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.51.1] - 2026-12-30
 
-This is a patch release of one fix: a login that signs in over HTTP keeps the request headers that a browser login captured.
+This is a patch release of one fix: a login that signs in over HTTP on the session `load_session_for_api` returned keeps the request headers that a browser login captured.
 
 ### Upgrading
 
-- **After an HTTP login, a command's requests can send different headers than before**: the captured ones for each kind of request, where 1.51.0 sent `Accept: */*` on a plain `session.get()` and graftpunk's registered headers for `xhr()`. It applies once the stored session holds captured headers, which a browser login puts there and an HTTP login on an earlier release took out.
+- **After an HTTP login on the session `load_session_for_api` returned, a command's requests can send different headers than before**: the captured ones for each kind of request, less any that could belong to the earlier sign-in, or graftpunk's registered ones for a kind the login did not capture. 1.51.0 sent `Accept: */*` on a plain `session.get()` or `session.post()`, and the registered headers for `xhr()`. It applies once the stored session holds captured headers, which a browser login puts there and an HTTP login on an earlier release took out. A `login()` that saves a new `requests.Session()` is not affected.
 - **A CLI install does not upgrade itself.** Run `uv tool upgrade graftpunk`, `pipx upgrade graftpunk`, or `pip install -U graftpunk`. On graftpunk-lite, use the same commands with `graftpunk-lite`.
 
 ### Fixed
