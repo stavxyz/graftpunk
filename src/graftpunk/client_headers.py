@@ -49,27 +49,22 @@ REQUEST_STATE_HEADERS: frozenset[str] = TRACE_HEADERS | frozenset(
 )
 
 
+# What a browser adds for a setting of its user's, or as a hint about its device and
+# connection (the hints without a Sec-CH- prefix).
+BROWSER_SETTING_HEADERS: frozenset[str] = frozenset(
+    {
+        *("dnt", "sec-gpc", "save-data"),
+        *("dpr", "device-memory", "downlink", "ect", "rtt", "viewport-width", "width"),
+    }
+)
+
 # What a captured header role keeps when an API session is saved (#427): headers
 # that say which browser it is and what kind of request it makes. A list of what
 # to keep, because a site can give the header that holds its sign-in any name.
-_BROWSER_DESCRIPTION_HEADERS: frozenset[str] = frozenset(
-    {
-        "accept",
-        "accept-language",
-        "device-memory",
-        "dnt",
-        "downlink",
-        "dpr",
-        "ect",
-        "rtt",
-        "save-data",
-        "sec-gpc",
-        "upgrade-insecure-requests",
-        "user-agent",
-        "viewport-width",
-        "x-requested-with",
-    }
-)
+_BROWSER_DESCRIPTION_HEADERS: frozenset[str] = BROWSER_SETTING_HEADERS | {
+    *("accept", "accept-language", "user-agent"),
+    *("upgrade-insecure-requests", "x-requested-with"),
+}
 
 
 def describes_the_browser(name: str) -> bool:

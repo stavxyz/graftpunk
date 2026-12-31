@@ -161,6 +161,8 @@ def test_a_write_back_that_stores_nothing_is_not_reported_as_kept(
     session_store, monkeypatch, capfd
 ):
     session_store.seed("pickle")
+    assert session_compat.child_read("myshop", write_back=True) == 0
+    capfd.readouterr()
     monkeypatch.setattr("graftpunk.cache.update_session_cookies", lambda *_: None)
     assert session_compat.child_read("myshop", write_back=True) == session_compat.READ_FAILED
     assert capfd.readouterr().out.splitlines() == ["write-back not stored"]

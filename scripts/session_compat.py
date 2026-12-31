@@ -100,6 +100,7 @@ import io
 import json
 import os
 import pickle
+import secrets
 import shutil
 import subprocess
 import sys
@@ -647,13 +648,15 @@ def child_read(name: str, write_back: bool) -> int:
 
             api = load_session_for_api(name)
             if write_back:
-                api.cookies.set("written_back", "1", domain="myshop.example", path="/")
+                # A value of its own, so an earlier run's cookie is not taken for it.
+                mark = secrets.token_hex(8)
+                api.cookies.set("written_back", mark, domain="myshop.example", path="/")
                 update_session_cookies(api, name)  # logs a failure, never raises
                 api = load_session_for_api(name)
         except Exception as exc:  # noqa: BLE001 (the class name is the report)
             failure = type(exc).__name__
         else:
-            lost = write_back and "written_back" not in {c.name for c in api.cookies}
+            lost = write_back and mark not in {c.value for c in api.cookies}
             failure = "write-back not stored" if lost else None
     if failure is not None:
         print(failure)
