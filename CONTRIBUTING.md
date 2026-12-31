@@ -266,8 +266,9 @@ other direction:
 # tests/fixtures/session_compat/<version>.
 python scripts/session_compat.py generate --graftpunk 1.44.0 --out "$(mktemp -d)/1.44.0"
 # Can a release load a session this checkout stored? Exit 0 prints its cookies,
-# tokens and header roles; exit 3 prints the exception it raised. --write-back
-# also saves a cookie, and without --graftpunk this checkout reads.
+# tokens, header roles and their origins; exit 3 prints the exception it raised.
+# --write-back saves a cookie first and loads the result (exit 3 if it was not
+# stored), and without --graftpunk this checkout reads.
 python scripts/session_compat.py read --graftpunk 1.44.0 --store DIR --name myshop [--write-back]
 # Write that session with this checkout first. Without --format the setting
 # is left unset, so the checkout's own default decides.
@@ -324,7 +325,10 @@ this checkout. `write` stores the `tokens` session with this checkout, and
 `read` loads it with a release, which proves the other direction: a session
 stored under the default setting (`pickle`) must load on 1.21.0 and 1.44.0 with
 its cookies and tokens, and a record (`write --format record`) must be refused
-as `SessionExpiredError` with the stored bytes unchanged.
+by those two as `SessionExpiredError` with the stored bytes unchanged. For 1.45.0
+and later, `write --case api-roles --format record`, `read --write-back` with the
+release, and `read` with this checkout prove that a release keeps the record keys
+it does not know.
 
 Run `generate` (to a scratch directory) and the `write` and `read` pair before
 any change to the stored session format, to the session record

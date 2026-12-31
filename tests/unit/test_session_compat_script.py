@@ -104,6 +104,7 @@ def test_read_reports_cookies_and_tokens(session_store, capfd):
         "cookies: pref sid",
         "tokens: bearer csrf",
         "roles: xhr",
+        "origins: xhr=https://myshop.example",
     ]
 
 
@@ -134,6 +135,7 @@ def test_write_stores_the_tokens_session_in_the_requested_format(tmp_path, capfd
         "cookies: pref sid",
         "tokens: bearer csrf",
         "roles: xhr",
+        "origins: xhr=https://myshop.example",
     ]
     plain = decrypt_data(
         (store / "sessions" / "myshop" / "session.pickle").read_bytes(), key=TEST_KEY
@@ -147,11 +149,21 @@ def test_an_api_session_with_roles_is_written_read_and_written_back(tmp_path, ca
     session_compat.write(store, "myshop", fmt, TEST_KEY, case="api-roles", python=sys.executable)
     assert session_compat.read(None, store, "myshop", TEST_KEY, write_back=True) == 0
     assert session_compat.read(None, store, "myshop", TEST_KEY) == 0
-    assert capfd.readouterr().out.splitlines()[3:] == [
+    assert capfd.readouterr().out.splitlines() == 2 * [
         "cookies: pref sid written_back",
         "tokens: ",
         "roles: xhr",
+        "origins: xhr=https://myshop.example",
     ]
+
+
+def test_a_write_back_that_stores_nothing_is_not_reported_as_kept(
+    session_store, monkeypatch, capfd
+):
+    session_store.seed("pickle")
+    monkeypatch.setattr("graftpunk.cache.update_session_cookies", lambda *_: None)
+    assert session_compat.child_read("myshop", write_back=True) == session_compat.READ_FAILED
+    assert capfd.readouterr().out.splitlines() == ["write-back not stored"]
 
 
 def test_write_refuses_a_slot_that_exists(session_store):

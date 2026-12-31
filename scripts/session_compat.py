@@ -14,11 +14,14 @@ tree's code.
 ``read`` runs a released graftpunk against a store written by the working tree
 (a graftpunk config directory) and reports whether that release can load the
 named session for API use. It exits 0 and prints ``cookies: <sorted names>``,
-``tokens: <sorted cached token names>`` and ``roles: <sorted header role
-names>`` when it can, and exits 3 and prints the exception's class name when the
-load raises. With ``--write-back`` it then adds one cookie and saves it with
-``update_session_cookies``, as a command does. Without ``--graftpunk`` the code
-under test reads, so a store that a release wrote back can be read again.
+``tokens: <sorted cached token names>``, ``roles: <sorted header role names>``
+and ``origins: <role>=<the origin it was captured on>`` when it can, and exits 3
+and prints the exception's class name when the load raises. With
+``--write-back`` it first adds one cookie, saves it with
+``update_session_cookies``, as a command does, and loads the session again; it
+exits 3 and prints ``write-back not stored`` when the cookie is missing. Without
+``--graftpunk`` the code under test reads, so a store that a release wrote back
+can be read again.
 
 ``write`` is the other half of that check: it has the code under test (the
 Python that runs this script, with graftpunk installed) cache the ``tokens``
@@ -72,7 +75,8 @@ into a staging directory beside it and renames that to ``--out`` only on
 success, so a failed run leaves nothing. ``read`` writes ``--key`` to
 ``<store>/.session_key`` when the store has no key file, and removes it on
 exit; it refuses a store whose key file holds a different key. The release
-itself may change the store as any load does (it tightens file modes).
+itself may change the store as any load does (it tightens file modes), and
+``--write-back`` replaces the stored session.
 
 Run it before any change to the stored session format or to
 ``BrowserSession.__getstate__``, and when a release is added to the fixtures.
@@ -80,7 +84,9 @@ Run it before any change to the stored session format or to
 Usage:
     python scripts/session_compat.py generate --graftpunk VERSION --out DIR [--key FILE]
     python scripts/session_compat.py write --store DIR --name NAME [--format pickle|record]
-    python scripts/session_compat.py read --graftpunk VERSION --store DIR --name NAME [--key FILE]
+        [--case tokens|api-roles] [--key FILE]
+    python scripts/session_compat.py read --store DIR --name NAME [--graftpunk VERSION]
+        [--write-back] [--key FILE]
     python scripts/session_compat.py compare --graftpunk VERSION [--fixtures DIR] [--key FILE]
         [--no-pin]
     python scripts/session_compat.py bad-payloads --graftpunk VERSION [--key FILE] [--no-pin]
@@ -642,17 +648,21 @@ def child_read(name: str, write_back: bool) -> int:
             api = load_session_for_api(name)
             if write_back:
                 api.cookies.set("written_back", "1", domain="myshop.example", path="/")
-                update_session_cookies(api, name)
+                update_session_cookies(api, name)  # logs a failure, never raises
+                api = load_session_for_api(name)
         except Exception as exc:  # noqa: BLE001 (the class name is the report)
             failure = type(exc).__name__
         else:
-            failure = None
+            lost = write_back and "written_back" not in {c.name for c in api.cookies}
+            failure = "write-back not stored" if lost else None
     if failure is not None:
         print(failure)
         return READ_FAILED
     print("cookies: " + " ".join(sorted(c.name for c in api.cookies)))
     print("tokens: " + " ".join(sorted(getattr(api, "_gp_cached_tokens", None) or {})))
     print("roles: " + " ".join(sorted(getattr(api, "_gp_header_roles", None) or {})))
+    origins = getattr(api, "_gp_header_role_origins", None) or {}
+    print("origins: " + " ".join(f"{role}={origins[role]}" for role in sorted(origins)))
     return 0
 
 
@@ -1022,7 +1032,7 @@ def _parser() -> argparse.ArgumentParser:
     gen.add_argument("--key", type=Path, default=DEFAULT_KEY, metavar="FILE")
     wr = sub.add_parser(
         "write",
-        help="cache the tokens session into --store with the code under test "
+        help="cache the --case session into --store with the code under test "
         "(installs the key at <store>/.session_key and leaves it there)",
     )
     wr.add_argument("--store", required=True, type=Path, metavar="DIR")
@@ -1032,11 +1042,11 @@ def _parser() -> argparse.ArgumentParser:
     wr.add_argument("--key", type=Path, default=DEFAULT_KEY, metavar="FILE")
     rd = sub.add_parser(
         "read",
-        help="load --name from --store with a release (writes the key to "
+        help="load --name from --store with a release or the code under test (writes the key to "
         "<store>/.session_key if absent, removed on exit)",
     )
     rd.add_argument("--graftpunk", metavar="VERSION", help="default: the code under test")
-    rd.add_argument("--write-back", action="store_true", help="then add a cookie and save it")
+    rd.add_argument("--write-back", action="store_true", help="add a cookie, save, load again")
     rd.add_argument("--store", required=True, type=Path, metavar="DIR")
     rd.add_argument("--name", required=True)
     rd.add_argument("--key", type=Path, default=DEFAULT_KEY, metavar="FILE")

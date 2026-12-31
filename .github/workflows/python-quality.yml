@@ -270,6 +270,7 @@ jobs:
           printf '%s\n' "$out"
           printf '%s\n' "$out" | grep -Fx 'cookies: pref sid written_back'
           printf '%s\n' "$out" | grep -Fx 'roles: xhr'
+          printf '%s\n' "$out" | grep -Fx 'origins: xhr=https://myshop.example'
 
       # 1.21.0 gives API sessions another cookie policy and lacks riders added
       # since, so its results differ by design (148 values on 2026-11-25).
