@@ -79,6 +79,8 @@ LAYOUT_AT_VERSION_1 = {
     ("_gp_header_roles", ("riders", "header_roles"), frozenset({"browser"}), False),
     ("_gp_header_role_origins", ("riders", "header_role_origins"), frozenset({"browser"}), False),
     ("_gp_account_identifier", ("riders", "account"), frozenset({"browser"}), False),
+    ("_gp_header_roles", ("header_roles",), frozenset({"api"}), False),
+    ("_gp_header_role_origins", ("header_role_origins",), frozenset({"api"}), False),
     ("auth", ("auth",), frozenset({"api", "requests"}), True),
     ("params", ("requests", "params"), frozenset({"api", "requests"}), True),
     ("verify", ("requests", "verify"), frozenset({"api", "requests"}), True),
@@ -106,10 +108,16 @@ def test_the_record_layout_changes_only_with_the_version():
     )
 
 
+def _api_session_with_roles() -> GraftpunkSession:
+    session = GraftpunkSession(header_roles={"xhr": {"Accept": "application/json"}})
+    session._gp_header_role_origins = {"xhr": "https://myshop.test"}
+    return session
+
+
 # The real __getstate__ of each class, never a hand-built dict.
 LIVE = [
     ("browser", nodriver_session(tokens=True).__getstate__()),
-    ("api", GraftpunkSession().__getstate__()),
+    ("api", _api_session_with_roles().__getstate__()),
     ("requests", requests.Session().__getstate__()),
 ]
 

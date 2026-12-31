@@ -26,7 +26,12 @@ from graftpunk.public_suffix import (
     same_site,
     serialized_origin,
 )
-from graftpunk.session_riders import _CSRF_ORIGIN_ATTR, _CSRF_TOKENS_ATTR, _HEADER_ROLE_ORIGINS_ATTR
+from graftpunk.session_riders import (
+    _CSRF_ORIGIN_ATTR,
+    _CSRF_TOKENS_ATTR,
+    _HEADER_ROLE_ORIGINS_ATTR,
+    _HEADER_ROLES_ATTR,
+)
 
 LOG = get_logger(__name__)
 
@@ -343,11 +348,32 @@ class GraftpunkSession(BrowserCookiesMixin, requests.Session):
         self._apply_browser_identity()
         self._gp_default_session_headers = dict(self.headers)
 
+    def __getstate__(self) -> dict[str, Any]:
+        """What requests stores, plus the captured header roles and their origins.
+
+        They describe the browser, not one sign-in, so a session saved after an
+        HTTP login keeps them (#427). A declared role is left out: the plugin
+        declares it again, and stored it would come back as a captured one. So
+        are cached tokens, which may date from before the login.
+        """
+        state = super().__getstate__()
+        declared = self._declared_roles()
+        captured = {r: h for r, h in self._gp_header_roles.items() if r not in declared}
+        if captured:
+            state[_HEADER_ROLES_ATTR] = captured
+            origins = getattr(self, _HEADER_ROLE_ORIGINS_ATTR, None) or {}
+            if kept := {role: o for role, o in origins.items() if role in captured}:
+                state[_HEADER_ROLE_ORIGINS_ATTR] = kept
+        return state
+
     def __setstate__(self, state: dict[str, Any]) -> None:
-        # requests pickles only its __attrs__, so a restored session would
-        # otherwise lack every attribute below and fail on its first request.
+        # requests restores what it is given, so a session restored from an older
+        # release would otherwise lack attributes below and fail on its first request.
         super().__setstate__(state)
         self._init_graftpunk_state()
+        for attr in (_HEADER_ROLES_ATTR, _HEADER_ROLE_ORIGINS_ATTR):
+            if attr in state:
+                setattr(self, attr, state[attr])
 
     def _init_graftpunk_state(self) -> None:
         """Set every attribute this class adds to ``requests.Session``, at its default.

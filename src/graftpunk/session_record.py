@@ -397,6 +397,22 @@ FIELDS: tuple[Field, ...] = (
         *_plain(_is_optional_str, "a string"),
         required=False,
     ),
+    # What GraftpunkSession.__getstate__ adds (#427). Top-level keys, not riders:
+    # a release that does not know them reads the record without them.
+    Field(
+        _HEADER_ROLES_ATTR,
+        ("header_roles",),
+        frozenset({"api"}),
+        *_plain(lambda v: _is_str_map(v, _is_str_map), "a map of header maps"),
+        required=False,
+    ),
+    Field(
+        _HEADER_ROLE_ORIGINS_ATTR,
+        ("header_role_origins",),
+        frozenset({"api"}),
+        *_plain(_is_str_map, "a map of strings"),
+        required=False,
+    ),
     Field("auth", ("auth",), _HTTP, *_pair_codec(allow_str=False, what="a (user, password) pair")),
     Field("params", ("requests", "params"), _HTTP, *_plain(lambda v: type(v) is dict, "an object")),
     Field(
