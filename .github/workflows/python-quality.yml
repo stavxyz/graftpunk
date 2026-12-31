@@ -194,10 +194,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # "latest" is the same release as 1.44.0 until the next one ships, so
-        # that case runs twice for now; it is here to catch the first release
-        # that cannot read the default.
-        version: ["1.21.0", "1.44.0", "latest"]
+        # 1.45.0 is the first release that reads records. "latest" is here to
+        # catch the first release that cannot read the default.
+        version: ["1.21.0", "1.44.0", "1.45.0", "latest"]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -240,7 +239,7 @@ jobs:
           printf '%s\n' "$out" | grep -Fx 'tokens: bearer csrf'
 
       - name: A record is reported expired and left alone
-        if: matrix.version != 'latest'
+        if: matrix.version == '1.21.0' || matrix.version == '1.44.0'
         shell: bash
         run: |
           store="$RUNNER_TEMP/old-reader-record"
@@ -255,6 +254,23 @@ jobs:
           [ "$out" = SessionExpiredError ]
           after="$(find "$store/sessions" -type f -exec shasum -a 256 {} + | sort -k2)"
           [ "$before" = "$after" ]
+
+      # The layout stays version 1 because these releases ignore the keys that
+      # hold the roles, and keep them when they write the session back (#427).
+      - name: A record of an API session keeps its header roles through the release
+        if: matrix.version != '1.21.0' && matrix.version != '1.44.0'
+        shell: bash
+        run: |
+          store="$RUNNER_TEMP/old-reader-roles"
+          uv run --no-sync python scripts/session_compat.py write \
+            --store "$store" --name myshop --case api-roles --format record
+          uv run --no-sync python scripts/session_compat.py read \
+            --graftpunk "$READER_VERSION" --store "$store" --name myshop --write-back
+          out="$(uv run --no-sync python scripts/session_compat.py read \
+            --store "$store" --name myshop)"
+          printf '%s\n' "$out"
+          printf '%s\n' "$out" | grep -Fx 'cookies: pref sid written_back'
+          printf '%s\n' "$out" | grep -Fx 'roles: xhr'
 
       # 1.21.0 gives API sessions another cookie policy and lacks riders added
       # since, so its results differ by design (148 values on 2026-11-25).

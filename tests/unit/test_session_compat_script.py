@@ -100,7 +100,11 @@ def test_read_reports_cookies_and_tokens(session_store, capfd):
         "working-tree", session_store.root, "myshop", TEST_KEY, python=sys.executable
     )
     assert status == 0
-    assert capfd.readouterr().out.splitlines() == ["cookies: pref sid", "tokens: bearer csrf"]
+    assert capfd.readouterr().out.splitlines() == [
+        "cookies: pref sid",
+        "tokens: bearer csrf",
+        "roles: xhr",
+    ]
 
 
 def test_read_exits_3_with_the_exception_name(session_store, capfd):
@@ -126,11 +130,28 @@ def test_write_stores_the_tokens_session_in_the_requested_format(tmp_path, capfd
     session_compat.write(store, "myshop", fmt, TEST_KEY, python=sys.executable)
     status = session_compat.read("working-tree", store, "myshop", TEST_KEY, python=sys.executable)
     assert status == 0
-    assert capfd.readouterr().out.splitlines() == ["cookies: pref sid", "tokens: bearer csrf"]
+    assert capfd.readouterr().out.splitlines() == [
+        "cookies: pref sid",
+        "tokens: bearer csrf",
+        "roles: xhr",
+    ]
     plain = decrypt_data(
         (store / "sessions" / "myshop" / "session.pickle").read_bytes(), key=TEST_KEY
     )
     assert plain.startswith(b"{") is (fmt == "record")
+
+
+@pytest.mark.parametrize("fmt", ["pickle", "record"])
+def test_an_api_session_with_roles_is_written_read_and_written_back(tmp_path, capfd, fmt):
+    store = tmp_path / "store"
+    session_compat.write(store, "myshop", fmt, TEST_KEY, case="api-roles", python=sys.executable)
+    assert session_compat.read(None, store, "myshop", TEST_KEY, write_back=True) == 0
+    assert session_compat.read(None, store, "myshop", TEST_KEY) == 0
+    assert capfd.readouterr().out.splitlines()[3:] == [
+        "cookies: pref sid written_back",
+        "tokens: ",
+        "roles: xhr",
+    ]
 
 
 def test_write_refuses_a_slot_that_exists(session_store):

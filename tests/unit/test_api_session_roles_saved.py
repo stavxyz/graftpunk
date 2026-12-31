@@ -1,16 +1,19 @@
 """An API session that is saved keeps what a browser login captured (#427)."""
 
 import copy
+import os
 import time
 
 import pytest
 
 from graftpunk.cache import (
+    _get_session_storage_backend,
     cache_session,
     load_session,
     load_session_for_api,
     update_session_cookies,
 )
+from graftpunk.encryption import decrypt_data
 from graftpunk.graftpunk_session import GraftpunkSession
 from graftpunk.plugins import SitePlugin, cache_login_session
 from graftpunk.session_riders import CachedToken
@@ -51,6 +54,14 @@ def sign_in_over_http() -> GraftpunkSession:
     api.cookies.set("sid", "new", domain="myshop.test")
     cache_login_session(MyShop(), api)
     return load_session_for_api("myshop")
+
+
+def test_the_session_is_stored_in_the_format_asked_for():
+    """One that cannot be a record is stored as a pickle instead, without failing."""
+    sign_in_over_http()
+    encrypted, _ = _get_session_storage_backend().load_session("myshop")
+    is_record = decrypt_data(encrypted).startswith(b"{")
+    assert is_record is (os.environ["GRAFTPUNK_SESSION_FORMAT"] == "record")
 
 
 def test_an_http_login_keeps_the_roles_and_their_origins():

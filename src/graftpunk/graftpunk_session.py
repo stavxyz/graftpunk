@@ -438,8 +438,8 @@ class GraftpunkSession(BrowserCookiesMixin, requests.Session):
     def _declared_roles(self) -> set[str]:
         """The names ``merge_header_roles()`` merged, set up on first use.
 
-        requests pickles a session through its ``__attrs__`` list, so one
-        restored from a pickle has no set until this makes one.
+        ``__getstate__`` leaves the set out, so a session restored without
+        ``__setstate__`` running has none until this makes one.
         """
         declared = getattr(self, "_gp_declared_roles", None)
         if declared is None:

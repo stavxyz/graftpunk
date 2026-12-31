@@ -13,14 +13,18 @@ tree's code.
 
 ``read`` runs a released graftpunk against a store written by the working tree
 (a graftpunk config directory) and reports whether that release can load the
-named session for API use. It exits 0 and prints ``cookies: <sorted names>``
-and ``tokens: <sorted cached token names>`` when it can, and exits 3 and prints
-the exception's class name when the load raises.
+named session for API use. It exits 0 and prints ``cookies: <sorted names>``,
+``tokens: <sorted cached token names>`` and ``roles: <sorted header role
+names>`` when it can, and exits 3 and prints the exception's class name when the
+load raises. With ``--write-back`` it then adds one cookie and saves it with
+``update_session_cookies``, as a command does. Without ``--graftpunk`` the code
+under test reads, so a store that a release wrote back can be read again.
 
 ``write`` is the other half of that check: it has the code under test (the
 Python that runs this script, with graftpunk installed) cache the ``tokens``
 session, a nodriver session with two cached tokens and header roles, into
-``--store``. Without ``--format`` the child runs with
+``--store``; ``--case api-roles`` caches an API session with captured header
+roles instead (#427). Without ``--format`` the child runs with
 ``GRAFTPUNK_SESSION_FORMAT`` unset, so it writes what the code's own default
 setting writes (a caller's value is not passed on); ``--format pickle`` or
 ``--format record`` sets it. It refuses a store that already holds a slot of
@@ -255,9 +259,15 @@ def generate(version: str, out: Path, key: bytes, *, python: str | None = None) 
 
 
 def write(
-    store: Path, name: str, fmt: str | None, key: bytes, *, python: str | None = None
+    store: Path,
+    name: str,
+    fmt: str | None,
+    key: bytes,
+    *,
+    case: str = "tokens",
+    python: str | None = None,
 ) -> None:
-    """Cache the ``tokens`` session as *name* in *store*. *fmt* None leaves the
+    """Cache the *case* session as *name* in *store*. *fmt* None leaves the
     format setting unset, so the code's own default decides."""
     store = store.resolve()  # the child runs in a temp directory
     if (store / "sessions" / name).exists():
@@ -266,7 +276,7 @@ def write(
     with tempfile.TemporaryDirectory(prefix="session-compat-") as tmp:
         status = run_child(
             python or sys.executable,
-            ["_write", "--name", name],
+            ["_write", "--name", name, "--case", case],
             store,
             Path(tmp),
             {"GRAFTPUNK_SESSION_FORMAT": fmt} if fmt else None,
@@ -275,7 +285,17 @@ def write(
         raise CompatError(f"writing {name} failed (exit {status})")
 
 
-def read(version: str, store: Path, name: str, key: bytes, *, python: str | None = None) -> int:
+def read(
+    version: str | None,
+    store: Path,
+    name: str,
+    key: bytes,
+    *,
+    write_back: bool = False,
+    python: str | None = None,
+) -> int:
+    """Load *name* from *store* with release *version*, or with the code under
+    test when it is None."""
     store = store.resolve()  # the child runs in a temp directory
     if not store.is_dir():
         raise CompatError(f"--store {store} is not a directory")
@@ -283,9 +303,11 @@ def read(version: str, store: Path, name: str, key: bytes, *, python: str | None
     created_key = not key_file.exists()
     try:
         with tempfile.TemporaryDirectory(prefix="session-compat-") as tmp:
-            child = python or str(_venv(Path(tmp), version))
+            if python is None:
+                python = sys.executable if version is None else str(_venv(Path(tmp), version))
             _install_key(store, key)
-            return run_child(child, ["_read", "--name", name], store, Path(tmp))
+            step = ["_read", "--name", name, *(["--write-back"] if write_back else [])]
+            return run_child(python, step, store, Path(tmp))
     finally:
         if created_key:
             key_file.unlink(missing_ok=True)
@@ -592,19 +614,35 @@ def child_generate(out: Path) -> None:
         print(f"{case}: {expected['class']}")
 
 
-def child_write(name: str) -> None:
+def _api_with_roles() -> Any:
+    from graftpunk.graftpunk_session import GraftpunkSession
+
+    session = _fill(GraftpunkSession())
+    browser = _nodriver(tokens=True)
+    for attr in ("_gp_header_roles", "_gp_header_role_origins"):
+        setattr(session, attr, getattr(browser, attr))
+    return session
+
+
+WRITE_CASES = {"tokens": lambda: _nodriver(tokens=True), "api-roles": _api_with_roles}
+
+
+def child_write(name: str, case: str) -> None:
     from graftpunk.cache import cache_session
 
     with contextlib.redirect_stdout(sys.stderr):
-        cache_session(_nodriver(tokens=True), name)
+        cache_session(WRITE_CASES[case](), name)
 
 
-def child_read(name: str) -> int:
+def child_read(name: str, write_back: bool) -> int:
     with contextlib.redirect_stdout(sys.stderr):
         try:
-            from graftpunk.cache import load_session_for_api
+            from graftpunk.cache import load_session_for_api, update_session_cookies
 
             api = load_session_for_api(name)
+            if write_back:
+                api.cookies.set("written_back", "1", domain="myshop.example", path="/")
+                update_session_cookies(api, name)
         except Exception as exc:  # noqa: BLE001 (the class name is the report)
             failure = type(exc).__name__
         else:
@@ -614,6 +652,7 @@ def child_read(name: str) -> int:
         return READ_FAILED
     print("cookies: " + " ".join(sorted(c.name for c in api.cookies)))
     print("tokens: " + " ".join(sorted(getattr(api, "_gp_cached_tokens", None) or {})))
+    print("roles: " + " ".join(sorted(getattr(api, "_gp_header_roles", None) or {})))
     return 0
 
 
@@ -988,6 +1027,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     wr.add_argument("--store", required=True, type=Path, metavar="DIR")
     wr.add_argument("--name", required=True)
+    wr.add_argument("--case", choices=sorted(WRITE_CASES), default="tokens")
     wr.add_argument("--format", choices=("pickle", "record"), default=None)
     wr.add_argument("--key", type=Path, default=DEFAULT_KEY, metavar="FILE")
     rd = sub.add_parser(
@@ -995,7 +1035,8 @@ def _parser() -> argparse.ArgumentParser:
         help="load --name from --store with a release (writes the key to "
         "<store>/.session_key if absent, removed on exit)",
     )
-    rd.add_argument("--graftpunk", required=True, metavar="VERSION")
+    rd.add_argument("--graftpunk", metavar="VERSION", help="default: the code under test")
+    rd.add_argument("--write-back", action="store_true", help="then add a cookie and save it")
     rd.add_argument("--store", required=True, type=Path, metavar="DIR")
     rd.add_argument("--name", required=True)
     rd.add_argument("--key", type=Path, default=DEFAULT_KEY, metavar="FILE")
@@ -1031,8 +1072,10 @@ def _parser() -> argparse.ArgumentParser:
     child_gen.add_argument("--out", required=True, type=Path)
     child_wr = sub.add_parser("_write")
     child_wr.add_argument("--name", required=True)
+    child_wr.add_argument("--case", required=True)
     child_rd = sub.add_parser("_read")
     child_rd.add_argument("--name", required=True)
+    child_rd.add_argument("--write-back", action="store_true")
     child_cmp = sub.add_parser("_compare")
     child_cmp.add_argument("--fixtures", required=True, type=Path)
     child_cmp.add_argument("--out", required=True, type=Path)
@@ -1048,10 +1091,11 @@ def main(argv: list[str] | None = None) -> int:
             generate(args.graftpunk, args.out, args.key.read_bytes())
             return 0
         if args.command == "write":
-            write(args.store, args.name, args.format, args.key.read_bytes())
+            write(args.store, args.name, args.format, args.key.read_bytes(), case=args.case)
             return 0
         if args.command == "read":
-            return read(args.graftpunk, args.store, args.name, args.key.read_bytes())
+            key = args.key.read_bytes()
+            return read(args.graftpunk, args.store, args.name, key, write_back=args.write_back)
         if args.command == "compare":
             return compare(args.graftpunk, args.fixtures, args.key.read_bytes(), pin=args.pin)
         if args.command == "bad-payloads":
@@ -1063,12 +1107,12 @@ def main(argv: list[str] | None = None) -> int:
             child_generate(args.out)
             return 0
         if args.command == "_write":
-            child_write(args.name)
+            child_write(args.name, args.case)
             return 0
         if args.command == "_compare":
             child_compare(args.fixtures, args.out)
             return 0
-        return child_read(args.name)
+        return child_read(args.name, args.write_back)
     except CompatError as exc:
         print(f"session_compat: {exc}", file=sys.stderr)
         return 2
