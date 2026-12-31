@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **A session from `load_session_for_api` lost its captured header roles when it was saved** (#427), for example by a `login()` that signs in over HTTP and calls `cache_login_session`. Later requests then went out without the browser's headers. The roles and the origins they were captured on are now kept. A session that already lost them gets them back at the next browser login. Cached tokens are still not kept, because they can date from before the login. An older release still reads such a session. In the `record` format it gets no roles from it, and in the `pickle` format it drops them when it writes the session back.
+- **A session from `load_session_for_api` lost its captured header roles when it was saved** (#427), for example by a `login()` that signs in over HTTP and calls `cache_login_session`. Later requests then went out without the browser's headers. The roles and the origins they were captured on are now kept. A session that already lost them gets them back at the next browser login. What can belong to the sign-in before is still not kept: cached tokens, and in a role every header that does not describe the browser or the kind of request, such as `Authorization` or `X-XSRF-TOKEN`. An older release still reads such a session. In the `record` format it gets no roles from it, and in the `pickle` format it drops them when it writes the session back.
 
 ## [1.51.0] - 2026-12-30
 

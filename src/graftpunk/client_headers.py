@@ -49,6 +49,29 @@ REQUEST_STATE_HEADERS: frozenset[str] = TRACE_HEADERS | frozenset(
 )
 
 
+# What a captured header role keeps when an API session is saved (#427): headers
+# that say which browser it is and what kind of request it makes. A list of what
+# to keep, because a site can give the header that holds its sign-in any name.
+_BROWSER_DESCRIPTION_HEADERS: frozenset[str] = frozenset(
+    {
+        "accept",
+        "accept-language",
+        "dnt",
+        "save-data",
+        "upgrade-insecure-requests",
+        "user-agent",
+        "x-requested-with",
+    }
+)
+
+
+def describes_the_browser(name: str) -> bool:
+    """Whether header *name* describes the browser or the kind of request, and so
+    cannot belong to one sign-in as ``Authorization`` or a CSRF header can."""
+    lower = name.lower()
+    return lower in _BROWSER_DESCRIPTION_HEADERS or lower.startswith(("sec-ch-", "sec-fetch-"))
+
+
 def client_sets_header(name: str) -> bool:
     """Whether request header *name* is one the HTTP client or the transport
     supplies: an HTTP/2 pseudo-header (a name starting with ``:``) or one of

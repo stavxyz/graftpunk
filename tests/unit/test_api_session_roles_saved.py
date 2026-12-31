@@ -61,6 +61,27 @@ def test_an_http_login_keeps_the_roles_and_their_origins():
     assert session.headers["User-Agent"] == "Mozilla/5.0 (Test)"
 
 
+def test_what_a_role_holds_of_the_earlier_sign_in_is_not_kept():
+    """The next login can be another account's."""
+    api = load_session_for_api("myshop")
+    api._gp_header_roles["xhr"] |= {
+        "authorization": "Bearer ALICE",
+        "X-XSRF-TOKEN": "alice",
+        "X-Shop-Session": "alice",
+        "sec-ch-ua": '"Chrome"',
+        "Sec-Fetch-Mode": "cors",
+    }
+    api._gp_header_roles["api"] = {"X-Shop-Session": "alice"}
+    api._gp_header_role_origins["api"] = "https://api.myshop.test"
+    cache_login_session(MyShop(), api, name="myshop@bob")
+    stored = load_session_for_api("myshop@bob")
+    assert stored._gp_header_roles == {
+        "navigation": ROLES["navigation"],
+        "xhr": ROLES["xhr"] | {"sec-ch-ua": '"Chrome"', "Sec-Fetch-Mode": "cors"},
+    }
+    assert stored._gp_header_role_origins == ORIGINS
+
+
 def test_a_token_from_before_the_login_is_not_kept():
     assert not getattr(sign_in_over_http(), "_gp_cached_tokens", None)
 

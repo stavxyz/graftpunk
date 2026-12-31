@@ -16,7 +16,7 @@ from typing import Any, Final
 import requests
 from requests.structures import CaseInsensitiveDict
 
-from graftpunk.client_headers import client_sets_header
+from graftpunk.client_headers import client_sets_header, describes_the_browser
 from graftpunk.cookies import BrowserCookiesMixin
 from graftpunk.logging import get_logger
 from graftpunk.public_suffix import (
@@ -351,19 +351,25 @@ class GraftpunkSession(BrowserCookiesMixin, requests.Session):
     def __getstate__(self) -> dict[str, Any]:
         """What requests stores, plus the captured header roles and their origins.
 
-        They describe the browser, not one sign-in, so a session saved after an
-        HTTP login keeps them (#427). A declared role is left out: the plugin
-        declares it again, and stored it would come back as a captured one. So
-        are cached tokens, which may date from before the login.
+        So a session saved after an HTTP login still looks like the browser
+        (#427). Of a role, only the headers that describe the browser are kept:
+        an ``Authorization`` or a CSRF header in it belongs to the sign-in it was
+        captured in, which may be another account's. Cached tokens are left out
+        for the same reason, and a declared role because the plugin declares it
+        again; stored, it would come back as a captured one.
         """
         state = super().__getstate__()
         declared = self._declared_roles()
-        captured = {r: h for r, h in self._gp_header_roles.items() if r not in declared}
+        captured = {}
+        for role, headers in (self._gp_header_roles or {}).items():
+            kept_headers = {k: v for k, v in headers.items() if describes_the_browser(k)}
+            if kept_headers and role not in declared:
+                captured[role] = kept_headers
         if captured:
             state[_HEADER_ROLES_ATTR] = captured
             origins = getattr(self, _HEADER_ROLE_ORIGINS_ATTR, None) or {}
-            if kept := {role: o for role, o in origins.items() if role in captured}:
-                state[_HEADER_ROLE_ORIGINS_ATTR] = kept
+            if captured_on := {role: o for role, o in origins.items() if role in captured}:
+                state[_HEADER_ROLE_ORIGINS_ATTR] = captured_on
         return state
 
     def __setstate__(self, state: dict[str, Any]) -> None:
