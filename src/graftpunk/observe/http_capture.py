@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import requests
 import requests.adapters
 
+from graftpunk.graftpunk_session import GraftpunkSession
 from graftpunk.logging import get_logger
 from graftpunk.observe.capture import (
     MAX_RESPONSE_BODY_SIZE,
@@ -259,6 +260,10 @@ class _RecordingAdapterSend:
         return response
 
 
+# Neither returns the instance dict, which would hold the wrapper.
+_WRAPPABLE_SESSION_STATES = (requests.Session.__getstate__, GraftpunkSession.__getstate__)
+
+
 class _RecordingSessionSend:
     """Stands in for the session's ``send`` while a capture runs.
 
@@ -268,7 +273,8 @@ class _RecordingSessionSend:
     unless streamed), and the hops the adapters noted are recorded then, with
     the bodies as requests left them. Whether the call returned or raised, what
     it returns or raises is the original's. It is an instance attribute,
-    outside ``requests.Session.__attrs__``, so it is never pickled.
+    outside ``requests.Session.__attrs__`` and what ``GraftpunkSession`` adds to
+    them, so it is never pickled.
     """
 
     def __init__(self, capture: HttpCaptureBackend, original: Any) -> None:
@@ -337,9 +343,9 @@ class HttpCaptureBackend:
     :class:`_RecordingAdapterSend`); ``stop_capture`` puts them back. Each
     response is recorded once requests is done with the call that produced it,
     so recording reads no body requests would not read and changes no outcome,
-    hook or cookie. A session or adapter whose pickled state is not
-    ``requests``' own is not wrapped, since its wrapper could be pickled with
-    it; neither is an adapter mounted after the capture starts. A request
+    hook or cookie. A session or adapter with a pickled state that is neither
+    ``requests``' nor ``GraftpunkSession``'s is not wrapped, since its wrapper
+    could be pickled with it; neither is an adapter mounted after the capture starts. A request
     through such an adapter is still recorded from the response the session
     returns, timed from the call's start in chain order, but one that raises
     is not, and a warning says so. Recording never raises into the request: a
@@ -620,13 +626,13 @@ class HttpCaptureBackend:
         session_send = self._session.__dict__.get("send")
         if isinstance(session_send, _RecordingSessionSend):
             pass
-        elif type(self._session).__getstate__ is not requests.Session.__getstate__:
+        elif type(self._session).__getstate__ not in _WRAPPABLE_SESSION_STATES:
             # Its pickled state may hold its instance dict, and with it the
             # wrapper and this capture's thread-local state.
             LOG.warning(
                 "http_capture_session_not_recorded",
                 session=type(self._session).__name__,
-                hint="Its pickled state is not requests.Session's, so its send is not wrapped",
+                hint="It has a pickled state of its own, so its send is not wrapped",
             )
         else:
             self._session.__dict__["send"] = _RecordingSessionSend(self, self._session.send)

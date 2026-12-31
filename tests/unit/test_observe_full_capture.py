@@ -26,6 +26,7 @@ from typer.testing import CliRunner
 
 from graftpunk.cli.command_factory import synthesize_command_fn
 from graftpunk.cli.plugin_runtime import run_plugin_command
+from graftpunk.graftpunk_session import GraftpunkSession
 from graftpunk.observe.http_capture import HttpCaptureBackend
 from graftpunk.plugins.cli_plugin import SitePlugin, command
 from tests.unit.observe_http_site import LATIN1_TEXT
@@ -682,14 +683,24 @@ class TestHttpCapture:
         session.get(f"{site}/csv", timeout=5)
         assert len(capture.get_har_entries()) == 2
 
-    def test_a_session_pickled_mid_capture_carries_no_recorder(self, site: str) -> None:
+    @pytest.mark.parametrize("cls", [requests.Session, GraftpunkSession])
+    def test_a_session_pickled_mid_capture_carries_no_recorder(
+        self,
+        site: str,
+        cls: type[requests.Session],
+    ) -> None:
         import dill
 
-        session, capture = _recording()
+        session = cls()
+        capture = HttpCaptureBackend(session)
+        capture.start_capture()
         session.get(f"{site}/home", timeout=5)
         restored = dill.loads(dill.dumps(session))  # noqa: S301 - our own bytes
 
+        (entry,) = capture.get_har_entries()
+        assert entry["response"]["content"]["text"] == "<h1>home</h1>"
         assert b"<h1>home</h1>" not in dill.dumps(session)
+        assert "send" not in vars(restored)
         assert all("send" not in vars(a) for a in restored.adapters.values())
         restored.get(f"{site}/home", timeout=5)
         assert len(capture.get_har_entries()) == 1

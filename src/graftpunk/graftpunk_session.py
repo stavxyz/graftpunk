@@ -16,7 +16,7 @@ from typing import Any, Final
 import requests
 from requests.structures import CaseInsensitiveDict
 
-from graftpunk.client_headers import client_sets_header
+from graftpunk.client_headers import client_sets_header, describes_the_browser
 from graftpunk.cookies import BrowserCookiesMixin
 from graftpunk.logging import get_logger
 from graftpunk.public_suffix import (
@@ -26,7 +26,12 @@ from graftpunk.public_suffix import (
     same_site,
     serialized_origin,
 )
-from graftpunk.session_riders import _CSRF_ORIGIN_ATTR, _CSRF_TOKENS_ATTR, _HEADER_ROLE_ORIGINS_ATTR
+from graftpunk.session_riders import (
+    _CSRF_ORIGIN_ATTR,
+    _CSRF_TOKENS_ATTR,
+    _HEADER_ROLE_ORIGINS_ATTR,
+    _HEADER_ROLES_ATTR,
+)
 
 LOG = get_logger(__name__)
 
@@ -343,11 +348,38 @@ class GraftpunkSession(BrowserCookiesMixin, requests.Session):
         self._apply_browser_identity()
         self._gp_default_session_headers = dict(self.headers)
 
+    def __getstate__(self) -> dict[str, Any]:
+        """What requests stores, plus the captured header roles and their origins.
+
+        So a session saved after an HTTP login still looks like the browser
+        (#427). Of a role, only the headers that describe the browser are kept:
+        an ``Authorization`` or a CSRF header in it belongs to the sign-in it was
+        captured in, which may be another account's. Cached tokens are left out
+        for the same reason, and a declared role because the plugin declares it
+        again; stored, it would come back as a captured one.
+        """
+        state = super().__getstate__()
+        declared = self._declared_roles()
+        captured = {}
+        for role, headers in (self._gp_header_roles or {}).items():
+            kept_headers = {k: v for k, v in headers.items() if describes_the_browser(k)}
+            if kept_headers and role not in declared:
+                captured[role] = kept_headers
+        if captured:
+            state[_HEADER_ROLES_ATTR] = captured
+            origins = getattr(self, _HEADER_ROLE_ORIGINS_ATTR, None) or {}
+            if captured_on := {role: o for role, o in origins.items() if role in captured}:
+                state[_HEADER_ROLE_ORIGINS_ATTR] = captured_on
+        return state
+
     def __setstate__(self, state: dict[str, Any]) -> None:
-        # requests pickles only its __attrs__, so a restored session would
-        # otherwise lack every attribute below and fail on its first request.
+        # requests restores what it is given, so a session restored from an older
+        # release would otherwise lack attributes below and fail on its first request.
         super().__setstate__(state)
         self._init_graftpunk_state()
+        for attr in (_HEADER_ROLES_ATTR, _HEADER_ROLE_ORIGINS_ATTR):
+            if attr in state:
+                setattr(self, attr, state[attr])
 
     def _init_graftpunk_state(self) -> None:
         """Set every attribute this class adds to ``requests.Session``, at its default.
@@ -406,8 +438,8 @@ class GraftpunkSession(BrowserCookiesMixin, requests.Session):
     def _declared_roles(self) -> set[str]:
         """The names ``merge_header_roles()`` merged, set up on first use.
 
-        requests pickles a session through its ``__attrs__`` list, so one
-        restored from a pickle has no set until this makes one.
+        ``__getstate__`` leaves the set out, so a session restored without
+        ``__setstate__`` running has none until this makes one.
         """
         declared = getattr(self, "_gp_declared_roles", None)
         if declared is None:

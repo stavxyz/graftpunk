@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **A session from `load_session_for_api` lost its captured header roles when it was saved** (#427), for example by a `login()` that signs in over HTTP and calls `cache_login_session`. Later requests then went out without the browser's headers. The roles and the origins they were captured on are now kept. A session that already lost them gets them back at the next browser login. What can belong to the sign-in before is still not kept: cached tokens, and in a role every header that does not describe the browser or the kind of request, such as `Authorization` or `X-XSRF-TOKEN`. An older release still reads such a session as far as it reads the format (`record` since 1.45.0). From a record it gets no roles, and it keeps them when it writes the session back; a pickle's roles it drops then.
+
 ## [1.51.0] - 2026-12-30
 
 This is a minor release: a command can ask whether its run is recorded, and a login no longer renames or removes a session that graftpunk 1.24.0 or earlier named after a login secret.

@@ -49,6 +49,31 @@ REQUEST_STATE_HEADERS: frozenset[str] = TRACE_HEADERS | frozenset(
 )
 
 
+# What a browser adds for a setting of its user's, or as a hint about its device and
+# connection (the hints without a Sec-CH- prefix).
+BROWSER_SETTING_HEADERS: frozenset[str] = frozenset(
+    {
+        *("dnt", "sec-gpc", "save-data"),
+        *("dpr", "device-memory", "downlink", "ect", "rtt", "viewport-width", "width"),
+    }
+)
+
+# What a captured header role keeps when an API session is saved (#427): headers
+# that say which browser it is and what kind of request it makes. A list of what
+# to keep, because a site can give the header that holds its sign-in any name.
+_BROWSER_DESCRIPTION_HEADERS: frozenset[str] = BROWSER_SETTING_HEADERS | {
+    *("accept", "accept-language", "user-agent"),
+    *("upgrade-insecure-requests", "x-requested-with"),
+}
+
+
+def describes_the_browser(name: str) -> bool:
+    """Whether header *name* describes the browser or the kind of request, and so
+    cannot belong to one sign-in as ``Authorization`` or a CSRF header can."""
+    lower = name.lower()
+    return lower in _BROWSER_DESCRIPTION_HEADERS or lower.startswith(("sec-ch-", "sec-fetch-"))
+
+
 def client_sets_header(name: str) -> bool:
     """Whether request header *name* is one the HTTP client or the transport
     supplies: an HTTP/2 pseudo-header (a name starting with ``:``) or one of

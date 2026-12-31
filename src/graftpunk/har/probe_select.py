@@ -20,7 +20,7 @@ from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from urllib.parse import parse_qsl, urlsplit
 
-from graftpunk.client_headers import REQUEST_STATE_HEADERS
+from graftpunk.client_headers import BROWSER_SETTING_HEADERS, REQUEST_STATE_HEADERS
 from graftpunk.har.digest import (
     Endpoint,
     RunDigest,
@@ -69,13 +69,15 @@ _SENT_HEADERS = ("User-Agent", "Accept", "Accept-Language")
 # No doubt about a refusal, though the digest counts most of them as custom: the session
 # itself, and what the browser adds for a request's state, for a setting of its user's, or
 # as a hint about its device and connection.
-_NOT_COUNTED_AS_WITHHELD = REQUEST_STATE_HEADERS | {
-    *("authorization", "proxy-authorization"),
-    *("dnt", "sec-gpc", "save-data"),
-    *("dpr", "device-memory", "downlink", "ect", "rtt", "viewport-width", "width"),
-    *("te", "service-worker", "service-worker-navigation-preload"),
-    *("x-client-data", "available-dictionary"),
-}
+_NOT_COUNTED_AS_WITHHELD = (
+    REQUEST_STATE_HEADERS
+    | BROWSER_SETTING_HEADERS
+    | {
+        *("authorization", "proxy-authorization"),
+        *("te", "service-worker", "service-worker-navigation-preload"),
+        *("x-client-data", "available-dictionary"),
+    }
+)
 _MAX_SHOWN_PARAMETERS = 5
 _PLAIN_WORD_RE = re.compile(r"[A-Za-z]+(?:[_-][A-Za-z]+)*")
 _HIDDEN = "{hidden}"
