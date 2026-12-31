@@ -5,11 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.51.1] - 2026-12-30
+
+This is a patch release of one fix: a login that signs in over HTTP keeps the request headers that a browser login captured.
+
+### Upgrading
+
+- **After an HTTP login, a command's requests can send different headers than before**: the captured ones for each kind of request, where 1.51.0 sent `Accept: */*` on a plain `session.get()` and graftpunk's registered headers for `xhr()`. It applies once the stored session holds captured headers, which a browser login puts there and an HTTP login on an earlier release took out.
+- **A CLI install does not upgrade itself.** Run `uv tool upgrade graftpunk`, `pipx upgrade graftpunk`, or `pip install -U graftpunk`. On graftpunk-lite, use the same commands with `graftpunk-lite`.
 
 ### Fixed
 
-- **A session from `load_session_for_api` lost its captured header roles when it was saved** (#427), for example by a `login()` that signs in over HTTP and calls `cache_login_session`. Later requests then went out without the browser's headers. The roles and the origins they were captured on are now kept. A session that already lost them gets them back at the next browser login. What can belong to the sign-in before is still not kept: cached tokens, and in a role every header that does not describe the browser or the kind of request, such as `Authorization` or `X-XSRF-TOKEN`. An older release still reads such a session as far as it reads the format (`record` since 1.45.0). From a record it gets no roles, and it keeps them when it writes the session back; a pickle's roles it drops then.
+- **A session from `load_session_for_api` lost its captured header roles when it was saved** (#427), for example by a `login()` that signs in over HTTP and calls `cache_login_session`. Later requests kept the browser's `User-Agent`, client hints, and `Accept-Language`, and lost what it sends for each kind of request, such as a page load's `Accept` and `Sec-Fetch-*`. The roles and the origins they were captured on are now kept. A session that already lost them gets them back at the next browser login. What can belong to the sign-in before is still not kept: cached tokens, and in a role every header that does not describe the browser or the kind of request, such as `Authorization` or `X-XSRF-TOKEN`. An older release still reads such a session as far as it reads the format (`record` since 1.45.0). From a record it gets no roles, and it keeps them when it writes the session back; a pickle's roles it drops then.
 
 ## [1.51.0] - 2026-12-30
 
