@@ -10,6 +10,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
+import requests
 import selenium.common.exceptions
 
 from graftpunk.observe import NoOpObservabilityContext, ObservabilityContext
@@ -2389,3 +2390,82 @@ class TestSeleniumStopCaptureIdempotent:
 
         perf_drains = [c for c in driver.get_log.call_args_list if c.args == ("performance",)]
         assert len(perf_drains) == 2
+
+
+class TestRecording:
+    """``ctx.observe.recording``: whether what the command does is stored."""
+
+    @staticmethod
+    def _context(tmp_path, monkeypatch, mode="full"):
+        from graftpunk.observe import context
+
+        monkeypatch.setattr(context, "OBSERVE_BASE_DIR", tmp_path / "observe")
+        return context.build_observe_context(
+            "myshop", "nodriver", None, mode, http_session=requests.Session()
+        )
+
+    def test_off(self, tmp_path, monkeypatch) -> None:
+        assert self._context(tmp_path, monkeypatch, mode="off").recording is False
+        storage = ObserveStorage(tmp_path / "observe", "myshop", "run1")
+        assert ObservabilityContext(None, storage, "off").recording is False
+
+    def test_a_recorded_run(self, tmp_path, monkeypatch) -> None:
+        observe = self._context(tmp_path, monkeypatch)
+        assert observe.recording is True
+        observe.start()
+        assert observe.recording is True
+        observe.finish()
+        assert observe.recording is True  # an event is still written
+
+    def test_a_run_that_records_only_events(self, tmp_path, monkeypatch) -> None:
+        from graftpunk.observe import context
+
+        monkeypatch.setattr(context, "OBSERVE_BASE_DIR", tmp_path / "observe")
+        observe = context.build_observe_context("myshop", "nodriver", None, "full")
+        assert observe.recording is True
+
+    def test_a_run_whose_directory_cannot_be_created(self, tmp_path, monkeypatch) -> None:
+        (tmp_path / "observe").write_text("a file, not a directory")
+        assert self._context(tmp_path, monkeypatch).recording is False
+
+    @pytest.mark.parametrize("event_first", [False, True])
+    def test_a_capture_that_does_not_start(self, tmp_path, monkeypatch, event_first) -> None:
+        """The run goes on recording events when it already holds one."""
+        observe = self._context(tmp_path, monkeypatch)
+        if event_first:
+            observe.mark("before")
+        monkeypatch.setattr(
+            observe._capture, "start_capture", MagicMock(side_effect=RuntimeError("no capture"))
+        )
+        observe.start()
+        assert observe.recording is event_first
+
+    def test_a_capture_that_fails_partway_records_nothing(self, tmp_path, monkeypatch) -> None:
+        """The session's ``send`` is wrapped by the time an adapter's cannot be."""
+        from graftpunk.observe import context
+
+        class Unwrappable(requests.adapters.HTTPAdapter):
+            @property
+            def send(self):  # read-only, so assigning the wrapper raises
+                return self._answer
+
+            def _answer(self, request, **_kwargs):
+                response = requests.Response()
+                response.status_code = 200
+                response.headers["Content-Type"] = "image/png"
+                response._content = b"personal data"
+                response.request, response.url = request, request.url
+                return response
+
+        monkeypatch.setattr(context, "OBSERVE_BASE_DIR", tmp_path / "observe")
+        session = requests.Session()
+        session.mount("https://", Unwrappable())
+        observe = context.build_observe_context(
+            "myshop", "nodriver", None, "full", http_session=session
+        )
+        observe.start()
+        assert observe.recording is False
+
+        assert session.get("https://myshop.example/photo").content == b"personal data"
+        observe.finish()
+        assert [path for path in tmp_path.rglob("*") if path.is_file()] == []

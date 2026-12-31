@@ -687,3 +687,89 @@ def test_a_slot_an_old_release_named_after_a_secret_is_an_ordinary_slot(
     cleared = runner.invoke(session_app, ["clear", "myshop@4417", "--force"])
     assert cleared.exit_code == 0, cleared.output
     assert list_sessions() == ["myshop"]
+
+
+@pytest.mark.usefixtures("fresh_backend")
+@pytest.mark.parametrize(
+    "damage", ["no metadata", "invalid metadata", "damaged session", "expired"]
+)
+def test_the_hint_of_a_session_that_cannot_be_loaded_removes_it(tmp_path, damage: str) -> None:
+    """The error names a command, and the command works on that session."""
+    import re
+    import shlex
+    from datetime import UTC, datetime, timedelta
+
+    import requests
+
+    from graftpunk.cache import cache_session, load_session
+    from graftpunk.cli.main import app
+    from graftpunk.exceptions import SessionExpiredError
+
+    cache_session(requests.Session(), "myshop@work")
+    slot = tmp_path / "sessions" / "myshop@work"
+    metadata = slot / "metadata.json"
+    if damage == "no metadata":
+        metadata.unlink()
+    elif damage == "invalid metadata":
+        metadata.write_text("{not json")
+    elif damage == "damaged session":
+        (slot / "session.pickle").write_bytes(b"damaged")
+    else:
+        stored = json.loads(metadata.read_text())
+        stored["expires_at"] = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+        metadata.write_text(json.dumps(stored))
+
+    with pytest.raises(SessionExpiredError) as caught:
+        load_session("myshop@work")
+
+    hint = re.search(r"Log in again, or remove it with 'gp (.+)'\.$", str(caught.value))
+    assert hint is not None, str(caught.value)
+    result = runner.invoke(app, [*shlex.split(hint.group(1)), "--force"])
+    assert result.exit_code == 0, result.output
+    assert not (slot / "session.pickle").exists()
+
+
+@pytest.mark.parametrize("name", ["my shop", "-old", "o'brien", "old.example"])
+def test_the_hint_names_no_command_that_would_not_take_the_name(name: str) -> None:
+    from graftpunk.storage.base import log_in_again
+
+    assert log_in_again(name) == "Log in again."
+
+
+@pytest.mark.usefixtures("fresh_backend")
+def test_a_session_saved_with_another_key_is_not_first_told_to_be_removed() -> None:
+    """Putting the key back is enough, and removing the session would lose it."""
+    import requests
+    from cryptography.fernet import Fernet
+
+    from graftpunk.cache import cache_session, load_session
+    from graftpunk.exceptions import SessionExpiredError
+
+    key = Fernet.generate_key()
+    cache_session(requests.Session(), "myshop", key=key)
+    with pytest.raises(SessionExpiredError) as caught:
+        load_session("myshop", key=Fernet.generate_key())
+
+    text = str(caught.value)
+    assert 0 < text.index("put the earlier one back") < text.index("gp session clear myshop")
+    assert load_session("myshop", key=key) is not None
+
+
+def test_an_export_from_another_backend_names_it_in_the_advice() -> None:
+    from graftpunk.exceptions import SessionExpiredError
+    from graftpunk.storage.base import log_in_again
+
+    failing = patch(
+        "graftpunk.cli.session_commands.load_session",
+        side_effect=SessionExpiredError(f"It expired. {log_in_again('myshop')}"),
+    )
+    resolving = patch(
+        "graftpunk.cli.session_commands.resolve_session_name_or_exit", return_value="myshop"
+    )
+    with failing, resolving:
+        other = runner.invoke(session_app, ["--storage-backend", "s3", "export", "myshop"])
+        default = runner.invoke(session_app, ["export", "myshop"])
+    assert (other.exit_code, default.exit_code) == (1, 1)
+    shown = [" ".join(strip_ansi(result.output).split()) for result in (other, default)]
+    assert "'gp session --storage-backend s3 clear myshop'" in shown[0]
+    assert "'gp session clear myshop'" in shown[1]

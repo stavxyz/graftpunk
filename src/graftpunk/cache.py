@@ -71,6 +71,7 @@ from graftpunk.storage.base import (
     SessionMetadata,
     SlotChangedError,
     check_slot_name,
+    log_in_again,
     metadata_to_dict,
 )
 from graftpunk.storage.held import HeldSaves, HeldSavesBackend
@@ -673,7 +674,7 @@ def _read_for_update(
     except _ChecksumMismatchError:
         LOG.error("session_checksum_mismatch", name=name, backend=get_settings().storage_backend)
         raise SessionExpiredError(
-            f"Session '{name}' failed integrity check. Run 'gp clear' and re-login."
+            f"Session '{name}' failed integrity check. {log_in_again(name)}"
         ) from None
 
 
@@ -704,8 +705,9 @@ def _read_once(
     except EncryptionError as exc:
         LOG.error("session_decryption_failed", name=name, backend=settings.storage_backend)
         raise SessionExpiredError(
-            f"Session '{name}' cannot be decrypted. The session file may be corrupted "
-            "or the encryption key has changed. Please run 'graftpunk clear' and re-login."
+            f"Session '{name}' cannot be decrypted: its file is damaged, or it was saved "
+            "with another encryption key. If the key changed, put the earlier one back "
+            f"and the session loads again. Otherwise: {log_in_again(name)}"
         ) from exc
 
     # Verify checksum (required for new sessions, skipped for legacy)
@@ -849,9 +851,7 @@ def _invalid_structure(name: str) -> SessionExpiredError:
         return SessionExpiredError(
             "Session bytes have invalid structure: they hold no usable cookies and headers."
         )
-    return SessionExpiredError(
-        f"Session '{name}' has invalid structure. Run 'gp clear' and re-login."
-    )
+    return SessionExpiredError(f"Session '{name}' has invalid structure. {log_in_again(name)}")
 
 
 def _check_structure(session: Any, name: str) -> None:

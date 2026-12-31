@@ -2327,7 +2327,10 @@ the environment, the prompt or a default):
   it is scrubbed of the plugin's login credentials: raw, URL-encoded,
   JSON-escaped, base64-encoded and in the form `requests` gives a value put
   into a URL path, in every part of the HAR and in the request bodies written
-  to `bodies/`. Response bodies in `bodies/` are not scrubbed.
+  to `bodies/`. Response bodies in `bodies/` are not scrubbed. A command whose
+  responses should not be stored at all can refuse to run while
+  `ctx.observe.recording` is `True` (see
+  [HOW_IT_WORKS.md](HOW_IT_WORKS.md#observabilitycontext)).
 - `--help` never shows the option's default.
 - graftpunk's error messages leave the value out, and so does every line
   logged through `graftpunk.logging.get_logger` while the command runs, from
@@ -3466,6 +3469,21 @@ each request from the file in the fixtures directory named for that method and
 templated path, the same name `gp observe fixtures` writes. `GET /api/orders`
 reads `get_api_orders.json`; `GET /api/orders/1001` reads
 `get_api_orders_{order_id}.json`. No matching file answers 404.
+
+To test a command that refuses to be recorded, pass `recording=True`:
+`ctx.observe.recording` is then `True`, and nothing is recorded.
+
+```python
+import pytest
+
+from graftpunk.plugins import CommandError
+
+
+def test_customers_refuses_to_be_recorded() -> None:
+    ctx = fixture_context(FIXTURES_DIR, plugin_name="myshop", recording=True)
+    with pytest.raises(CommandError):
+        MyshopPlugin().customers(ctx)
+```
 
 A `<filename>.meta.json` sidecar beside a fixture supplies its status and
 content type. `gp observe fixtures` writes one for every capture to commit

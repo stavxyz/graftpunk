@@ -30,6 +30,7 @@ from graftpunk.storage.base import (
     dict_to_metadata,
     is_slot_file,
     is_slot_name,
+    log_in_again,
     metadata_to_dict,
     stored_metadata,
 )
@@ -435,9 +436,7 @@ class LocalSessionStorage:
         # Load and validate metadata
         if not metadata_path.exists():
             LOG.error("session_metadata_missing", name=name)
-            raise SessionExpiredError(
-                f"Session '{name}' is missing metadata. Please run 'graftpunk clear' and re-login."
-            )
+            raise SessionExpiredError(f"Session '{name}' is missing metadata. {log_in_again(name)}")
 
         try:
             with metadata_path.open() as f:
@@ -446,7 +445,7 @@ class LocalSessionStorage:
         except (OSError, json.JSONDecodeError) as exc:
             LOG.error("session_metadata_invalid", name=name, error=str(exc))
             raise SessionExpiredError(
-                f"Session '{name}' has invalid metadata. Please run 'graftpunk clear' and re-login."
+                f"Session '{name}' has invalid metadata. {log_in_again(name)}"
             ) from exc
 
         # Check TTL
@@ -459,7 +458,7 @@ class LocalSessionStorage:
                 if datetime.now(UTC) > expires_at:
                     LOG.warning("session_expired_ttl", name=name, expires_at=expires_at_str)
                     raise SessionExpiredError(
-                        f"Session '{name}' has expired (TTL). Run 'gp clear' and re-login."
+                        f"Session '{name}' has expired (TTL). {log_in_again(name)}"
                     )
             except (ValueError, TypeError) as exc:
                 LOG.warning(

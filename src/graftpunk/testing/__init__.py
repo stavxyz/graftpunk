@@ -24,6 +24,7 @@ from graftpunk.exceptions import GraftpunkError
 from graftpunk.graftpunk_session import GraftpunkSession
 from graftpunk.har.graphql import request_operation
 from graftpunk.har.naming import capture_slug, parse_endpoint_key
+from graftpunk.observe import NoOpObservabilityContext
 from graftpunk.plugins.cli_plugin import CommandContext, PluginConfig
 from graftpunk.testing.sidecar import (
     SIDECAR_SUFFIX,
@@ -105,6 +106,14 @@ def _fixture_preference(path: Path) -> tuple[int, str]:
     return (0 if path.suffix == _PREFERRED_FIXTURE_SUFFIX else 1, path.name)
 
 
+class _RecordingContext(NoOpObservabilityContext):
+    """Says that the run is recorded, and records nothing."""
+
+    @property
+    def recording(self) -> bool:
+        return True
+
+
 def make_context(
     session: requests.Session | None = None,
     *,
@@ -112,6 +121,7 @@ def make_context(
     command_name: str = "test",
     base_url: str = "",
     config: PluginConfig | None = None,
+    recording: bool = False,
 ) -> CommandContext:
     """A valid CommandContext for testing a command handler directly.
 
@@ -123,6 +133,8 @@ def make_context(
         base_url: The plugin's base URL, for relative-URL resolution in
             ``ctx.request_json``/``ctx.request_text``.
         config: The plugin's ``PluginConfig``, or ``None``.
+        recording: What ``ctx.observe.recording`` says, to test a command that
+            refuses to be recorded. Nothing is recorded either way.
     """
     return CommandContext(
         session=session if session is not None else GraftpunkSession(),
@@ -131,6 +143,7 @@ def make_context(
         api_version=1,
         base_url=base_url,
         config=config,
+        observe=_RecordingContext() if recording else NoOpObservabilityContext(),
     )
 
 

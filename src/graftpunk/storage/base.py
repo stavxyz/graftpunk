@@ -1,6 +1,7 @@
 """Base protocols and data classes for session storage backends."""
 
 import json
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol
@@ -49,6 +50,18 @@ def is_slot_name(name: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+def log_in_again(name: str) -> str:
+    """What to do about a stored session that cannot be loaded, for its error.
+
+    The command is left out for a name an older release saved that it would not
+    take as that session: one with a space or a leading dash, or one with a dot,
+    which it reads as a domain.
+    """
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_@-]*", name):
+        return "Log in again."
+    return f"Log in again, or remove it with 'gp session clear {name}'."
 
 
 def parse_datetime_iso(value: str | None) -> datetime | None:

@@ -54,6 +54,13 @@ class TestMakeContext:
         ctx = make_context()
         assert isinstance(ctx.session, GraftpunkSession)
 
+    def test_recording_is_what_the_test_asks_for(self) -> None:
+        assert make_context().observe.recording is False
+        ctx = make_context(recording=True)
+        assert ctx.observe.recording is True
+        ctx.observe.log("event")  # goes nowhere
+        ctx.observe.mark("mark")
+
     def test_given_session_is_used_as_is(self) -> None:
         session = requests.Session()
         ctx = make_context(session=session)

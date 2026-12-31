@@ -2333,7 +2333,16 @@ def transfer(self, ctx: CommandContext, amount: float):
     return result.json()
 ```
 
-All methods are safe to call regardless of mode — they're no-ops when observability is off. This means plugins don't need conditional checks.
+All methods are safe to call regardless of mode — they're no-ops when observability is off. This means plugins don't need a check before they call one.
+
+`ctx.observe.recording` is `True` when the run is recorded. A command whose responses should not be stored can refuse on it:
+
+```python
+if ctx.observe.recording:
+    raise CommandError("This command shows personal data. Run it without --observe.")
+```
+
+The refused run is still saved. It holds none of the command's requests, since the command sent none, but it does hold the token pages gp fetched over HTTP before the command, for a plugin with a `token_config`. It is also the newest run, the one `gp observe show` and `gp observe digest` take unless you name another. The property does not cover a `BrowserSession` the command opens with an `observe_mode` of its own.
 
 The text values of what a command passes to `log` and `mark` are scrubbed of the same credentials and secret options as the run's HAR, in the same forms. The keys of the data are not, and neither is a number or a value under a key the HAR uses for its own files (`_bodyFile`, `_postDataFile`, `_domSnapshot`, and `_domAfter`).
 

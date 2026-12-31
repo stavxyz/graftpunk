@@ -605,7 +605,16 @@ class HttpCaptureBackend:
             write_private_file(self._spool_path, json.dumps(entry) + "\n", append=True)
 
     def start_capture(self) -> None:
-        """Begin recording every request the session sends."""
+        """Begin recording every request the session sends. One that raises puts
+        back each ``send`` it had wrapped, so nothing is recorded after it."""
+        try:
+            self._wrap_sends()
+        except BaseException:
+            self.stop_capture()
+            raise
+        LOG.debug("http_capture_started", wrapped=len(self._wrapped))
+
+    def _wrap_sends(self) -> None:
         with self._lock:
             self._stopped = False
         session_send = self._session.__dict__.get("send")
@@ -635,7 +644,6 @@ class HttpCaptureBackend:
                 continue
             adapter.send = _RecordingAdapterSend(self, adapter.send)
             self._wrapped.append(adapter)
-        LOG.debug("http_capture_started", wrapped=len(self._wrapped))
 
     def stop_capture(self) -> None:
         """Stop recording and put each ``send`` back. Safe to call twice."""
