@@ -56,10 +56,17 @@ _BROWSER_DESCRIPTION_HEADERS: frozenset[str] = frozenset(
     {
         "accept",
         "accept-language",
+        "device-memory",
         "dnt",
+        "downlink",
+        "dpr",
+        "ect",
+        "rtt",
         "save-data",
+        "sec-gpc",
         "upgrade-insecure-requests",
         "user-agent",
+        "viewport-width",
         "x-requested-with",
     }
 )

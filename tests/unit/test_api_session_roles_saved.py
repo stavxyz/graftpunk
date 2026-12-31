@@ -81,6 +81,7 @@ def test_what_a_role_holds_of_the_earlier_sign_in_is_not_kept():
         "X-Shop-Session": "alice",
         "sec-ch-ua": '"Chrome"',
         "Sec-Fetch-Mode": "cors",
+        "Device-Memory": "8",
     }
     api._gp_header_roles["api"] = {"X-Shop-Session": "alice"}
     api._gp_header_role_origins["api"] = "https://api.myshop.test"
@@ -88,7 +89,8 @@ def test_what_a_role_holds_of_the_earlier_sign_in_is_not_kept():
     stored = load_session_for_api("myshop@bob")
     assert stored._gp_header_roles == {
         "navigation": ROLES["navigation"],
-        "xhr": ROLES["xhr"] | {"sec-ch-ua": '"Chrome"', "Sec-Fetch-Mode": "cors"},
+        "xhr": ROLES["xhr"]
+        | {"sec-ch-ua": '"Chrome"', "Sec-Fetch-Mode": "cors", "Device-Memory": "8"},
     }
     assert stored._gp_header_role_origins == ORIGINS
 

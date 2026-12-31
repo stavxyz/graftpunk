@@ -182,8 +182,9 @@ jobs:
   # the stored bytes alone, which the Upgrading note says and this job checks.
   # The checkout is shallow on purpose: nothing here reads git history. 1.21.0
   # is the oldest release the compat fixtures cover. "latest" is the newest
-  # release on PyPI and is only asked to read the default; once a release can
-  # read records, the expired-record check does not apply to it.
+  # release on PyPI. It must read the default and, like 1.45.0, the first
+  # release that reads records, keep an API session's header roles when it
+  # writes a record back.
   old-reader:
     needs: filter-paths
     if: needs.filter-paths.outputs.python_changed == 'true'
@@ -194,8 +195,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 1.45.0 is the first release that reads records. "latest" is here to
-        # catch the first release that cannot read the default.
         version: ["1.21.0", "1.44.0", "1.45.0", "latest"]
     steps:
       - name: Checkout repository
